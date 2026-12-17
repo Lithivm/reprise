@@ -25,7 +25,8 @@
 
 ### reprise-auth（认证层，进行中）
 - [x] ADI 原语：`backend.rs`、`parameters.rs`、`tables.rs`、`adi_core.rs`、`adi_arithmetic.rs`、`adi_state.rs`、`adi_device.rs`、`adi_mac.rs`、`adi_store.rs`（对照 C++ oracle 向量）
-- [ ] `file_key.py`、`state_file.py`、`state_import.py`
+- [x] `file_key.rs`、`state_file.rs`（对照 oracle 向量与 `ref_store_adi.pb` fixture）
+- [ ] `state_import.py`（依赖 `profile.py`）
 - [ ] provisioning：`provisioning.py`、`provisioning_hardware.py`、`provisioning_messages.py`、`provisioning_session.py`、`provisioning_adjust.py`
 - [ ] SAP：`sap.py`、`sap_core.py`、`sap_certificate.py`、`sap_driver.py`、`sap_initial.py`、`sap_session.py`、`sap_signing.py`
 - [ ] `profile.py`、`auth_types.py`、`identity.py`

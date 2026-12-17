@@ -9,3 +9,4 @@ description = "ADI / GrandSlam device profile primitives (Rust port of hiro/auth
 base64 = "0.23"
 reprise-crypto = { path = "../reprise-crypto" }
 serde_json = "1"
+sha1 = "0.10"
