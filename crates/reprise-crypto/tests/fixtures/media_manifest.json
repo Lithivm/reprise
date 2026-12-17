@@ -1,0 +1,25 @@
+{
+  "tenc": {
+    "version": 0,
+    "is_protected": true,
+    "iv_size": 16,
+    "kid": "000102030405060708090a0b0c0d0e0f",
+    "crypt_byte_block": 0,
+    "skip_byte_block": 0,
+    "constant_iv": ""
+  },
+  "entries": {
+    "1": {
+      "version": 0,
+      "is_protected": true,
+      "iv_size": 16,
+      "kid": "000102030405060708090a0b0c0d0e0f",
+      "crypt_byte_block": 0,
+      "skip_byte_block": 0,
+      "constant_iv": ""
+    }
+  },
+  "key": "000102030405060708090a0b0c0d0e0f",
+  "plain_segment_len": 212,
+  "plain_tail": "00070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9000b16212c37424d58636e79848f9aa5b0bbc6d1dce7f2fd08131e29343f4a55"
+}

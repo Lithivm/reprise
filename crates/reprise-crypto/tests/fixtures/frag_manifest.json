@@ -1,0 +1,37 @@
+{
+  "pattern_ivs": {
+    "iv_size": 16,
+    "crypt": 1,
+    "skip": 1,
+    "constant_iv": "",
+    "expected_len": 81
+  },
+  "subsample_cbcs": {
+    "iv_size": 16,
+    "crypt": 1,
+    "skip": 1,
+    "constant_iv": "",
+    "expected_len": 96
+  },
+  "constant_iv": {
+    "iv_size": 0,
+    "crypt": 0,
+    "skip": 0,
+    "constant_iv": "000102030405060708090a0b0c0d0e0f",
+    "expected_len": 112
+  },
+  "unpatterned_split": {
+    "iv_size": 16,
+    "crypt": 0,
+    "skip": 0,
+    "constant_iv": "",
+    "expected_len": 32
+  },
+  "mixed_subsample": {
+    "iv_size": 16,
+    "crypt": 1,
+    "skip": 1,
+    "constant_iv": "",
+    "expected_len": 128
+  }
+}

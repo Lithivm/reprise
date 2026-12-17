@@ -1,0 +1,25 @@
+//! Rust port of the kotone SPC/CKC format layer (MIT).
+//!
+//! Pure computation: no network, no native dependencies.
+
+pub mod aescrypto;
+pub mod classic;
+mod classic_tables;
+pub mod ckc;
+pub mod container;
+pub mod defrag;
+pub mod device_auth;
+pub mod error;
+pub mod fields;
+pub mod generator;
+pub mod m3u8;
+pub mod media;
+pub mod movieid;
+pub mod mp4;
+pub mod options;
+pub mod pipeline;
+pub mod pyrandom;
+pub mod session_key;
+pub mod tllv;
+
+pub use error::{Error, Result};

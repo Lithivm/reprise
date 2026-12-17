@@ -1,0 +1,21 @@
+{
+  "simple": {
+    "samples": 6
+  },
+  "alac": {
+    "samples": 6
+  },
+  "video_desc": {
+    "samples": 6
+  },
+  "edts": {
+    "samples": 6
+  },
+  "multitrack": {
+    "samples": 6
+  },
+  "constants": {
+    "faststart_free_padding_bytes": 16384,
+    "simple_output_len": 16887
+  }
+}

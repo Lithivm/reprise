@@ -1,0 +1,13 @@
+[package]
+name = "reprise-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline SPC v2/v3 and CKC container toolkit (Rust port of kotone's format layer)"
+
+[dependencies]
+aes = "0.8"
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2"] }
+sha1 = "0.10"
+sha2 = "0.10"

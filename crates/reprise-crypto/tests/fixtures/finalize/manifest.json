@@ -1,0 +1,67 @@
+{
+  "cases": {
+    "frag_progressive": {
+      "input": "frag_progressive_in.bin",
+      "output": "frag_progressive_out.bin",
+      "metadata": false,
+      "faststart": true,
+      "progressive": true
+    },
+    "frag_progressive_meta": {
+      "input": "frag_progressive_meta_in.bin",
+      "output": "frag_progressive_meta_out.bin",
+      "metadata": true,
+      "faststart": true,
+      "progressive": true
+    },
+    "frag_progressive_nofast": {
+      "input": "frag_progressive_nofast_in.bin",
+      "output": "frag_progressive_nofast_out.bin",
+      "metadata": false,
+      "faststart": false,
+      "progressive": true
+    },
+    "nonfast_faststart": {
+      "input": "nonfast_faststart_in.bin",
+      "output": "nonfast_faststart_out.bin",
+      "metadata": false,
+      "faststart": true,
+      "progressive": false
+    },
+    "nonfast_faststart_meta": {
+      "input": "nonfast_faststart_meta_in.bin",
+      "output": "nonfast_faststart_meta_out.bin",
+      "metadata": true,
+      "faststart": true,
+      "progressive": false
+    },
+    "faststart_meta": {
+      "input": "faststart_meta_in.bin",
+      "output": "faststart_meta_out.bin",
+      "metadata": true,
+      "faststart": true,
+      "progressive": false
+    },
+    "noop_fast": {
+      "input": "noop_fast_in.bin",
+      "output": "noop_fast_out.bin",
+      "metadata": false,
+      "faststart": true,
+      "progressive": false
+    },
+    "noop_nofast": {
+      "input": "noop_nofast_in.bin",
+      "output": "noop_nofast_out.bin",
+      "metadata": false,
+      "faststart": false,
+      "progressive": false
+    },
+    "moof_mfra": {
+      "input": "moof_mfra_in.bin",
+      "output": "moof_mfra_out.bin",
+      "metadata": true,
+      "faststart": true,
+      "progressive": false
+    }
+  }
+}

@@ -1,0 +1,478 @@
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use plist::Value;
+use reprise_net::dispatch::{
+    build_dispatch_body, build_lease_body, diagnose_dispatch_document, dispatch_ckc,
+    dispatch_hls_playlist_url, dispatch_playlist_url, format_dispatch_failure,
+    is_amd_clock_retryable, key_bag, lease_stop, request_lease_dispatch,
+    request_sub_playback_dispatch, validate_lease_document, DispatchBodyOptions, LeaseState,
+    DISPATCH_URL, LEASE_ACTION_START,
+};
+use reprise_net::error::service_error_hint;
+use reprise_net::http::{HttpError, HttpPost, HttpResponse};
+
+struct MockPost {
+    response: HttpResponse,
+    calls: Mutex<Vec<(String, BTreeMap<String, String>, Vec<u8>)>>,
+}
+
+impl MockPost {
+    fn new(status: u16, body: Vec<u8>) -> Self {
+        Self {
+            response: HttpResponse { status, body },
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl HttpPost for MockPost {
+    fn post(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        body: &[u8],
+    ) -> Result<HttpResponse, HttpError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((url.to_owned(), headers.clone(), body.to_vec()));
+        Ok(self.response.clone())
+    }
+}
+
+fn dict(entries: Vec<(&str, Value)>) -> Value {
+    let mut document = plist::Dictionary::new();
+    for (key, value) in entries {
+        document.insert(key.to_owned(), value);
+    }
+    Value::Dictionary(document)
+}
+
+fn plist_bytes(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    value.to_writer_xml(&mut out).unwrap();
+    out
+}
+
+fn parse_plist(bytes: &[u8]) -> Value {
+    Value::from_reader(std::io::Cursor::new(bytes)).unwrap()
+}
+
+fn dispatch_doc(song_list: Vec<Value>) -> Value {
+    dict(vec![
+        ("status", Value::Integer(0.into())),
+        ("songList", Value::Array(song_list)),
+    ])
+}
+
+#[test]
+fn dispatch_body_carries_capture_fields_and_sync_blobs() {
+    let body = build_dispatch_body("lead-guid", "6806126921", &DispatchBodyOptions::default());
+    let Value::Dictionary(document) = parse_plist(&body) else {
+        panic!("dispatch body is not a dictionary");
+    };
+    assert_eq!(
+        document.get("guid").and_then(Value::as_string),
+        Some("lead-guid")
+    );
+    assert_eq!(
+        document.get("salableAdamId").and_then(Value::as_string),
+        Some("6806126921")
+    );
+    assert_eq!(
+        document.get("productType").and_then(Value::as_string),
+        Some("S")
+    );
+    assert_eq!(
+        document.get("pricingParameters").and_then(Value::as_string),
+        Some("SUBS")
+    );
+    assert_eq!(document.get("price").and_then(Value::as_string), Some("0"));
+    assert!(!document.contains_key("kbsync"));
+    assert!(!document.contains_key("sbsync"));
+
+    let body = build_dispatch_body(
+        "g",
+        "1",
+        &DispatchBodyOptions {
+            kbsync: &[1, 2],
+            sbsync: "blob",
+            ..DispatchBodyOptions::default()
+        },
+    );
+    let Value::Dictionary(document) = parse_plist(&body) else {
+        panic!("dispatch body is not a dictionary");
+    };
+    assert_eq!(document.get("kbsync").and_then(Value::as_data), Some(&[1u8, 2u8][..]));
+    assert_eq!(document.get("sbsync").and_then(Value::as_string), Some("blob"));
+}
+
+#[test]
+fn lease_body_shapes_and_validation() {
+    let raw = build_lease_body("guid-1", "lease-start", "AAAA", None).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(doc["guid"], "guid-1");
+    assert_eq!(doc["action"], "lease-start");
+    assert_eq!(doc["sbsync"], "AAAA");
+    assert!(doc.get("salableAdamId").is_none());
+
+    let raw = build_lease_body("guid-1", "lease-renew", "BBBB", Some("6833400794")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(doc["salableAdamId"].as_i64(), Some(6833400794));
+    assert!(doc["salableAdamId"].is_number());
+
+    let raw = build_lease_body("guid-1", "lease-start", "", Some("abc")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(doc["salableAdamId"], "abc");
+
+    assert!(build_lease_body("guid-1", "   ", "", None).is_err());
+}
+
+#[test]
+fn request_sub_playback_dispatch_posts_plist_and_errors() {
+    let reply = dispatch_doc(vec![dict(vec![
+        ("salableAdamId", Value::String("6806126921".into())),
+        (
+            "mp-hls-playlist-url",
+            Value::String("https://x/y.m3u8".into()),
+        ),
+    ])]);
+    let client = MockPost::new(200, plist_bytes(&reply));
+    let document = request_sub_playback_dispatch(&client, "lead-guid", "6806126921", &[], "", true)
+        .unwrap();
+    {
+        let calls = client.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let (url, headers, body) = &calls[0];
+        assert_eq!(url, DISPATCH_URL);
+        assert_eq!(headers.get("Content-Type").map(String::as_str), Some("application/x-apple-plist"));
+        assert_eq!(headers.get("Accept").map(String::as_str), Some("*/*"));
+        let Value::Dictionary(request) = parse_plist(body) else {
+            panic!("request body is not a dictionary");
+        };
+        assert_eq!(request.get("guid").and_then(Value::as_string), Some("lead-guid"));
+    }
+    assert_eq!(
+        dispatch_playlist_url(&document).unwrap(),
+        "https://x/y.m3u8"
+    );
+
+    let denied = request_sub_playback_dispatch(&MockPost::new(403, Vec::new()), "g", "1", &[], "", true);
+    assert!(denied.is_err());
+    let unreadable = request_sub_playback_dispatch(&MockPost::new(200, b"not a plist".to_vec()), "g", "1", &[], "", true);
+    assert!(unreadable.is_err());
+    let empty_items = request_sub_playback_dispatch(
+        &MockPost::new(200, plist_bytes(&dispatch_doc(Vec::new()))),
+        "g",
+        "1",
+        &[],
+        "",
+        true,
+    );
+    assert!(empty_items.unwrap_err().to_string().contains("no items"));
+    assert!(request_sub_playback_dispatch(
+        &MockPost::new(200, plist_bytes(&dispatch_doc(Vec::new()))),
+        "g",
+        "1",
+        &[],
+        "",
+        false,
+    )
+    .is_ok());
+}
+
+#[test]
+fn request_lease_dispatch_parses_plist_and_json_and_errors() {
+    let reply = dict(vec![("leaseDurationInSeconds", Value::Integer(900.into()))]);
+    let client = MockPost::new(200, plist_bytes(&reply));
+    let document = request_lease_dispatch(&client, "guid-1", LEASE_ACTION_START, "XYZ", None).unwrap();
+    assert_eq!(
+        document
+            .as_dictionary()
+            .unwrap()
+            .get("leaseDurationInSeconds")
+            .and_then(|v| v.as_signed_integer()),
+        Some(900)
+    );
+    {
+        let calls = client.calls.lock().unwrap();
+        assert_eq!(calls[0].0, DISPATCH_URL);
+        assert_eq!(
+            calls[0].1.get("Content-Type").map(String::as_str),
+            Some("application/json")
+        );
+        let body: serde_json::Value = serde_json::from_slice(&calls[0].2).unwrap();
+        assert_eq!(body["guid"], "guid-1");
+        assert_eq!(body["sbsync"], "XYZ");
+    }
+
+    let json_client = MockPost::new(200, b"{\"leaseDurationInSeconds\":600}".to_vec());
+    let document = request_lease_dispatch(&json_client, "guid-1", "lease-renew", "", None).unwrap();
+    assert_eq!(
+        document
+            .as_dictionary()
+            .unwrap()
+            .get("leaseDurationInSeconds")
+            .and_then(|v| v.as_signed_integer()),
+        Some(600)
+    );
+
+    let denied = request_lease_dispatch(&MockPost::new(401, b"denied".to_vec()), "g", LEASE_ACTION_START, "", None);
+    assert!(denied.unwrap_err().to_string().contains("401"));
+    let bad = request_lease_dispatch(
+        &MockPost::new(200, b"not-valid-plist-or-json".to_vec()),
+        "g",
+        LEASE_ACTION_START,
+        "",
+        None,
+    );
+    assert!(bad.is_err());
+}
+
+#[test]
+fn dispatch_url_and_ckc_extraction() {
+    let hls = dispatch_doc(vec![dict(vec![(
+        "hls-playlist-url",
+        Value::String("https://h/p.m3u8".into()),
+    )])]);
+    assert_eq!(
+        dispatch_hls_playlist_url(&hls).as_deref(),
+        Some("https://h/p.m3u8")
+    );
+    assert_eq!(
+        dispatch_playlist_url(&hls).unwrap(),
+        "https://h/p.m3u8"
+    );
+
+    let asset = dispatch_doc(vec![dict(vec![(
+        "assets",
+        Value::Array(vec![dict(vec![(
+            "URL",
+            Value::String("https://a/x.m4a".into()),
+        )])]),
+    )])]);
+    assert_eq!(
+        dispatch_playlist_url(&asset).unwrap(),
+        "https://a/x.m4a"
+    );
+    assert!(dispatch_hls_playlist_url(&asset).is_none());
+    let empty = dispatch_doc(vec![dict(vec![])]);
+    assert!(dispatch_hls_playlist_url(&empty).is_none());
+    assert!(dispatch_playlist_url(&empty).is_err());
+
+    let ckc_doc = dispatch_doc(vec![dict(vec![(
+        "ckc",
+        Value::String("YmxvYg==".into()),
+    )])]);
+    assert_eq!(dispatch_ckc(&ckc_doc).unwrap(), Some(b"blob".to_vec()));
+    assert_eq!(dispatch_ckc(&empty).unwrap(), None);
+    let bad_ckc = dispatch_doc(vec![dict(vec![(
+        "ckc",
+        Value::String("!!!".into()),
+    )])]);
+    assert!(dispatch_ckc(&bad_ckc).is_err());
+}
+
+#[test]
+fn key_bag_supports_bytes_and_base64_string() {
+    let raw_bag = b"\x00\x08keybag-payload".to_vec();
+    let b64_bag = "AAhrZXliYWctcGF5bG9hZA==";
+    let from_bytes = dict(vec![("subKeyBag", Value::Data(raw_bag.clone()))]);
+    assert_eq!(key_bag(&from_bytes), Some(raw_bag.clone()));
+    let from_string = dict(vec![("subKeyBag", Value::String(b64_bag.into()))]);
+    assert_eq!(key_bag(&from_string), Some(raw_bag));
+    let invalid = dict(vec![("subKeyBag", Value::String("!!!not-b64!!!".into()))]);
+    assert_eq!(key_bag(&invalid), None);
+    let nested = dispatch_doc(vec![dict(vec![(
+        "sub-key-bag",
+        Value::String(b64_bag.into()),
+    )])]);
+    assert_eq!(key_bag(&nested), Some(b"\x00\x08keybag-payload".to_vec()));
+}
+
+#[test]
+fn dispatch_diagnostics_match_hiro() {
+    let amd_doc = dict(vec![
+        ("pings", Value::Array(Vec::new())),
+        ("failureType", Value::String(String::new())),
+        (
+            "customerMessage",
+            Value::String("AMD-Action:subPlaybackDispatch:SM".into()),
+        ),
+        ("m-allowed", Value::Boolean(false)),
+        ("headers", Value::Dictionary(plist::Dictionary::new())),
+        ("cookies", Value::Dictionary(plist::Dictionary::new())),
+    ]);
+    assert!(is_amd_clock_retryable(Some(&amd_doc)));
+    let with_failure = dict(vec![
+        ("pings", Value::Array(Vec::new())),
+        ("failureType", Value::String("5002".into())),
+        (
+            "customerMessage",
+            Value::String("AMD-Action:subPlaybackDispatch:SM".into()),
+        ),
+        ("m-allowed", Value::Boolean(false)),
+    ]);
+    assert!(!is_amd_clock_retryable(Some(&with_failure)));
+    let allowed = dict(vec![
+        ("failureType", Value::String(String::new())),
+        (
+            "customerMessage",
+            Value::String("AMD-Action:subPlaybackDispatch:SM".into()),
+        ),
+        ("m-allowed", Value::Boolean(true)),
+    ]);
+    assert!(!is_amd_clock_retryable(Some(&allowed)));
+    assert!(!is_amd_clock_retryable(Some(&dispatch_doc(vec![dict(vec![])]))));
+    let other = dict(vec![(
+        "customerMessage",
+        Value::String("Other error".into()),
+    )]);
+    assert!(!is_amd_clock_retryable(Some(&other)));
+    assert!(!is_amd_clock_retryable(None));
+
+    let diag = diagnose_dispatch_document(Some(&amd_doc)).unwrap();
+    assert_eq!(diag.m_allowed, Some(false));
+    assert_eq!(
+        diag.customer_message.as_deref(),
+        Some("AMD-Action:subPlaybackDispatch:SM")
+    );
+    assert!(diag.hint.as_deref().unwrap().contains("AMD-Action:subPlaybackDispatch:SM"));
+
+    let (message, detail) = format_dispatch_failure(Some(&amd_doc), "fallback");
+    assert!(message.contains("subPlaybackDispatch rejected"), "{message}");
+    assert!(message.contains("m-allowed=false"), "{message}");
+    assert!(message.contains("AMD-Action:subPlaybackDispatch:SM"), "{message}");
+    assert!(message.contains("Next:"), "{message}");
+    assert_eq!(detail.m_allowed, Some(false));
+    assert_eq!(
+        detail.customer_message.as_deref(),
+        Some("AMD-Action:subPlaybackDispatch:SM")
+    );
+
+    let dialog_doc = dict(vec![
+        ("failureType", Value::String("5113".into())),
+        (
+            "customerMessage",
+            Value::String("Subscription required".into()),
+        ),
+        (
+            "dialog",
+            dict(vec![
+                ("message", Value::String("Not entitled".into())),
+                ("explanation", Value::String("Region mismatch".into())),
+            ]),
+        ),
+        ("songList", Value::Array(vec![dict(vec![])])),
+    ]);
+    let (message, detail) = format_dispatch_failure(Some(&dialog_doc), "fallback");
+    assert!(message.contains("failureType=5113"), "{message}");
+    assert!(message.contains("Subscription required"), "{message}");
+    assert!(message.contains("Not entitled — Region mismatch"), "{message}");
+    assert!(message.contains("[5113]"), "{message}");
+    assert_eq!(detail.failure_type.as_deref(), Some("5113"));
+
+    let (message, detail) =
+        format_dispatch_failure(Some(&dispatch_doc(vec![dict(vec![])])), "subPlaybackDispatch returned no playlist URL");
+    assert_eq!(message, "subPlaybackDispatch returned no playlist URL");
+    assert_eq!(detail, Default::default());
+
+    for code in [
+        "AMD-Action:subPlaybackDispatch:SM",
+        "5113",
+        "3077",
+        "3046",
+        "3006",
+    ] {
+        let hint = service_error_hint(&[code]);
+        assert!(hint.contains(&format!("[{code}]")), "{hint}");
+        assert!(hint.contains("Next:"), "{hint}");
+    }
+}
+
+#[test]
+fn lease_document_validation_and_state_lifecycle() {
+    let valid = dict(vec![
+        ("leaseDurationInSeconds", Value::Integer(900.into())),
+        ("offlineSlotAvailable", Value::Boolean(true)),
+        (
+            "subKeyBag",
+            Value::Data(b"\x01\x02\x03".to_vec()),
+        ),
+    ]);
+    let validated = validate_lease_document(&valid, LEASE_ACTION_START).unwrap();
+    assert_eq!(validated.duration_seconds, 900);
+    assert_eq!(validated.offline_slot_available, Some(true));
+    assert_eq!(validated.sub_key_bag, Some(vec![1, 2, 3]));
+
+    let rejected = dict(vec![
+        ("failureType", Value::String("5113".into())),
+        (
+            "customerMessage",
+            Value::String("Subscription required".into()),
+        ),
+    ]);
+    let error = validate_lease_document(&rejected, LEASE_ACTION_START).unwrap_err();
+    assert!(error.to_string().contains("subPlaybackDispatch lease-start rejected"), "{error}");
+    assert!(error.to_string().contains("failureType=5113"), "{error}");
+    assert!(error.to_string().contains("[5113]"), "{error}");
+
+    let bad_duration = dict(vec![("leaseDurationInSeconds", Value::Integer(0.into()))]);
+    assert!(validate_lease_document(&bad_duration, LEASE_ACTION_START)
+        .unwrap_err()
+        .to_string()
+        .contains("no valid leaseDurationInSeconds"));
+    let bool_duration = dict(vec![("leaseDurationInSeconds", Value::Boolean(true))]);
+    assert!(validate_lease_document(&bool_duration, LEASE_ACTION_START).is_err());
+
+    let lease = LeaseState {
+        guid: "guid-1".into(),
+        active: true,
+        started_at: 1000.0,
+        renewed_at: 1000.1234,
+        duration_seconds: 900,
+        expires_at: 1900.0,
+        offline_slot_available: Some(false),
+        renew_count: 2,
+        stopped_at: None,
+        stop_mode: None,
+        sub_key_bag: Some(vec![1, 2]),
+        sub_key_bag_bytes: 2,
+        last_document: Some(valid),
+    };
+    assert!(!lease.needs_renew(Some(1800.0), 60.0));
+    assert!(lease.needs_renew(Some(1840.0), 60.0));
+    assert!(!lease.needs_renew(Some(1840.0), 5.0));
+    let mut inactive = lease.clone();
+    inactive.active = false;
+    assert!(!inactive.needs_renew(Some(1899.0), 60.0));
+
+    let summary = lease.to_summary();
+    assert_eq!(summary.active, true);
+    assert_eq!(summary.duration_seconds, 900);
+    assert_eq!(summary.started_at, Some(1000.0));
+    assert_eq!(summary.renewed_at, Some(1000.123));
+    assert_eq!(summary.expires_at, Some(1900.0));
+    assert_eq!(summary.stopped_at, None);
+    assert_eq!(summary.renew_count, 2);
+    assert_eq!(summary.offline_slot_available, Some(false));
+    assert!(summary.has_sub_key_bag);
+    assert_eq!(summary.sub_key_bag_bytes, 2);
+
+    let stopped = lease_stop(Some(lease), Some(2000.0));
+    assert!(!stopped.active);
+    assert_eq!(stopped.expires_at, 0.0);
+    assert_eq!(stopped.stopped_at, Some(2000.0));
+    assert_eq!(stopped.stop_mode.as_deref(), Some("local"));
+    assert!(stopped.sub_key_bag.is_none());
+    assert!(stopped.last_document.is_none());
+    assert_eq!(stopped.sub_key_bag_bytes, 2);
+
+    let fresh_stop = lease_stop(None, Some(3000.5));
+    assert_eq!(fresh_stop.guid, "");
+    assert!(!fresh_stop.active);
+    assert_eq!(fresh_stop.stopped_at, Some(3000.5));
+    assert_eq!(fresh_stop.stop_mode.as_deref(), Some("local"));
+    assert_eq!(fresh_stop.sub_key_bag_bytes, 0);
+}

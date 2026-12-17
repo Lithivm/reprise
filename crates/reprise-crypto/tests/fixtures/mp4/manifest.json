@@ -1,0 +1,153 @@
+{
+  "classic": {
+    "handlers": [
+      "vide",
+      "soun",
+      "clcp"
+    ],
+    "samples": {
+      "soun": [
+        [
+          1324,
+          48
+        ],
+        [
+          1372,
+          37
+        ],
+        [
+          1409,
+          16
+        ]
+      ],
+      "vide": [
+        [
+          624,
+          600
+        ],
+        [
+          1224,
+          100
+        ]
+      ],
+      "clcp": [
+        [
+          1425,
+          40
+        ],
+        [
+          1465,
+          20
+        ]
+      ]
+    },
+    "keys": {
+      "audio": {
+        "key": "000102030405060708090a0b0c0d0e0f",
+        "iv": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+      },
+      "video": {
+        "key": "101112131415161718191a1b1c1d1e1f",
+        "iv": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+      },
+      "subtitle": {
+        "key": "202122232425262728292a2b2c2d2e2f",
+        "iv": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+      }
+    },
+    "stats": {
+      "tracks_decrypted": {
+        "audio": 3,
+        "video": 2,
+        "subtitle": 2
+      },
+      "boxes_patched": {
+        "mp4a": 1,
+        "avc1": 1,
+        "free": 3
+      },
+      "total_bytes": 1485
+    },
+    "stats_co64": {
+      "tracks_decrypted": {
+        "audio": 3,
+        "video": 2,
+        "subtitle": 2
+      },
+      "boxes_patched": {
+        "mp4a": 1,
+        "avc1": 1,
+        "free": 3
+      },
+      "total_bytes": 1497
+    },
+    "stats_no_patch": {
+      "tracks_decrypted": {
+        "audio": 3,
+        "video": 2,
+        "subtitle": 2
+      },
+      "boxes_patched": {
+        "mp4a": 0,
+        "avc1": 0,
+        "free": 0
+      },
+      "total_bytes": 1485
+    },
+    "stats_audio_only": {
+      "tracks_decrypted": {
+        "audio": 3
+      },
+      "boxes_patched": {
+        "mp4a": 1,
+        "avc1": 0,
+        "free": 1
+      },
+      "total_bytes": 1485
+    },
+    "patch_soun_only": {
+      "mp4a": 1,
+      "avc1": 0,
+      "free": 1
+    }
+  },
+  "remux": {
+    "mdatfirst_is_faststart": false,
+    "mdatfirst_out_is_faststart": true
+  },
+  "offset_patch": {
+    "map": [
+      [
+        0,
+        500,
+        4294967296
+      ]
+    ],
+    "stco_resized": true,
+    "ident_map": [
+      [
+        0,
+        500,
+        0
+      ],
+      [
+        500,
+        900,
+        1000
+      ]
+    ],
+    "stco_ident_resized": false,
+    "moof_map": [
+      [
+        1000,
+        2000,
+        500
+      ],
+      [
+        2000,
+        3000,
+        1500
+      ]
+    ]
+  }
+}
