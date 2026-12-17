@@ -614,6 +614,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reprise-auth"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "reprise-crypto",
+ "serde_json",
+]
+
+[[package]]
 name = "reprise-crypto"
 version = "0.1.0"
 dependencies = [

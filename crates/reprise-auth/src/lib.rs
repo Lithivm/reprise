@@ -1,0 +1,17 @@
+//! ADI / GrandSlam device profile primitives.
+//!
+//! Rust port of hiro/auth (AGPL-3.0, reimplemented).
+
+pub mod adi_arithmetic;
+pub mod adi_core;
+pub mod adi_device;
+pub mod adi_mac;
+pub mod adi_state;
+pub mod adi_store;
+pub mod backend;
+pub mod parameters;
+pub mod tables;
+
+pub use adi_state::{StateBody, PROFILE_GRANDSLAM, PROFILE_STORE};
+pub use reprise_crypto::Error;
+pub use reprise_crypto::Result;
