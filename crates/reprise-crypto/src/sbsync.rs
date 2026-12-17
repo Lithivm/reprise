@@ -150,7 +150,7 @@ fn now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
-fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+pub(crate) fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     let mut key_block = [0u8; 64];
     if key.len() > 64 {
         let digest = Sha1::digest(key);
@@ -173,7 +173,7 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     out
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

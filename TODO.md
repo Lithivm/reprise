@@ -17,6 +17,8 @@
 - `movieid.rs`、`pyrandom.rs`：PRNG / 电影 ID
 - `sbsync.rs`：708B sbsync 包 / 628B bootstrap 包生成与解密验证、`machine_id18_from_guid`
   （对应 hiro `sbsync.py`）
+- `kbsync.rs`：164B 00040004 kbsync 包生成/校验/解密、padded integer、`hardware_from_guid`
+  （对应 hiro `kbsync.py`）
 
 ### reprise-net（网络与下载编排）
 - `http.rs`：`HttpGet` / `HttpPost`，`UreqClient`（ureq 原生 TLS + 代理）
@@ -35,18 +37,16 @@
    - identity / 设备 profile、ADI 算术、SAP 会话与签名、provisioning、state_file/import
    - `auth/store.py`：StoreClient 签名请求、CookieJar、StoreSession（接入 `HttpPost`）
    - `auth/windows_session.py`（Windows 路径）
-2. **同步包**
-   - `kbsync.py`（kbsync 请求体；sbsync 已移植）
-3. **Classic 周边**
+2. **Classic 周边**
    - `classic_seed.py`、`classic_seed_expand.py`、`classic_keybag.py`、`classic_sids.py`
    （keybag 解包与 seed 解析，配合 `dispatch.rs` 已移植的 key_bag）
-4. **支撑模块**
+3. **支撑模块**
    - `net.py`（Clock/响应头）、`certs.py`、`config.py`、`urls.py`、`tokens.py`、`identity.py`、`log.py`
    - `alac_repair.py`、`mux.py`、`mp4stream.py`
    - `radio.py`（92KB，独立大模块）、`doctor.py`、`device_admin.py`/`device_cli.py`
-5. **上层编排与 CLI**
+4. **上层编排与 CLI**
    - `runtime.py`、`cli.py`、`live.py` 剩余部分（AMP 目录/歌词/封面/token 等）
    - 新增 crate（例如 `reprise-auth`、`reprise-store`、`reprise-cli`）和二进制入口
-6. **收尾**
+5. **收尾**
    - `UreqClient` 暴露响应头（Clock 同步需要 Date/Age/X-Cache）
    - 对照 hiro 的集成测试补齐端到端用例

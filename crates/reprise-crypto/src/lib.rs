@@ -12,6 +12,7 @@ pub mod device_auth;
 pub mod error;
 pub mod fields;
 pub mod generator;
+pub mod kbsync;
 pub mod m3u8;
 pub mod media;
 pub mod movieid;
