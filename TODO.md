@@ -15,6 +15,8 @@
 - HLS 播放列表解析：`m3u8.rs`
 - `pipeline.rs`：`finalize_m4a_file`、渐进化重排
 - `movieid.rs`、`pyrandom.rs`：PRNG / 电影 ID
+- `sbsync.rs`：708B sbsync 包 / 628B bootstrap 包生成与解密验证、`machine_id18_from_guid`
+  （对应 hiro `sbsync.py`）
 
 ### reprise-net（网络与下载编排）
 - `http.rs`：`HttpGet` / `HttpPost`，`UreqClient`（ureq 原生 TLS + 代理）
@@ -22,7 +24,7 @@
 - `track.rs`：HLS 主/媒体播放列表编排、密钥解析、下载
 - `classic.rs`：分发 plist 解析、Classic 资产提取/选择/排序、分块与 MD5 校验、下载解密、describe（含 sinfs/tracks）
 - `dispatch.rs`：subPlaybackDispatch 请求体（XML plist / JSON lease）、响应文档提取（HLS/asset URL、CKC、key_bag）、
-  AMD 诊断与 `service_error_hint`、租约文档校验与 `LeaseState` 本地生命周期
+  AMD 诊断与 `service_error_hint`、租约文档校验、`LeaseState` 本地生命周期、`lease_start`/`lease_renew`（接 sbsync）
 - `error.rs`：服务端错误码提示表
 
 测试：`cargo test -p reprise-crypto -p reprise-net` 全绿；fixture 由 `scripts/gen_*_fixtures.py` 从 hiro 生成。
@@ -34,7 +36,7 @@
    - `auth/store.py`：StoreClient 签名请求、CookieJar、StoreSession（接入 `HttpPost`）
    - `auth/windows_session.py`（Windows 路径）
 2. **同步包**
-   - `sbsync.py`、`kbsync.py`（`lease_start`/`lease_renew` 依赖）
+   - `kbsync.py`（kbsync 请求体；sbsync 已移植）
 3. **Classic 周边**
    - `classic_seed.py`、`classic_seed_expand.py`、`classic_keybag.py`、`classic_sids.py`
    （keybag 解包与 seed 解析，配合 `dispatch.rs` 已移植的 key_bag）

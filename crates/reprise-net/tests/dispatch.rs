@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use plist::Value;
+use reprise_crypto::sbsync::{decrypt_sbsync, machine_id18_from_guid};
 use reprise_net::dispatch::{
     build_dispatch_body, build_lease_body, diagnose_dispatch_document, dispatch_ckc,
     dispatch_hls_playlist_url, dispatch_playlist_url, format_dispatch_failure,
-    is_amd_clock_retryable, key_bag, lease_stop, request_lease_dispatch,
-    request_sub_playback_dispatch, validate_lease_document, DispatchBodyOptions, LeaseState,
-    DISPATCH_URL, LEASE_ACTION_START,
+    is_amd_clock_retryable, key_bag, lease_renew, lease_start, lease_stop,
+    request_lease_dispatch, request_sub_playback_dispatch, validate_lease_document,
+    DispatchBodyOptions, LeaseRequestOptions, LeaseState, SbsyncIdentity, DISPATCH_URL,
+    LEASE_ACTION_START, SYNC_TYPE_LEASE,
 };
 use reprise_net::error::service_error_hint;
 use reprise_net::http::{HttpError, HttpPost, HttpResponse};
@@ -475,4 +478,240 @@ fn lease_document_validation_and_state_lifecycle() {
     assert_eq!(fresh_stop.stopped_at, Some(3000.5));
     assert_eq!(fresh_stop.stop_mode.as_deref(), Some("local"));
     assert_eq!(fresh_stop.sub_key_bag_bytes, 0);
+}
+
+const LEASE_GUID: &str = "11223344556677889900aabbccddeeff1122.11223344556677.00000000000000.aabbccddeeff00.00000000000000.00000000000000";
+const LEASE_DSID: u64 = 12345678901;
+
+fn lease_profile_data() -> Vec<u8> {
+    (0..60u16).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect()
+}
+
+fn lease_reply(duration: i64, with_bag: bool) -> Vec<u8> {
+    let mut entries = vec![
+        ("leaseDurationInSeconds", Value::Integer(duration.into())),
+        ("offlineSlotAvailable", Value::Boolean(true)),
+    ];
+    if with_bag {
+        entries.push((
+            "subKeyBag",
+            Value::String(BASE64_STANDARD.encode([1u8; 64])),
+        ));
+    }
+    plist_bytes(&dict(entries))
+}
+
+fn request_json(call: &(String, BTreeMap<String, String>, Vec<u8>)) -> serde_json::Value {
+    serde_json::from_slice(&call.2).unwrap()
+}
+
+fn assert_lease_sbsync(body: &serde_json::Value, profile_data: &[u8], sync_type: u32) {
+    let encoded = body["sbsync"].as_str().expect("sbsync field");
+    let packet = BASE64_STANDARD.decode(encoded).unwrap();
+    assert_eq!(packet.len(), 708);
+    let machine_id18 = machine_id18_from_guid(LEASE_GUID).unwrap();
+    let decrypted = decrypt_sbsync(&packet, LEASE_DSID, &machine_id18).unwrap();
+    assert!(decrypted.mac_ok && decrypted.header_ok);
+    assert_eq!(decrypted.tlvs[0].val, sync_type.to_be_bytes());
+    assert_eq!(decrypted.tlvs[1].val, LEASE_DSID.to_be_bytes());
+    assert_eq!(decrypted.tlvs[6].val, profile_data);
+}
+
+#[test]
+fn lease_start_posts_sbsync_and_builds_state() {
+    let profile_data = lease_profile_data();
+    let identity = SbsyncIdentity {
+        profile_guid: LEASE_GUID,
+        profile_data: &profile_data,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    };
+    let client = MockPost::new(200, lease_reply(900, true));
+    let lease = lease_start(
+        &client,
+        &identity,
+        &LeaseRequestOptions {
+            now: Some(1000.0),
+            ..LeaseRequestOptions::default()
+        },
+    )
+    .unwrap();
+    {
+        let calls = client.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let (url, headers, _) = &calls[0];
+        assert_eq!(url, DISPATCH_URL);
+        assert_eq!(headers.get("Content-Type").map(String::as_str), Some("application/json"));
+        let body = request_json(&calls[0]);
+        assert_eq!(body["guid"], LEASE_GUID);
+        assert_eq!(body["action"], "lease-start");
+        assert_lease_sbsync(&body, &profile_data, SYNC_TYPE_LEASE as u32);
+    }
+    assert!(lease.active);
+    assert_eq!(lease.guid, LEASE_GUID);
+    assert_eq!(lease.started_at, 1000.0);
+    assert_eq!(lease.renewed_at, 1000.0);
+    assert_eq!(lease.duration_seconds, 900);
+    assert_eq!(lease.expires_at, 1900.0);
+    assert_eq!(lease.offline_slot_available, Some(true));
+    assert_eq!(lease.renew_count, 0);
+    assert_eq!(lease.sub_key_bag, Some(vec![1u8; 64]));
+    assert_eq!(lease.sub_key_bag_bytes, 64);
+    assert!(lease.last_document.is_some());
+    assert!(!lease.needs_renew(Some(1800.0), 60.0));
+    assert!(lease.needs_renew(Some(1840.0), 60.0));
+    let summary = lease.to_summary();
+    assert!(summary.has_sub_key_bag);
+    assert_eq!(summary.expires_at, Some(1900.0));
+}
+
+#[test]
+fn lease_renew_updates_existing_and_creates_new_leases() {
+    let profile_data = lease_profile_data();
+    let identity = SbsyncIdentity {
+        profile_guid: LEASE_GUID,
+        profile_data: &profile_data,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    };
+    let existing = LeaseState {
+        guid: "lease-guid".into(),
+        active: false,
+        started_at: 500.0,
+        renewed_at: 500.0,
+        duration_seconds: 300,
+        expires_at: 800.0,
+        offline_slot_available: Some(false),
+        renew_count: 2,
+        stopped_at: Some(700.0),
+        stop_mode: Some("local".into()),
+        sub_key_bag: Some(vec![9u8; 10]),
+        sub_key_bag_bytes: 10,
+        last_document: None,
+    };
+    let client = MockPost::new(200, lease_reply(600, false));
+    let renewed = lease_renew(
+        &client,
+        &identity,
+        Some(existing),
+        Some("6833400794"),
+        &LeaseRequestOptions {
+            now: Some(1500.0),
+            ..LeaseRequestOptions::default()
+        },
+    )
+    .unwrap();
+    {
+        let calls = client.calls.lock().unwrap();
+        let body = request_json(&calls[0]);
+        assert_eq!(body["guid"], "lease-guid");
+        assert_eq!(body["action"], "lease-renew");
+        assert_eq!(body["salableAdamId"].as_i64(), Some(6833400794));
+        assert_lease_sbsync(&body, &profile_data, SYNC_TYPE_LEASE as u32);
+    }
+    assert!(renewed.active);
+    assert_eq!(renewed.guid, "lease-guid");
+    assert_eq!(renewed.renewed_at, 1500.0);
+    assert_eq!(renewed.duration_seconds, 600);
+    assert_eq!(renewed.expires_at, 2100.0);
+    assert_eq!(renewed.offline_slot_available, Some(true));
+    assert_eq!(renewed.renew_count, 3);
+    assert_eq!(renewed.stopped_at, None);
+    assert_eq!(renewed.stop_mode, None);
+    assert_eq!(renewed.sub_key_bag, Some(vec![9u8; 10]));
+    assert_eq!(renewed.sub_key_bag_bytes, 10);
+    assert!(renewed.last_document.is_some());
+
+    let fresh_client = MockPost::new(200, lease_reply(300, true));
+    let fresh = lease_renew(
+        &fresh_client,
+        &identity,
+        None,
+        None,
+        &LeaseRequestOptions {
+            now: Some(2000.0),
+            ..LeaseRequestOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fresh.guid, LEASE_GUID);
+    assert_eq!(fresh.renew_count, 1);
+    assert_eq!(fresh.started_at, 2000.0);
+    assert_eq!(fresh.expires_at, 2300.0);
+    assert_eq!(fresh.sub_key_bag_bytes, 64);
+}
+
+#[test]
+fn lease_requests_surface_rejections_and_bad_identity() {
+    let profile_data = lease_profile_data();
+    let identity = SbsyncIdentity {
+        profile_guid: LEASE_GUID,
+        profile_data: &profile_data,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    };
+    let rejected = dict(vec![
+        ("failureType", Value::String("5113".into())),
+        (
+            "customerMessage",
+            Value::String("Subscription required".into()),
+        ),
+    ]);
+    let error = lease_start(
+        &MockPost::new(200, plist_bytes(&rejected)),
+        &identity,
+        &LeaseRequestOptions::default(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("subPlaybackDispatch lease-start rejected"), "{message}");
+    assert!(message.contains("[5113]"), "{message}");
+
+    let http_error = lease_start(
+        &MockPost::new(401, b"denied".to_vec()),
+        &identity,
+        &LeaseRequestOptions::default(),
+    )
+    .unwrap_err();
+    assert!(http_error.to_string().contains("401"));
+
+    let bad_guid_identity = SbsyncIdentity {
+        profile_guid: "not-a-valid-guid",
+        profile_data: &profile_data,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    };
+    assert!(lease_start(
+        &MockPost::new(200, lease_reply(900, false)),
+        &bad_guid_identity,
+        &LeaseRequestOptions::default(),
+    )
+    .is_err());
+
+    let short_profile = [0u8; 59];
+    let bad_profile_identity = SbsyncIdentity {
+        profile_guid: LEASE_GUID,
+        profile_data: &short_profile,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    };
+    assert!(lease_start(
+        &MockPost::new(200, lease_reply(900, false)),
+        &bad_profile_identity,
+        &LeaseRequestOptions::default(),
+    )
+    .is_err());
+
+    let client = MockPost::new(200, lease_reply(900, false));
+    lease_start(
+        &client,
+        &identity,
+        &LeaseRequestOptions {
+            guid: Some("override-guid"),
+            ..LeaseRequestOptions::default()
+        },
+    )
+    .unwrap();
+    let body = request_json(&client.calls.lock().unwrap()[0]);
+    assert_eq!(body["guid"], "override-guid");
 }

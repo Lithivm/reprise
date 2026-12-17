@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use plist::Value;
+use reprise_crypto::sbsync::{generate_sbsync, machine_id18_from_guid, SbsyncOptions};
 
 use crate::classic::parse_dispatch_document;
 use crate::error::{service_error_hint, Error, Result};
@@ -653,4 +654,167 @@ pub fn lease_stop(lease: Option<LeaseState>, now: Option<f64>) -> LeaseState {
     lease.sub_key_bag = None;
     lease.last_document = None;
     lease
+}
+
+/// Store profile/session fields needed to build a lease sbsync packet.
+pub struct SbsyncIdentity<'a> {
+    pub profile_guid: &'a str,
+    pub profile_data: &'a [u8],
+    pub session_dsid: u64,
+    pub session_guid: &'a str,
+}
+
+pub struct LeaseRequestOptions<'a> {
+    pub sync_type: i64,
+    pub guid: Option<&'a str>,
+    pub now: Option<f64>,
+}
+
+impl Default for LeaseRequestOptions<'_> {
+    fn default() -> Self {
+        Self {
+            sync_type: SYNC_TYPE_LEASE,
+            guid: None,
+            now: None,
+        }
+    }
+}
+
+fn build_lease_sbsync(
+    identity: &SbsyncIdentity<'_>,
+    sync_type: i64,
+    bootstrap: bool,
+) -> Result<String> {
+    let machine_id18 = machine_id18_from_guid(identity.profile_guid)?;
+    let options = SbsyncOptions {
+        bootstrap,
+        ..SbsyncOptions::default()
+    };
+    let packet = generate_sbsync(
+        identity.session_dsid,
+        sync_type as u64,
+        identity.profile_data,
+        &machine_id18,
+        &options,
+    )?;
+    Ok(BASE64_STANDARD.encode(packet))
+}
+
+fn non_empty_str(value: &str) -> Option<&str> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn effective_lease_guid<'a>(
+    identity: &'a SbsyncIdentity<'a>,
+    override_guid: Option<&'a str>,
+    lease_guid: Option<&'a str>,
+) -> &'a str {
+    override_guid
+        .and_then(non_empty_str)
+        .or_else(|| lease_guid.and_then(non_empty_str))
+        .or_else(|| non_empty_str(identity.profile_guid))
+        .unwrap_or(identity.session_guid)
+}
+
+/// Start a subscription playback lease via subPlaybackDispatch (sync_type=308 JSON).
+pub fn lease_start(
+    client: &dyn HttpPost,
+    identity: &SbsyncIdentity<'_>,
+    options: &LeaseRequestOptions<'_>,
+) -> Result<LeaseState> {
+    let sbsync = build_lease_sbsync(identity, options.sync_type, false)?;
+    let effective_guid = effective_lease_guid(identity, options.guid, None);
+    let document = request_lease_dispatch(
+        client,
+        effective_guid,
+        LEASE_ACTION_START,
+        &sbsync,
+        None,
+    )?;
+    let validated = validate_lease_document(&document, LEASE_ACTION_START)?;
+    let ts = options.now.unwrap_or_else(now_seconds);
+    let bag_bytes = validated
+        .sub_key_bag
+        .as_ref()
+        .map(|bag| bag.len())
+        .unwrap_or(0);
+    Ok(LeaseState {
+        guid: effective_guid.to_owned(),
+        active: true,
+        started_at: ts,
+        renewed_at: ts,
+        duration_seconds: validated.duration_seconds,
+        expires_at: ts + validated.duration_seconds as f64,
+        offline_slot_available: validated.offline_slot_available,
+        renew_count: 0,
+        stopped_at: None,
+        stop_mode: None,
+        sub_key_bag: validated.sub_key_bag,
+        sub_key_bag_bytes: bag_bytes,
+        last_document: Some(document),
+    })
+}
+
+/// Renew an active subscription playback lease via subPlaybackDispatch (sync_type=308 JSON).
+pub fn lease_renew(
+    client: &dyn HttpPost,
+    identity: &SbsyncIdentity<'_>,
+    lease: Option<LeaseState>,
+    adam_id: Option<&str>,
+    options: &LeaseRequestOptions<'_>,
+) -> Result<LeaseState> {
+    let sbsync = build_lease_sbsync(identity, options.sync_type, false)?;
+    let lease_guid = lease.as_ref().map(|state| state.guid.as_str());
+    let effective_guid = effective_lease_guid(identity, options.guid, lease_guid);
+    let document = request_lease_dispatch(
+        client,
+        effective_guid,
+        LEASE_ACTION_RENEW,
+        &sbsync,
+        adam_id,
+    )?;
+    let validated = validate_lease_document(&document, LEASE_ACTION_RENEW)?;
+    let ts = options.now.unwrap_or_else(now_seconds);
+    let Some(mut lease) = lease else {
+        let bag_bytes = validated
+            .sub_key_bag
+            .as_ref()
+            .map(|bag| bag.len())
+            .unwrap_or(0);
+        return Ok(LeaseState {
+            guid: effective_guid.to_owned(),
+            active: true,
+            started_at: ts,
+            renewed_at: ts,
+            duration_seconds: validated.duration_seconds,
+            expires_at: ts + validated.duration_seconds as f64,
+            offline_slot_available: validated.offline_slot_available,
+            renew_count: 1,
+            stopped_at: None,
+            stop_mode: None,
+            sub_key_bag: validated.sub_key_bag,
+            sub_key_bag_bytes: bag_bytes,
+            last_document: Some(document),
+        });
+    };
+    lease.active = true;
+    lease.renewed_at = ts;
+    lease.duration_seconds = validated.duration_seconds;
+    lease.expires_at = ts + validated.duration_seconds as f64;
+    if let Some(slot) = validated.offline_slot_available {
+        lease.offline_slot_available = Some(slot);
+    }
+    lease.renew_count += 1;
+    lease.stopped_at = None;
+    lease.stop_mode = None;
+    if let Some(bag) = validated.sub_key_bag {
+        lease.sub_key_bag_bytes = bag.len();
+        lease.sub_key_bag = Some(bag);
+    }
+    lease.last_document = Some(document);
+    Ok(lease)
 }

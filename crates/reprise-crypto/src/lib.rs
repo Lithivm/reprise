@@ -19,6 +19,7 @@ pub mod mp4;
 pub mod options;
 pub mod pipeline;
 pub mod pyrandom;
+pub mod sbsync;
 pub mod session_key;
 pub mod tllv;
 
