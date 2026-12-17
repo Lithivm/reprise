@@ -26,8 +26,8 @@
 ## 待办（按阶段）
 
 ### 阶段 2：认证协议与会话
-- [ ] SAP 组：`sap.py`、`sap_core.py`、`sap_certificate.py`、`sap_driver.py`、`sap_initial.py`、
-      `sap_session.py`、`sap_signing.py`
+- [x] SAP 组：`sap.py`、`sap_core.py`、`sap_certificate.py`、`sap_driver.py`、`sap_initial.py`、
+      `sap_session.py`、`sap_signing.py`（对照 hiro 生成的 25 组向量与自签证书 fixture）
 - [ ] provisioning 组：`provisioning.py`、`provisioning_hardware.py`、`provisioning_messages.py`、
       `provisioning_session.py`、`provisioning_adjust.py`；以及 `profile.py` 中的 provision_store /
       provision_windows（依赖 provisioning）
