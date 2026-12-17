@@ -8,11 +8,17 @@ pub mod adi_device;
 pub mod adi_mac;
 pub mod adi_state;
 pub mod adi_store;
+pub mod adi_windows;
+pub mod auth_types;
 pub mod backend;
 pub mod file_key;
+pub mod guid;
+pub mod identity;
 mod md5;
 pub mod parameters;
+pub mod profile;
 pub mod state_file;
+pub mod state_import;
 pub mod tables;
 
 pub use adi_state::{StateBody, PROFILE_GRANDSLAM, PROFILE_STORE};
