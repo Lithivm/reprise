@@ -347,7 +347,7 @@ fn u32_be_at(data: &[u8], pos: usize) -> u32 {
     u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap())
 }
 
-fn find_sinf_block(data: &[u8]) -> (i64, Option<u32>) {
+pub fn find_sinf_block(data: &[u8]) -> (i64, Option<u32>) {
     let mut first_valid: i64 = -1;
     let mut start = 0usize;
     loop {

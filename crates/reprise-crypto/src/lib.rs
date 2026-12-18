@@ -4,6 +4,10 @@
 
 pub mod aescrypto;
 pub mod classic;
+pub mod classic_keybag;
+pub mod classic_seed;
+pub mod classic_seed_expand;
+pub mod classic_sids;
 mod classic_tables;
 pub mod ckc;
 pub mod container;
@@ -15,6 +19,7 @@ pub mod generator;
 pub mod kbsync;
 pub mod m3u8;
 pub mod media;
+pub mod md5;
 pub mod movieid;
 pub mod mp4;
 pub mod options;

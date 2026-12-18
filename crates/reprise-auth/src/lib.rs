@@ -15,7 +15,6 @@ pub mod file_key;
 pub mod guid;
 pub mod identity;
 pub mod live;
-mod md5;
 pub mod parameters;
 pub mod profile;
 pub mod provisioning;

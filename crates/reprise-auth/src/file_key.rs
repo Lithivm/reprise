@@ -4,7 +4,7 @@
 
 use reprise_crypto::{Error, Result};
 
-use crate::md5::md5;
+use reprise_crypto::md5::md5;
 use crate::tables::{
     ADI_DATA_TABLES_HPP_FILE_KEY_FIXED_TABLE, ADI_DATA_TABLES_HPP_FILE_KEY_INITIAL_TABLES,
     ADI_DATA_TABLES_HPP_FILE_KEY_INPUT_TO_HASH_MASK,

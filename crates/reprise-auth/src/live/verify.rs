@@ -342,7 +342,7 @@ fn is_md5_hex(text: &str) -> bool {
 }
 
 fn md5_hex(data: &[u8]) -> String {
-    crate::md5::md5(data)
+    reprise_crypto::md5::md5(data)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()

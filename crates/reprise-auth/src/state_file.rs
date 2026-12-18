@@ -9,7 +9,7 @@ use sha1::{Digest, Sha1};
 
 use crate::adi_core::{aes_block_decrypt, aes_block_encrypt};
 use crate::adi_state::StateBody;
-use crate::md5::md5;
+use reprise_crypto::md5::md5;
 use crate::tables::{
     ADI_DATA_TABLES_HPP_STATE_BODY_OUTPUT_MASK,
     ADI_DATA_TABLES_HPP_STATE_FILE_TAG_KEY_BASE_MESSAGE, ADI_PARAMETERS_CPP_STATE_DATA,

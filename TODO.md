@@ -41,12 +41,12 @@
 - [x] `urls.py`（链接解析、曲目选择、质量校验、模板校验与渲染、文件名/目录名、stream tags 与排序）
 
 ### 阶段 4：取流与 Classic 周边
-- [ ] `live.py` 剩余部分（AMP 目录/封面/歌词/token、FPS/CKC 会话、下载辅助）
+- [x] `live.py` 剩余部分（AMP 目录/封面/歌词/token、FPS/CKC 会话、下载辅助；下载主流程在 `reprise-net` pipeline/track/classic）
 - [x] `live.py` token/FPS/CKC/播放列表辅助：apiToken 签名交换、media-user-token、master/media playlist、FPS 证书、request_ckc
 - [x] `live.py` AMP/ iTunes 目录、曲目元数据与 dispatch 元数据提取（`live/catalog.rs`，含 storefront 语言/目录分页/ISRC/查找回退/`to_track_metadata`，21 项测试）
 - [x] `live.py` 封面 URL/抓取缓存与歌词 TTML 解析渲染（`live/artwork.rs`、`live/lyrics.rs`，含封面格式/变体回退/CoverCache 并发去重/TTML 解析与 plain·lrc·karaoke 渲染/AMP 歌词抓取，20 项测试）
 - [x] `live.py` 下载校验元数据、chunk hash 与 MP4 artifact 检查（`live/verify.rs`，含 dispatch 验证元数据提取、分块 MD5 校验、fMP4/ALAC 流式检查与警告规则，6 项测试）
-- [ ] Classic 周边：`classic_seed_expand.py`、`classic_sids.py`、`classic_seed.py`、`classic_keybag.py`
+- [x] Classic 周边：`classic_seed_expand.py`、`classic_sids.py`、`classic_seed.py`、`classic_keybag.py`（`reprise-crypto/src/classic_*.rs`，含 SIDS/h3 解码、种子展开/阶段账、subKeyBag 导入与上下文缓存，33 项测试；`md5` 移入 `reprise-crypto` 共用）
 
 ### 阶段 5：上层编排与媒体功能
 - [ ] `session.py`
