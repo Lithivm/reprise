@@ -32,7 +32,7 @@
       `provisioning_session.py`、`provisioning_adjust.py`；以及 `profile.py` 中的 provision_store /
       provision_windows（依赖 provisioning；fixture + mock HTTP 流测试）
 - [x] `store.py`：CookieJar、StoreSession、StoreClient 签名请求（接入 `HttpGet`/`HttpPost`，含登录 2FA/换区/SP provisioning 与 21 项测试）
-- [ ] `windows_session.py`、`adi_windows` 周边 provisioning
+- [x] `windows_session.py` 会话核心：GrandSlam SRP/PET 登录、2FA（受信设备/SMS）、Windows SAP 会话、Store PET 登录与签名请求、`establish_windows_session`（6 项 mock HTTP 测试；播放相关辅助函数待阶段 4 接入 `live`/`subplayback` 后移植）
 
 ### 阶段 3：网络与配置支撑
 - [x] `UreqClient` 暴露响应头（`HttpResponse.headers`：Date/Age/X-Cache、Set-Cookie 等）

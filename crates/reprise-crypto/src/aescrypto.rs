@@ -3,6 +3,7 @@
 use aes::cipher::generic_array::GenericArray;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
+use aes::Aes256;
 
 use crate::error::{Error, Result};
 
@@ -173,4 +174,72 @@ fn len_remainder(msg: &[u8]) -> usize {
     } else {
         rem
     }
+}
+
+fn aes256_ecb_decrypt_block(key: &[u8; 32], block: &[u8; 16]) -> [u8; 16] {
+    let cipher = Aes256::new(GenericArray::from_slice(key));
+    let mut buf = GenericArray::clone_from_slice(block);
+    cipher.decrypt_block(&mut buf);
+    buf.into()
+}
+
+fn aes256_ecb_encrypt_block(key: &[u8; 32], block: &[u8; 16]) -> [u8; 16] {
+    let cipher = Aes256::new(GenericArray::from_slice(key));
+    let mut buf = GenericArray::clone_from_slice(block);
+    cipher.encrypt_block(&mut buf);
+    buf.into()
+}
+
+fn check_cbc256(key_len: usize, iv_len: usize, data: &[u8]) -> Result<()> {
+    if key_len != 32 {
+        return Err(Error::new(format!(
+            "AES-256 key must be 32 bytes, got {key_len}"
+        )));
+    }
+    if iv_len != BLOCK {
+        return Err(Error::new(format!(
+            "AES-256-CBC IV must be 16 bytes, got {iv_len}"
+        )));
+    }
+    if data.is_empty() || data.len() % BLOCK != 0 {
+        return Err(Error::new(format!(
+            "CBC data length must be a positive multiple of 16, got {}",
+            data.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Raw AES-256-CBC decryption with no padding (ciphertext must be 16-byte aligned).
+pub fn aes256_cbc_decrypt_nopad(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    check_cbc256(key.len(), iv.len(), data)?;
+    let key: [u8; 32] = key.try_into().expect("key length checked");
+    let mut prev: [u8; 16] = iv.try_into().expect("iv length checked");
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks_exact(BLOCK) {
+        let ct: [u8; 16] = chunk.try_into().expect("chunk is 16 bytes");
+        let decrypted = aes256_ecb_decrypt_block(&key, &ct);
+        for i in 0..BLOCK {
+            out.push(decrypted[i] ^ prev[i]);
+        }
+        prev = ct;
+    }
+    Ok(out)
+}
+
+/// Raw AES-256-CBC encryption with no padding (input must be 16-byte aligned).
+pub fn aes256_cbc_encrypt_nopad(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    check_cbc256(key.len(), iv.len(), data)?;
+    let key: [u8; 32] = key.try_into().expect("key length checked");
+    let mut prev: [u8; 16] = iv.try_into().expect("iv length checked");
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks_exact(BLOCK) {
+        let mut block = [0u8; 16];
+        for i in 0..BLOCK {
+            block[i] = chunk[i] ^ prev[i];
+        }
+        prev = aes256_ecb_encrypt_block(&key, &block);
+        out.extend_from_slice(&prev);
+    }
+    Ok(out)
 }

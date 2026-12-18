@@ -457,7 +457,7 @@ fn hint_suffix(hint: &str) -> String {
     }
 }
 
-fn format_store_rejection(result: &Value) -> String {
+pub(crate) fn format_store_rejection(result: &Value) -> String {
     let action = result.get("action").and_then(Value::as_object);
     let failure = py_str(result.get("failureType"));
     let error_code = py_str(result.get("errorCode"));

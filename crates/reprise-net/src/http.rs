@@ -52,6 +52,28 @@ pub trait HttpPost: Send + Sync {
     ) -> std::result::Result<HttpResponse, HttpError>;
 }
 
+impl<T: HttpGet + ?Sized> HttpGet for &T {
+    fn get(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        range: Option<(u64, u64)>,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        T::get(&**self, url, headers, range)
+    }
+}
+
+impl<T: HttpPost + ?Sized> HttpPost for &T {
+    fn post(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        body: &[u8],
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        T::post(&**self, url, headers, body)
+    }
+}
+
 fn response_headers(response: &ureq::http::Response<ureq::Body>) -> Vec<(String, String)> {
     response
         .headers()
