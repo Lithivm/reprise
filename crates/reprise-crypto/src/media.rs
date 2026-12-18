@@ -122,7 +122,7 @@ fn boxes_fill_exactly(data: &[u8], start: usize, end: usize) -> bool {
     offset == end && count > 0
 }
 
-fn sample_entry_child_start(data: &[u8], box_type: &[u8; 4], payload: usize, end: usize) -> usize {
+pub fn sample_entry_child_start(data: &[u8], box_type: &[u8; 4], payload: usize, end: usize) -> usize {
     let visual = box_type == b"encv" || box_type == b"avc1";
     let candidates: &[usize] = if visual { &[78, 8] } else { &[28, 44, 64, 8] };
     for &skip in candidates {

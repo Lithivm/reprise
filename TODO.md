@@ -45,7 +45,7 @@
 - [x] `live.py` token/FPS/CKC/播放列表辅助：apiToken 签名交换、media-user-token、master/media playlist、FPS 证书、request_ckc
 - [x] `live.py` AMP/ iTunes 目录、曲目元数据与 dispatch 元数据提取（`live/catalog.rs`，含 storefront 语言/目录分页/ISRC/查找回退/`to_track_metadata`，21 项测试）
 - [x] `live.py` 封面 URL/抓取缓存与歌词 TTML 解析渲染（`live/artwork.rs`、`live/lyrics.rs`，含封面格式/变体回退/CoverCache 并发去重/TTML 解析与 plain·lrc·karaoke 渲染/AMP 歌词抓取，20 项测试）
-- [ ] `live.py` 下载校验元数据、chunk hash 与 MP4 artifact 检查
+- [x] `live.py` 下载校验元数据、chunk hash 与 MP4 artifact 检查（`live/verify.rs`，含 dispatch 验证元数据提取、分块 MD5 校验、fMP4/ALAC 流式检查与警告规则，6 项测试）
 - [ ] Classic 周边：`classic_seed_expand.py`、`classic_sids.py`、`classic_seed.py`、`classic_keybag.py`
 
 ### 阶段 5：上层编排与媒体功能
