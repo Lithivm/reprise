@@ -630,6 +630,7 @@ dependencies = [
  "base64",
  "num-bigint",
  "plist",
+ "quick-xml",
  "rand",
  "reprise-crypto",
  "reprise-net",
