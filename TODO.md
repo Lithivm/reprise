@@ -36,9 +36,9 @@
 
 ### 阶段 3：网络与配置支撑
 - [x] `UreqClient` 暴露响应头（`HttpResponse.headers`：Date/Age/X-Cache、Set-Cookie 等）
-- [ ] `net.py`（Clock / 请求封装）
-- [ ] `certs.py`、`tokens.py`、`config.py`、`log.py`
-- [ ] `urls.py`
+- [x] `net.py`（Clock / 请求封装：HTTP 日期解析、时区同步、默认头合并、GET 重试；流式下载与空闲超时暂缓）
+- [x] `certs.py`、`tokens.py`、`log.py`（证书锚点/host 判定、开发者 token 抓取、日志脱敏与格式化；`config.py` 因依赖 TOML/CLI 延迟到阶段 6）
+- [x] `urls.py`（链接解析、曲目选择、质量校验、模板校验与渲染、文件名/目录名、stream tags 与排序）
 
 ### 阶段 4：取流与 Classic 周边
 - [ ] `live.py` 剩余部分（AMP 目录/封面/歌词/token、FPS/CKC 会话、下载辅助）
@@ -51,5 +51,6 @@
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`
 
 ### 阶段 6：CLI 与收尾
+- [ ] `config.py`（TOML 解析与参数校验；依赖本阶段 CLI 与阶段 4/5 校验器）
 - [ ] `cli.py` / 二进制入口
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件
