@@ -285,11 +285,13 @@ fn fetch_range_retries_transient_failures_only() {
         Ok(HttpResponse {
             status: 503,
             body: Vec::new(),
-        }),
+            headers: Vec::new(),
+}),
         Ok(HttpResponse {
             status: 206,
             body: b"ok".to_vec(),
-        }),
+            headers: Vec::new(),
+}),
     ]);
     let body =
         fetch_range_with_retry(&mock, "https://cdn/x", &headers, Some((10, 4)), "segment 0", &policy)
@@ -311,7 +313,8 @@ fn fetch_range_retries_transient_failures_only() {
     let not_found = MockHttp::new(vec![Ok(HttpResponse {
         status: 404,
         body: Vec::new(),
-    })]);
+        headers: Vec::new(),
+})]);
     let err =
         fetch_range_with_retry(&not_found, "https://cdn/x", &headers, None, "segment 0", &policy)
             .unwrap_err();
@@ -395,15 +398,18 @@ fn download_segments_decrypts_in_order_with_requests() {
         Ok(HttpResponse {
             status: 200,
             body: init.clone(),
-        }),
+            headers: Vec::new(),
+}),
         Ok(HttpResponse {
             status: 200,
             body: segment.clone(),
-        }),
+            headers: Vec::new(),
+}),
         Ok(HttpResponse {
             status: 206,
             body: segment.clone(),
-        }),
+            headers: Vec::new(),
+}),
     ]);
     let options = DownloadOptions {
         concurrency: 2,
@@ -466,7 +472,8 @@ impl HttpGet for SlowOrderedHttp {
             return Ok(HttpResponse {
                 status: 200,
                 body: self.init.clone(),
-            });
+                headers: Vec::new(),
+});
         }
         let index: usize = url
             .rsplit('/')
@@ -487,7 +494,8 @@ impl HttpGet for SlowOrderedHttp {
         Ok(HttpResponse {
             status: 200,
             body: self.bodies[index].clone(),
-        })
+            headers: Vec::new(),
+})
     }
 }
 

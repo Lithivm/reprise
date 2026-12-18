@@ -31,11 +31,11 @@
 - [x] provisioning 组：`provisioning.py`、`provisioning_hardware.py`、`provisioning_messages.py`、
       `provisioning_session.py`、`provisioning_adjust.py`；以及 `profile.py` 中的 provision_store /
       provision_windows（依赖 provisioning；fixture + mock HTTP 流测试）
-- [ ] `store.py`：CookieJar、StoreSession、StoreClient 签名请求（接入 `HttpPost`）
+- [x] `store.py`：CookieJar、StoreSession、StoreClient 签名请求（接入 `HttpGet`/`HttpPost`，含登录 2FA/换区/SP provisioning 与 21 项测试）
 - [ ] `windows_session.py`、`adi_windows` 周边 provisioning
 
 ### 阶段 3：网络与配置支撑
-- [ ] `UreqClient` 暴露响应头（Date/Age/X-Cache）
+- [x] `UreqClient` 暴露响应头（`HttpResponse.headers`：Date/Age/X-Cache、Set-Cookie 等）
 - [ ] `net.py`（Clock / 请求封装）
 - [ ] `certs.py`、`tokens.py`、`config.py`、`log.py`
 - [ ] `urls.py`

@@ -8,6 +8,7 @@ use ureq::{Agent, Proxy};
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,19 @@ pub trait HttpPost: Send + Sync {
         headers: &BTreeMap<String, String>,
         body: &[u8],
     ) -> std::result::Result<HttpResponse, HttpError>;
+}
+
+fn response_headers(response: &ureq::http::Response<ureq::Body>) -> Vec<(String, String)> {
+    response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 pub struct UreqClient {
@@ -106,6 +120,7 @@ impl HttpPost for UreqClient {
             .send(body)
             .map_err(|e| HttpError::new(e.to_string()))?;
         let status = response.status().as_u16();
+        let headers = response_headers(&response);
         let mut reader = response.body_mut().as_reader();
         let mut response_body = Vec::new();
         std::io::Read::read_to_end(&mut reader, &mut response_body)
@@ -113,6 +128,7 @@ impl HttpPost for UreqClient {
         Ok(HttpResponse {
             status,
             body: response_body,
+            headers,
         })
     }
 }
@@ -138,10 +154,15 @@ impl HttpGet for UreqClient {
             .call()
             .map_err(|e| HttpError::new(e.to_string()))?;
         let status = response.status().as_u16();
+        let headers = response_headers(&response);
         let mut reader = response.body_mut().as_reader();
         let mut body = Vec::new();
         std::io::Read::read_to_end(&mut reader, &mut body)
             .map_err(|e| HttpError::new(e.to_string()))?;
-        Ok(HttpResponse { status, body })
+        Ok(HttpResponse {
+            status,
+            body,
+            headers,
+        })
     }
 }

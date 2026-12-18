@@ -31,6 +31,7 @@ pub mod sap_session;
 pub mod sap_signing;
 pub mod state_file;
 pub mod state_import;
+pub mod store;
 pub mod tables;
 
 pub use adi_state::{StateBody, PROFILE_GRANDSLAM, PROFILE_STORE};

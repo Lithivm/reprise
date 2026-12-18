@@ -541,13 +541,13 @@ fn plist_value_to_json(value: plist::Value) -> serde_json::Value {
     }
 }
 
-fn decode_document(body: &[u8]) -> Result<serde_json::Value> {
+pub(crate) fn decode_document(body: &[u8]) -> Result<serde_json::Value> {
     let trimmed = body
         .iter()
         .skip_while(|byte| byte.is_ascii_whitespace())
         .copied()
         .collect::<Vec<u8>>();
-    if trimmed.first() == Some(&b'{') {
+    if matches!(trimmed.first(), Some(b'{') | Some(b'[')) {
         let text = std::str::from_utf8(&trimmed).map_err(|e| Error::new(e.to_string()))?;
         return serde_json::from_str(text).map_err(|e| Error::new(e.to_string()));
     }

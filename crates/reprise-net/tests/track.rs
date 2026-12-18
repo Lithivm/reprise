@@ -53,11 +53,13 @@ impl HttpGet for MockHttp {
             Some(body) => Ok(HttpResponse {
                 status: 200,
                 body: body.clone(),
-            }),
+                headers: Vec::new(),
+}),
             None => Ok(HttpResponse {
                 status: 404,
                 body: Vec::new(),
-            }),
+                headers: Vec::new(),
+}),
         }
     }
 }

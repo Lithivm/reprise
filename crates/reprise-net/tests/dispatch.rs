@@ -23,7 +23,11 @@ struct MockPost {
 impl MockPost {
     fn new(status: u16, body: Vec<u8>) -> Self {
         Self {
-            response: HttpResponse { status, body },
+            response: HttpResponse {
+                status,
+                body,
+                headers: Vec::new(),
+            },
             calls: Mutex::new(Vec::new()),
         }
     }

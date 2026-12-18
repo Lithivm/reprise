@@ -137,14 +137,16 @@ fn json_response(value: Value) -> HttpResponse {
     HttpResponse {
         status: 200,
         body: serde_json::to_vec(&value).unwrap(),
-    }
+        headers: Vec::new(),
+}
 }
 
 fn xml_response(value: plist::Value) -> HttpResponse {
     HttpResponse {
         status: 200,
         body: to_plist_xml(&value),
-    }
+        headers: Vec::new(),
+}
 }
 
 fn entropy_from_fixture(session: &Value) -> BodyEntropy {
