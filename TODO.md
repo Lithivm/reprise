@@ -3,6 +3,7 @@
 对照源：`hiro`（Python，AGPL-3.0，参考实现，位于临时目录），reprise 为 Rust 重写。
 工作区：`crates/reprise-auth`、`crates/reprise-crypto`、`crates/reprise-net`。
 推进方式：按阶段推进，做一个勾一个，每块都带对照 hiro / 参考向量的测试并单独提交。
+最终形态：CLI（agent 友好）+ GPUI 桌面应用，两者共用同一套业务库，不各写一遍流程。
 
 ## 已完成
 
@@ -54,7 +55,24 @@
 - [ ] `mux.py`、`mp4stream.py`、`alac_repair.py`
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`
 
-### 阶段 6：CLI 与收尾
+### 阶段 6：Agent 友好 CLI 与配置
+CLI 设计原则（先定接口再实现）：
+- 非交互可完成全部操作：无 TTY 时不提示，输入全部由 flag / 环境变量 / stdin 提供（密码、2FA、确认等）；
+- 双输出模式：默认人类可读，`--json` 输出结构化结果到 stdout；日志、进度、诊断一律走 stderr；
+- 稳定契约：语义化退出码、错误信息可定位、`--dry-run`、幂等与可重试；
+- 自描述：`--help` 覆盖全部参数与示例；配置探测走 `doctor --json`；
+- 对齐 hiro 的 CLI 命令/参数与 TOML 配置语义，差异需记录。
 - [ ] `config.py`（TOML 解析与参数校验；依赖本阶段 CLI 与阶段 4/5 校验器）
 - [ ] `cli.py` / 二进制入口
+- [ ] CLI 集成测试（agent 场景：非交互、`--json`、退出码、无 TTY）
+
+### 阶段 7：GPUI 桌面应用
+- 新建 `reprise-gui` crate；业务逻辑复用共享库（session/runtime/config），GUI 只是薄壳
+- [ ] 应用骨架与全局状态
+- [ ] 设备初始化与登录（含 2FA，复用 auth 会话）
+- [ ] 链接/搜索 → 选曲 → 下载队列与进度
+- [ ] 设置（读写同一份 TOML 配置）与日志/错误展示
+- [ ] GUI 冒烟测试
+
+### 阶段 8：端到端集成与收尾
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件

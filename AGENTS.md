@@ -1,6 +1,6 @@
 # reprise
 
-hiro 的 Rust 重写 + GPUI 桌面界面。**永远以中文交流/提交信息。**
+hiro 的 Rust 重写，最终形态为双入口：**agent 友好的 CLI** 与 **GPUI 桌面应用**，共用同一套业务库。**永远以中文交流/提交信息。**
 
 ## 技术栈
 
@@ -9,7 +9,9 @@ hiro 的 Rust 重写 + GPUI 桌面界面。**永远以中文交流/提交信息�
   - `crates/reprise-crypto`：纯计算层（SPC/CKC/Classic/MP4 等格式与加解密），无网络、无 IO 依赖。
   - `crates/reprise-net`：HTTP（`ureq`）、下载编排、目录/track/classic/dispatch。
   - `crates/reprise-auth`：ADI、SAP、provisioning、Store/GrandSlam 会话。
-  - 尚未创建：上层编排/CLI/GPUI 壳（见 TODO 阶段 5/6）。
+  - 尚未创建：上层编排（阶段 5）、`reprise` CLI（阶段 6）、`reprise-gui` GPUI 应用（阶段 7）。
+- CLI 面向 agent：非交互可完成全部操作（无 TTY 不提示），`--json` 结构化输出到 stdout，日志与进度走 stderr，语义化退出码。
+- 业务逻辑只写在库层；CLI 与 GUI 都是薄壳，不各写一套流程。
 - 依赖复用现有选择（`aes`、`rsa`、`sha2`、`ureq`、`plist`、`serde_json` 等）；Python 只用于 `scripts/gen_*.py` 生成测试向量，运行时不得依赖 Python。
 
 ## 参考来源（行为基准）
