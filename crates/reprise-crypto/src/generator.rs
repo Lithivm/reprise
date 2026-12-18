@@ -159,11 +159,28 @@ pub struct SpcSummary {
     pub r1_integrity: [u8; 16],
 }
 
+/// Cryptographic session materials extracted from a generated SPC payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpcMaterials {
+    pub spck: [u8; 16],
+    pub data_iv: [u8; 16],
+    pub anti_replay_seed: Vec<u8>,
+    pub r2: [u8; 21],
+    pub dask: [u8; 16],
+    pub sk: [u8; 16],
+    pub hu: [u8; 20],
+    pub r1: [u8; 44],
+    pub r1_integrity: [u8; 16],
+    pub asset_id: String,
+    pub media_playback_hex: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct SpcResult {
     pub data: Vec<u8>,
     pub tllv: Vec<u8>,
     pub summary: SpcSummary,
+    pub materials: SpcMaterials,
 }
 
 fn require_len<'a>(value: &'a [u8], n: usize, name: &str) -> Result<&'a [u8]> {
@@ -194,6 +211,9 @@ struct SessionBlock {
     r1_blob: [u8; 112],
     r1_integrity: [u8; 16],
     dask: [u8; 16],
+    sk: [u8; 16],
+    hu: [u8; 20],
+    r1: [u8; 44],
 }
 
 fn build_session_block(request: &SpcRequest, r1_rng: &mut AnyRng) -> Result<SessionBlock> {
@@ -250,6 +270,9 @@ fn build_session_block(request: &SpcRequest, r1_rng: &mut AnyRng) -> Result<Sess
         r1_blob,
         r1_integrity,
         dask: check.dask,
+        sk: check.sk,
+        hu: check.hu,
+        r1: check.r1,
     })
 }
 
@@ -400,10 +423,42 @@ pub fn generate_with_crypto_rng(
         r1_integrity: session.r1_integrity,
     };
 
+    let semantic_value = |tag: u64| -> Vec<u8> {
+        blocks
+            .iter()
+            .find(|block| block.tag == tag && block.is_semantic())
+            .map(|block| block.value.clone())
+            .unwrap_or_default()
+    };
+    let anti_replay_seed = semantic_value(tllv::TAG_ANTI_REPLAY_SEED);
+    if anti_replay_seed.is_empty() {
+        bail!("Generated SPC is missing AntiReplaySeed");
+    }
+    let asset_value = semantic_value(tllv::TAG_ASSET_ID);
+    let media_value = semantic_value(tllv::TAG_MEDIA_PLAYBACK_STATE);
+    let mut media_playback_hex = String::with_capacity(media_value.len() * 2);
+    for byte in &media_value {
+        media_playback_hex.push_str(&format!("{byte:02x}"));
+    }
+    let materials = SpcMaterials {
+        spck,
+        data_iv,
+        anti_replay_seed,
+        r2: session.r2,
+        dask: session.dask,
+        sk: session.sk,
+        hu: session.hu,
+        r1: session.r1,
+        r1_integrity: session.r1_integrity,
+        asset_id: String::from_utf8_lossy(&asset_value).into_owned(),
+        media_playback_hex,
+    };
+
     Ok(SpcResult {
         data: spc_bytes,
         tllv: tllv_bytes,
         summary,
+        materials,
     })
 }
 
@@ -578,10 +633,12 @@ pub fn build_spc_v3_video(
     summary.version = container::SPC_V3_VERSION;
     summary.total_len = v3_bytes.len();
     summary.header_len = container::SPC_V3_HEADER_LEN;
+    let materials = base.materials;
     Ok(SpcResult {
         data: v3_bytes,
         tllv: aligned_plain,
         summary,
+        materials,
     })
 }
 

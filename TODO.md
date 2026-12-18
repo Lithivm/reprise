@@ -42,6 +42,10 @@
 
 ### 阶段 4：取流与 Classic 周边
 - [ ] `live.py` 剩余部分（AMP 目录/封面/歌词/token、FPS/CKC 会话、下载辅助）
+- [x] `live.py` token/FPS/CKC/播放列表辅助：apiToken 签名交换、media-user-token、master/media playlist、FPS 证书、request_ckc
+- [ ] `live.py` AMP/ iTunes 目录、曲目元数据与 dispatch 元数据提取
+- [ ] `live.py` 封面 URL/抓取缓存与歌词 TTML 解析渲染
+- [ ] `live.py` 下载校验元数据、chunk hash 与 MP4 artifact 检查
 - [ ] Classic 周边：`classic_seed_expand.py`、`classic_sids.py`、`classic_seed.py`、`classic_keybag.py`
 
 ### 阶段 5：上层编排与媒体功能
