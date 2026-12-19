@@ -53,7 +53,7 @@
 - [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；在线探测 `check_session_online`/`precheck_subscription`/relogin 就绪待 `backends/port.py` 后补）
 - [ ] `runtime.py`（核心下载流程优先）
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
-- [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`
+- [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client`/`open_sap`/`PortBackend` 待 StoreClient 构建器适配与 `provision_store_from_challenge`）
 
 ### 阶段 6：Agent 友好 CLI 与配置
 CLI 设计原则（先定接口再实现）：

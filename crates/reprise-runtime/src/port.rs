@@ -1,0 +1,59 @@
+//! Backend port façade — ported from hiro's `backends/port.py` (AGPL-3.0-only).
+//!
+//! The profile / session / state-import helpers that the runtime and CLI need are
+//! implemented here. The `StoreClient` factory (`make_store_client`), `open_sap`, and the
+//! `PortBackend` class are **deferred**: hiro drives a mutable-attribute `StoreClient`
+//! (`client.sap = …`, `client.provisioner = …`) and branches on an optional
+//! `profile.state`, whereas reprise's `StoreClient` is an immutable builder over a
+//! concrete-`StateBody` `DeviceProfile`; `PortBackend.store_login` additionally needs
+//! `provision_store_from_challenge`, which is not yet ported into `reprise-auth`.
+//! Those land once that adaptation is settled (see TODO).
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::Value;
+
+use reprise_auth::profile::DeviceProfile;
+use reprise_auth::state_import::{load_state_directory, profile_from, StoreIdentity};
+use reprise_auth::store::{validate_store_profile, StoreSession, DEFAULT_AGENT, DEFAULT_STOREFRONT};
+use reprise_net::error::{Error, Result};
+
+use crate::session::expanduser;
+
+/// Load a `DeviceProfile` from a JSON state file, erroring if it is missing.
+pub fn load_profile(path: &str) -> Result<DeviceProfile> {
+    let target = Path::new(path);
+    if !target.exists() {
+        return Err(Error::new(format!("missing device state: {}", path)));
+    }
+    let text = fs::read_to_string(target).map_err(|e| Error::new(e.to_string()))?;
+    let data: Value = serde_json::from_str(&text)
+        .map_err(|e| Error::new(format!("invalid device state {}: {}", path, e)))?;
+    Ok(DeviceProfile::from_dict(&data)?)
+}
+
+/// Load and validate that `path` holds a store-capable `DeviceProfile`.
+pub fn require_store_profile(path: &str) -> Result<DeviceProfile> {
+    let profile = load_profile(path)?;
+    validate_store_profile(&profile)?;
+    Ok(profile)
+}
+
+/// Load a persisted `StoreSession` from `path` with default agent/storefront fallbacks.
+pub fn load_store_session(path: &str) -> Result<StoreSession> {
+    let data = crate::session::read_run_session_dict(path, DEFAULT_AGENT, DEFAULT_STOREFRONT)?;
+    Ok(StoreSession::from_dict(&data)?)
+}
+
+/// Read a state directory written by the native client (`identity.json` + bound state file).
+pub fn import_state_directory(
+    directory: &str,
+    name: &str,
+    storefront: &str,
+) -> Result<(DeviceProfile, StoreIdentity)> {
+    let dir = expanduser(directory);
+    let (identity, state) = load_state_directory(&dir, name, false)?;
+    let profile = profile_from(&identity, state, storefront);
+    Ok((profile, identity))
+}

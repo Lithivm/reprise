@@ -101,7 +101,7 @@ fn now_secs() -> f64 {
 }
 
 /// Expand a leading `~` to the user's home directory (mirrors `Path.expanduser`).
-fn expanduser(path: &str) -> PathBuf {
+pub(crate) fn expanduser(path: &str) -> PathBuf {
     if path == "~" {
         if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
             return PathBuf::from(home);
