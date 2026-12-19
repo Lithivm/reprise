@@ -324,12 +324,23 @@ fn doctor_empty_state_exits_0() {
 }
 
 #[test]
-fn doctor_net_warns_but_succeeds() {
+fn doctor_net_probes_and_succeeds() {
     let dir = temp_dir("doctor-net");
     let out = run_bin(&["doctor", "--state", dir.to_str().unwrap(), "--net"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
-    // --net 未实现 → 警告但仍输出离线报告。
-    assert!(stderr_str(&out).contains("--net"), "{}", stderr_str(&out));
     let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).unwrap();
     assert!(parsed["state"].is_object());
+    // --net 已实现：报告并入 net 探测段。探测结果依网络而定（ok/error 均合法），
+    // 只验结构：5 个端点各为对象、含 url/tls 字段。
+    let net = &parsed["net"];
+    assert!(
+        net.is_object(),
+        "report should include net section: {}",
+        stdout_str(&out)
+    );
+    for key in ["bag", "gsa_lookup", "amp_web", "play", "fps_cert"] {
+        assert!(net[key].is_object(), "net.{key} should be an object");
+        assert!(net[key]["url"].is_string(), "net.{key}.url should be a string");
+        assert!(net[key]["tls"].is_object(), "net.{key}.tls should be an object");
+    }
 }

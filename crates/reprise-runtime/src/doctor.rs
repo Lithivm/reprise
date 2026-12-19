@@ -1,8 +1,8 @@
 //! 本地能力与状态就绪诊断（hiro `doctor.py` 的离线子集）。
 //!
-//! [`build_doctor_report`] 汇总 device.json / session.json / fps_cert.der 的就绪状态，
-//! 全部离线（不触网络）。hiro 的 `tls_report`/`probe_endpoints`（网络）与
-//! kotone 自检（外部工具，reprised 不使用）不在本模块（见 TODO.md）。
+//! [`build_doctor_report`] 汇总 device.json / session.json / fps_cert.der 的就绪状态（离线）；
+//! [`probe_endpoints`]/[`probe_net`] 提供 `doctor --net` 远程端点探测（hiro `probe_endpoints`，
+//! 只读 GET）。kotone 自检（外部工具，reprised 不使用）不在本模块（见 TODO.md）。
 //!
 //! 与 hiro 的差异：`inspect_key_sources` 的 kotone/classic-VM 部分为 hiro 特有，reprised
 //! 改为在报告中给出 device/login 能力信息；FPS 证书就绪仍由 [`inspect_cert_state`] 给出。
@@ -15,6 +15,13 @@ use reprise_auth::store::{describe_profile_kind, validate_store_profile};
 
 use crate::port::load_store_session;
 use crate::session::expanduser;
+
+use std::collections::BTreeMap;
+
+use reprise_auth::profile::{CONTROL_AGENT, GSA_LOOKUP, STORE_BAG_URL};
+use reprise_net::dispatch::PLAY_HOST;
+use reprise_net::http::{HttpGet, UreqClient};
+use reprise_net::urls::STORE_HOST;
 
 /// 校验 DER 结构（hiro `_validate_der_bytes`）：逐个解析 SEQUENCE(0x30) + 长度，
 /// 返回 `None` 表示合法，否则为错误描述。
@@ -334,6 +341,63 @@ pub fn build_doctor_report(state_dir: &str, cert_path: Option<&str>) -> Value {
         },
         "state": state,
     })
+}
+
+/// 探测远程端点可达性（hiro `probe_endpoints`）：对每个端点做 GET（ureq 内部完成
+/// TLS 握手与证书校验），记录 url/tls/status/bytes/ok 与错误。只读、无需会话。
+///
+/// 与 hiro 差异：hiro 先做独立 `tls_report`（裸 TLS 握手、取版本号）再 HTTP GET；
+/// reprised 用 ureq，TLS 内含于 GET、不单独报告版本号——拿到 HTTP 响应即视为 TLS
+/// 校验通过（`tls.verified=true`），失败则记 `tls.error`。
+pub fn probe_endpoints(http: &dyn HttpGet) -> Value {
+    let amp_web = format!("https://{STORE_HOST}");
+    let checks: [(&str, std::borrow::Cow<'_, str>); 5] = [
+        ("bag", STORE_BAG_URL.into()),
+        ("gsa_lookup", GSA_LOOKUP.into()),
+        ("amp_web", amp_web.as_str().into()),
+        ("play", PLAY_HOST.into()),
+        ("fps_cert", FPS_CERT_URL.into()),
+    ];
+    let mut report = serde_json::Map::new();
+    for (name, url) in checks {
+        report.insert(name.to_owned(), probe_one_endpoint(http, url.as_ref()));
+    }
+    Value::Object(report)
+}
+
+/// `doctor --net` 便捷入口：构建默认 [`UreqClient`] 再探测
+/// （hiro `build_doctor_report` 会并入 `probe_endpoints` 结果）。
+pub fn probe_net() -> Value {
+    probe_endpoints(&UreqClient::new())
+}
+
+fn probe_one_endpoint(http: &dyn HttpGet, url: &str) -> Value {
+    let mut headers = BTreeMap::new();
+    headers.insert("User-Agent".to_owned(), CONTROL_AGENT.to_owned());
+    let mut entry = serde_json::Map::new();
+    entry.insert("url".to_owned(), Value::String(url.to_owned()));
+    match http.get(url, &headers, None) {
+        Ok(response) => {
+            entry.insert("tls".to_owned(), json!({ "verified": true }));
+            entry.insert("status".to_owned(), json!(response.status));
+            entry.insert("bytes".to_owned(), json!(response.body.len() as u64));
+            entry.insert(
+                "ok".to_owned(),
+                Value::Bool(response.status >= 200 && response.status < 300),
+            );
+        }
+        Err(error) => {
+            let clipped: String = error.to_string().chars().take(160).collect();
+            entry.insert(
+                "tls".to_owned(),
+                json!({ "verified": false, "error": clipped }),
+            );
+            entry.insert("status".to_owned(), Value::Null);
+            entry.insert("ok".to_owned(), Value::Bool(false));
+            entry.insert("error".to_owned(), Value::String(clipped));
+        }
+    }
+    Value::Object(entry)
 }
 
 #[cfg(test)]

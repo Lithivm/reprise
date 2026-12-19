@@ -1,8 +1,8 @@
 //! `reprise doctor`：本地能力与状态就绪诊断（hiro `cli.py` `_doctor`）。
 //!
 //! 输出 JSON 报告（hiro `print_json`）；业务逻辑在 `reprise_runtime::doctor`。
-//! `--net` 端点探测与 `--selftest`（kotone 自检）尚未实现（网络/外部工具后置），
-//! 警告后忽略，仍输出离线状态报告。
+//! `--net` 做远程端点探测（[`reprise_runtime::doctor::probe_net`]，只读 GET）；
+//! `--selftest`（kotone 自检）不适用于 reprised，警告后忽略。
 
 use serde_json::Value;
 
@@ -20,15 +20,14 @@ fn print_json(payload: &Value) {
 
 /// `reprise doctor`：构建并输出状态就绪报告。
 pub fn doctor(args: &DoctorArgs) -> Result<i32> {
+    let mut report = build_doctor_report(&args.state, args.cert.as_deref());
     if args.net {
-        eprintln!(
-            "warning: `--net` 端点探测尚未实现（网络后置），仅输出离线状态报告"
-        );
+        // hiro `probe_endpoints`：探测远程端点可达性（只读 GET，无需会话）。
+        report["net"] = reprise_runtime::doctor::probe_net();
     }
     if args.selftest {
         eprintln!("warning: `--selftest`（kotone 自检）不适用于 reprised，已忽略");
     }
-    let report = build_doctor_report(&args.state, args.cert.as_deref());
     print_json(&report);
     Ok(0)
 }
