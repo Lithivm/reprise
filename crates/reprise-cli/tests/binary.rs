@@ -310,3 +310,26 @@ fn device_import_from_device_json_exits_0() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
     assert!(target.join("device.json").is_file());
 }
+
+#[test]
+fn doctor_empty_state_exits_0() {
+    let dir = temp_dir("doctor-empty");
+    let out = run_bin(&["doctor", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert!(parsed["state"].is_object());
+    // 空状态目录 → 未就绪。
+    assert_eq!(parsed["state"]["ready"], false);
+    assert_eq!(parsed["state"]["device"]["exists"], false);
+}
+
+#[test]
+fn doctor_net_warns_but_succeeds() {
+    let dir = temp_dir("doctor-net");
+    let out = run_bin(&["doctor", "--state", dir.to_str().unwrap(), "--net"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    // --net 未实现 → 警告但仍输出离线报告。
+    assert!(stderr_str(&out).contains("--net"), "{}", stderr_str(&out));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert!(parsed["state"].is_object());
+}

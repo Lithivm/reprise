@@ -93,7 +93,8 @@ CLI 设计原则（先定接口再实现）：
 - [ ] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线。
   - `device_admin` 库层进度：`show_device`/`list_devices`/`remove_device`（WP5 块 1/2）+ `verify_device` + `export_device`/`import_device_dir`（WP5-2：ADI envelope/tag/解密复用 `import_state_directory`、导出/导入均前后 verify、全离线；17 项集成测试含真实 fixture 解密）。
   - CLI 接线进度：`device list/show/remove`（块 1/2）+ `device verify/export/import`（WP5-2：verify print_json+退出码 0/1、export print_json、import emit_action_output；4 项二进制测试）。
-  - 待做：`slots`/`unbind`（远程 store API）、`new`（需网络供应）、`doctor` 留在线阶段。
+  - `doctor`（WP5-3）：离线状态就绪诊断 `reprise-runtime/src/doctor.rs`（`validate_der_bytes`/`inspect_device_state`/`inspect_session_state`/`inspect_cert_state`/`inspect_state_readiness`/`build_doctor_report`）+ CLI `doctor` 接线（print_json 报告；`--net`/`--selftest` 警告后忽略）；12 项库测试 + 2 项二进制测试。网络部分（`tls_report`/`probe_endpoints`）与 kotone 自检留在线阶段。
+  - 待做：`slots`/`unbind`（远程 store API）、`new`（需网络供应）、doctor 的 `--net` 端点探测。
 - 与 hiro 的差异（已记录）：
   - `--cacert`/`--insecure`/`timeout`/`retries`：UreqClient 暂不支持，警告后忽略；
   - `--subtitles`/`--duration`/`--limit`：radio 未实现（后续可选），警告后忽略；

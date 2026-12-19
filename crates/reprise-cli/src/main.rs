@@ -121,11 +121,7 @@ fn run(argv: Vec<String>) -> i32 {
                 Ok(exit_codes::ACTION_FAILED)
             }
         },
-        // doctor：阶段 5 接线
-        other => {
-            eprintln!("error: `{}` 尚未实现（见 TODO.md 阶段规划）", command_name(other));
-            Ok(exit_codes::ACTION_FAILED)
-        }
+        Command::Doctor(args) => reprise_cli::commands::doctor::doctor(args),
     };
     match result {
         Ok(code) => code,
@@ -133,18 +129,6 @@ fn run(argv: Vec<String>) -> i32 {
             eprintln!("error: {error}");
             exit_codes::ACTION_FAILED
         }
-    }
-}
-
-fn command_name(command: &Command) -> &'static str {
-    match command {
-        Command::Run(_) => "run",
-        Command::Session(_) => "session",
-        Command::Classic(_) => "classic",
-        Command::RepairAlac(_) => "repair-alac",
-        Command::Doctor(_) => "doctor",
-        Command::Login(_) => "login",
-        Command::Device(_) => "device",
     }
 }
 

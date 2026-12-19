@@ -467,12 +467,18 @@ pub struct RepairAlacArgs {
 
 #[derive(Args, Debug)]
 pub struct DoctorArgs {
-    /// 探测远端端点可达性
+    /// 探测远端端点可达性（尚未实现，网络后置；警告后忽略）
     #[arg(long)]
     pub net: bool,
-    /// 自检本地能力
+    /// 自检本地能力（kotone，reprised 不适用；警告后忽略）
     #[arg(long)]
     pub selftest: bool,
+    /// 要检查的账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// 可选 FPS 证书 DER 路径（覆盖 <state>/fps_cert.der 自动缓存）
+    #[arg(long)]
+    pub cert: Option<String>,
 }
 
 #[derive(Args, Debug)]
