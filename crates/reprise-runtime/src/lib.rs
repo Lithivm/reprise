@@ -8,6 +8,7 @@ pub mod classic_fallback;
 pub mod media_finalize;
 pub mod media_outputs;
 pub mod port;
+pub mod prefetch;
 pub mod resilience;
 pub mod run;
 pub mod run_context;

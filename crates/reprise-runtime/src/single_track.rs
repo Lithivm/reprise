@@ -111,11 +111,21 @@ impl std::error::Error for TrackError {
 
 /// 共享目录流标签解析时缓存的 dispatch/variant 选择（hiro
 /// `_PrefetchedTrackStream`）。仅保留 `execute_single_track` 消费的字段；
-/// `candidate_index`/`codec_tag`/`quality_tag`/`rank`/`classic_assets` 是
-/// `run` 层预取编排元数据，不在本层使用。
+/// `candidate_index` 是 run 层质量候选链索引（回退起点匹配）；
+/// `codec_tag`/`quality_tag`/`rank` 供 `_prefetch_dir_group_tags` 的目录组
+/// 共享标签选择；`classic_assets` 不在本层使用（classic 预取复用 doc 时
+/// 由执行层重新提取）。
 #[derive(Debug, Clone)]
 pub struct PrefetchedTrack {
     pub quality: String,
+    /// hiro `candidate_index`：质量在候选链中的索引。
+    pub candidate_index: usize,
+    /// `stream_template_tags` 的编码标签（目录模板 {codec}）。
+    pub codec_tag: String,
+    /// `stream_template_tags` 的质量标签（目录模板 {quality}）。
+    pub quality_tag: String,
+    /// hiro `stream_template_rank` 结果（目录组共享 (codec, quality) 选择）。
+    pub rank: Vec<i64>,
     /// 产生该预取的 normalized source；与当前 run 不一致时忽略。
     pub source: String,
     pub doc: Option<plist::Value>,
@@ -161,7 +171,7 @@ pub struct ExecuteTrackOptions<'a> {
 }
 
 /// hiro `doc.get('customerMessage') or 'AMD-Action'`。
-fn customer_message(doc: &plist::Value) -> String {
+pub(crate) fn customer_message(doc: &plist::Value) -> String {
     doc.as_dictionary()
         .and_then(|dict| dict.get("customerMessage"))
         .and_then(plist::Value::as_string)

@@ -403,6 +403,10 @@ fn subplayback_prefetched_doc_skips_dispatch() {
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let prefetched = PrefetchedTrack {
         quality: "alac".to_owned(),
+        candidate_index: 0,
+        codec_tag: String::new(),
+        quality_tag: String::new(),
+        rank: Vec::new(),
         source: "subplayback".to_owned(),
         doc: Some(dispatch_doc_with_playlist()),
         cdn_headers: BTreeMap::new(),
@@ -439,6 +443,10 @@ fn subplayback_prefetched_source_mismatch_is_ignored() {
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let prefetched = PrefetchedTrack {
         quality: "alac".to_owned(),
+        candidate_index: 0,
+        codec_tag: String::new(),
+        quality_tag: String::new(),
+        rank: Vec::new(),
         source: "enhanced-hls".to_owned(),
         doc: Some(dispatch_doc_with_playlist()),
         cdn_headers: BTreeMap::new(),

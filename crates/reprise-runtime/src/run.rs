@@ -30,8 +30,8 @@ use reprise_net::pipeline::validate_concurrency;
 use reprise_net::track::quality_candidates;
 use reprise_net::urls::{
     format_disc_dir_name, format_dir_name, format_track_filename, parse_link,
-    parse_track_selection, select_tracks, template_uses_deferred_fields, validate_dir_template,
-    validate_disc_dir_template, validate_name_template, validate_quality,
+    parse_track_selection, select_tracks, template_uses_deferred_fields, template_uses_stream_fields,
+    validate_dir_template, validate_disc_dir_template, validate_name_template, validate_quality,
     validate_quality_priority, validate_template_tag, validate_video_quality, DirRenderOptions,
     StoreLink, TagOptions, TrackFormatOptions, DEFAULT_CLEAN_TAG, DEFAULT_EXPLICIT_TAG,
     DEFAULT_NAME_TEMPLATE, DEFAULT_PLAYLIST_NAME_TEMPLATE,
@@ -39,10 +39,11 @@ use reprise_net::urls::{
 
 use crate::classic_fallback::TargetResolver;
 use crate::media_outputs::MediaOutputs;
+use crate::prefetch::{dir_group_key, PrefetchGroupItem};
 use crate::run_context::{sbsync_identity, PrepareRunContextOptions, RunContext, RunSource};
 use crate::runtime::Runtime;
 use crate::session::{classify_session_failure, expanduser};
-use crate::single_track::{ExecuteTrackOptions, TrackError};
+use crate::single_track::{ExecuteTrackOptions, PrefetchedTrack, TrackError};
 
 // ---------------------------------------------------------------------------
 // 运行选项
@@ -1113,6 +1114,75 @@ impl Runtime {
 
         self.start_lease(ctx)?;
         let lease_result = (|| -> Result<()> {
+            // 目录组共享标签 + 预取流（hiro `_prefetch_dir_group_tags`）。
+            let collection_dir_tmpl = effective_dir_template(
+                &collection.kind,
+                is_default_layout,
+                validated.dir_template,
+                validated.playlist_dir_template,
+                if is_playlist_collection {
+                    Some(collection.title.as_str())
+                } else {
+                    None
+                },
+            );
+            let collection_needs_dir_stream =
+                template_uses_stream_fields(collection_dir_tmpl.as_deref());
+            let collection_group_keys: Vec<Option<String>> = selected
+                .iter()
+                .map(|track| {
+                    dir_group_key(
+                        Some(track),
+                        &collection.kind,
+                        None,
+                        &collection.resource_id,
+                        if is_playlist_collection {
+                            Some(collection.title.as_str())
+                        } else {
+                            None
+                        },
+                    )
+                })
+                .collect();
+            // 探测/执行共用的曲目链接（hiro 两处同款构造）。
+            let probe_links: Vec<StoreLink> = selected
+                .iter()
+                .map(|track| StoreLink {
+                    kind: if matches!(track.kind.as_str(), "music-video" | "music-videos") {
+                        "music-video".to_owned()
+                    } else {
+                        "song".to_owned()
+                    },
+                    resource_id: track.adam_id.clone(),
+                    storefront: Some(collection.storefront.clone()),
+                    url: link.url.clone(),
+                    track_id: Some(track.adam_id.clone()),
+                })
+                .collect();
+            let mut dir_group_tags: HashMap<String, (String, String)> = HashMap::new();
+            let mut prefetched_streams: HashMap<usize, PrefetchedTrack> = HashMap::new();
+            if collection_needs_dir_stream && selected.len() > 1 {
+                let probe_items: Vec<PrefetchGroupItem<'_>> = selected
+                    .iter()
+                    .enumerate()
+                    .map(|(pos, track)| PrefetchGroupItem {
+                        pos,
+                        link: &probe_links[pos],
+                        adam_id: &track.adam_id,
+                        group_key: collection_group_keys[pos].clone(),
+                        needs_dir_stream: true,
+                    })
+                    .collect();
+                let (tags, streams) = self.prefetch_dir_group_tags(
+                    ctx,
+                    &probe_items,
+                    validated.quality,
+                    validated.quality_priority,
+                    validated.video_quality,
+                );
+                dir_group_tags = tags;
+                prefetched_streams = streams;
+            }
             // 按目录序保留文件名（在任何下载开始前）。
             let targets: Vec<PathBuf> = if needs_stream_tags {
                 vec![out_dir.clone(); selected.len()]
@@ -1161,17 +1231,7 @@ impl Runtime {
             for (pos, track) in selected.iter().enumerate() {
                 self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
                 let resolved_holder = RefCell::new(Vec::new());
-                let track_link = StoreLink {
-                    kind: if matches!(track.kind.as_str(), "music-video" | "music-videos") {
-                        "music-video".to_owned()
-                    } else {
-                        "song".to_owned()
-                    },
-                    resource_id: track.adam_id.clone(),
-                    storefront: Some(collection.storefront.clone()),
-                    url: link.url.clone(),
-                    track_id: Some(track.adam_id.clone()),
-                };
+                let track_link = &probe_links[pos];
                 let mut resolver: Option<Box<TargetResolver<'_>>> = None;
                 let target: &Path = if needs_stream_tags {
                     log.info(&format!(
@@ -1192,6 +1252,13 @@ impl Runtime {
                         -> Result<PathBuf> {
                         let naming_track =
                             resolved_track.cloned().unwrap_or_else(|| track.clone());
+                        // 目录组预解析的共享 (codec, quality) 优先（hiro
+                        // `dir_group_tags.get(group_key, (codec_tag, quality_tag))`）。
+                        let (dir_codec, dir_quality) = collection_group_keys[pos]
+                            .as_deref()
+                            .and_then(|key| dir_group_tags.get(key))
+                            .map(|(codec, quality)| (codec.as_str(), quality.as_str()))
+                            .unwrap_or((codec_tag, quality_tag));
                         let track_dir = track_output_dir(
                             &out_dir,
                             &naming_track,
@@ -1207,8 +1274,8 @@ impl Runtime {
                                     None
                                 },
                                 playlist_artist: None,
-                                codec: Some(codec_tag),
-                                quality: Some(quality_tag),
+                                codec: Some(dir_codec),
+                                quality: Some(dir_quality),
                                 explicit_tag: validated.explicit_tag,
                                 clean_tag: validated.clean_tag,
                                 apple_master_tag: validated.apple_master_tag,
@@ -1279,7 +1346,7 @@ impl Runtime {
                     video_quality: Some(validated.video_quality),
                     write_track_cover: !is_playlist_collection,
                     target_resolver: resolver.as_ref().map(|boxed| &**boxed),
-                    prefetched: None,
+                    prefetched: prefetched_streams.get(&pos),
                     cover_position,
                 };
                 match self.execute_with_fallback(ctx, base_options, validated.quality_priority)
