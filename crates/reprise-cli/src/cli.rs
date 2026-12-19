@@ -527,7 +527,7 @@ pub enum DeviceCommand {
     /// 导出设备身份
     Export(DeviceSelectArgs),
     /// 移除设备身份
-    Remove(DeviceSelectArgs),
+    Remove(DeviceRemoveArgs),
     /// 查看设备槽位
     Slots,
     /// 解绑设备
@@ -562,6 +562,19 @@ pub struct DeviceListArgs {
     /// 状态根目录（扫描其下的设备目录，默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceRemoveArgs {
+    /// 设备 ID 或名称
+    #[arg(long)]
+    pub device: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// 确认移除（必需，否则拒绝）
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Args, Debug)]

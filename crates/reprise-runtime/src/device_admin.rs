@@ -472,6 +472,104 @@ fn truthy(data: &Value, key: &str) -> bool {
         Some(_) => true,
     }
 }
+
+/// 递归统计目录下的文件数（hiro `rglob("*")` 文件计数）。
+fn count_files(dir: &Path) -> usize {
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return 0,
+    };
+    let mut count = 0usize;
+    for entry in rd.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_dir() {
+            count += count_files(&path);
+        } else {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// 递归复制目录树（hiro `shutil.copytree`）。
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)
+        .map_err(|e| Error::new(format!("create {}: {e}", dst.display())))?;
+    let rd = fs::read_dir(src)
+        .map_err(|e| Error::new(format!("read {}: {e}", src.display())))?;
+    for entry in rd.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_tree(&path, &target)?;
+        } else {
+            fs::copy(&path, &target)
+                .map_err(|e| Error::new(format!("copy {}: {e}", path.display())))?;
+        }
+    }
+    Ok(())
+}
+
+/// 移除设备目录：先备份到 `<name>.removed-<stamp>`，校验文件数一致后删除原目录。
+/// 需 `yes` 确认（hiro `remove_device`）。
+///
+/// 与 hiro 差异：备份时间戳用 unix 秒（hiro 用 `%Y%m%d_%H%M%S` 可读格式）；
+/// 二者都是唯一标记，`list_devices` 按 `.removed-` 前缀跳过，不影响行为。
+pub fn remove_device(device_dir: &str, yes: bool, now_unix: f64) -> Result<Value> {
+    if !yes {
+        return Err(Error::new(
+            "removing a device directory requires --yes confirmation",
+        ));
+    }
+    let target = expanduser(device_dir);
+    if !target.exists() {
+        return Err(Error::new(format!(
+            "device directory does not exist: {device_dir}"
+        )));
+    }
+    if !target.is_dir() {
+        return Err(Error::new(format!(
+            "device path is not a directory: {device_dir}"
+        )));
+    }
+    if !is_device_directory(&target) {
+        return Err(Error::new(format!(
+            "refusing to remove directory without device identity files: {device_dir}"
+        )));
+    }
+
+    let stamp = now_unix as i64;
+    let parent = target
+        .parent()
+        .ok_or_else(|| Error::new("device directory has no parent"))?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| Error::new("device directory has no name"))?;
+    let name = name.to_string_lossy();
+    let mut backup = parent.join(format!("{name}{REMOVED_MARKER}{stamp}"));
+    let mut suffix = 1u32;
+    while backup.exists() {
+        backup = parent.join(format!("{name}{REMOVED_MARKER}{stamp}-{suffix}"));
+        suffix += 1;
+    }
+
+    copy_tree(&target, &backup)?;
+    let src_count = count_files(&target);
+    let backup_count = count_files(&backup);
+    if backup_count != src_count {
+        return Err(Error::new(
+            "backup verification failed: file count mismatch before deletion",
+        ));
+    }
+    fs::remove_dir_all(&target)
+        .map_err(|e| Error::new(format!("remove {}: {e}", target.display())))?;
+
+    Ok(json!({
+        "removed": device_dir,
+        "backup": backup.display().to_string(),
+        "files_backed_up": backup_count,
+    }))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

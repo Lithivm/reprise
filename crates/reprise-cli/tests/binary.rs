@@ -194,3 +194,38 @@ fn device_unimplemented_subcommand_exits_1() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr_str(&out).contains("尚未实现"), "{}", stderr_str(&out));
 }
+
+#[test]
+fn device_remove_without_yes_exits_1() {
+    let dir = temp_dir("device-remove-noyes");
+    fs::write(dir.join("device.json"), r#"{"android_id":"x"}"#).unwrap();
+    let out = run_bin(&["device", "remove", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("--yes"), "{}", stderr_str(&out));
+    // 目录仍在（未移除）。
+    assert!(dir.join("device.json").is_file());
+}
+
+#[test]
+fn device_remove_with_yes_backs_up() {
+    let dir = temp_dir("device-remove-yes");
+    fs::write(dir.join("device.json"), r#"{"android_id":"x"}"#).unwrap();
+    let dir_name = dir.file_name().unwrap().to_string_lossy().to_string();
+    let parent = dir.parent().unwrap();
+    let out = run_bin(&[
+        "device", "remove", "--state", dir.to_str().unwrap(), "--yes",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    // 原目录已移除。
+    assert!(!dir.exists());
+    // 备份作为同级目录存在：<dir_name>.removed-<stamp>。
+    let has_backup = fs::read_dir(parent)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{dir_name}.removed-"))
+        });
+    assert!(has_backup);
+}

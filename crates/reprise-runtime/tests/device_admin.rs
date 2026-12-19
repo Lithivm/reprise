@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
-use reprise_runtime::device_admin::{list_devices, show_device};
+use reprise_runtime::device_admin::{list_devices, remove_device, show_device};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -203,4 +203,69 @@ fn list_devices_root_is_device_dir() {
     assert_eq!(result["count"], 1);
     let name = result["devices"][0]["name"].as_str().unwrap();
     assert!(!name.is_empty());
+}
+#[test]
+fn remove_requires_yes() {
+    let dir = temp_dir("remove-noyes");
+    write_device_json(&dir);
+    let err = remove_device(&dir.to_string_lossy(), false, 1700000000.0).unwrap_err();
+    assert!(err.to_string().contains("--yes"), "{err}");
+    // 目录仍在。
+    assert!(dir.join("device.json").is_file());
+}
+
+#[test]
+fn remove_missing_dir_errors() {
+    let dir = temp_dir("remove-missing");
+    let missing = dir.join("nope");
+    let err = remove_device(&missing.to_string_lossy(), true, 1700000000.0).unwrap_err();
+    assert!(err.to_string().contains("does not exist"), "{err}");
+}
+
+#[test]
+fn remove_non_device_dir_errors() {
+    let dir = temp_dir("remove-not-device");
+    fs::write(dir.join("readme.txt"), b"x").unwrap();
+    let err = remove_device(&dir.to_string_lossy(), true, 1700000000.0).unwrap_err();
+    assert!(
+        err.to_string().contains("without device identity files"),
+        "{err}"
+    );
+}
+
+#[test]
+fn remove_backs_up_then_deletes() {
+    let root = temp_dir("remove-ok");
+    let dev = root.join("mydevice");
+    fs::create_dir_all(&dev).unwrap();
+    write_device_json(&dev);
+    fs::write(dev.join("adi.pb"), b"adi-bytes").unwrap();
+    fs::create_dir_all(dev.join("sub")).unwrap();
+    fs::write(dev.join("sub").join("nested.json"), b"{}").unwrap();
+
+    let result = remove_device(&dev.to_string_lossy(), true, 1700000000.0).unwrap();
+    // 原目录已删除。
+    assert!(!dev.exists());
+    // 备份存在（mydevice.removed-<stamp>），文件数 = 3（device.json + adi.pb + sub/nested.json）。
+    let backup_name = result["backup"].as_str().unwrap();
+    assert!(backup_name.contains("mydevice.removed-"), "{backup_name}");
+    assert_eq!(result["files_backed_up"], 3);
+    let backup = Path::new(backup_name);
+    assert!(backup.join("device.json").is_file());
+    assert!(backup.join("sub").join("nested.json").is_file());
+}
+
+#[test]
+fn remove_collision_gets_suffix() {
+    let root = temp_dir("remove-collision");
+    let dev = root.join("dev2");
+    fs::create_dir_all(&dev).unwrap();
+    write_device_json(&dev);
+    // 预占备份名（同 stamp）→ 应加 -1 后缀。
+    fs::create_dir_all(root.join("dev2.removed-1700000000")).unwrap();
+
+    let result = remove_device(&dev.to_string_lossy(), true, 1700000000.0).unwrap();
+    let backup_name = result["backup"].as_str().unwrap();
+    assert!(backup_name.ends_with("dev2.removed-1700000000-1"), "{backup_name}");
+    assert!(!dev.exists());
 }
