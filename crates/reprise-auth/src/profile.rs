@@ -850,6 +850,95 @@ pub fn provision_store<H: HttpGet + HttpPost>(
     )
 }
 
+/// Provision a fresh store profile from an AMD SP challenge captured at login
+/// (hiro `provision_store_from_challenge`). `spim` 是原生 `AMD-Action::SP` 响应中
+/// 解码的 `x-...-amd-data` 头（约 347B）。finish 步骤仅用 Android adi 头 POST
+/// 260B `clientData`，并复用与 `provision_store` 相同的 272B store 次级块提取；
+/// 与 `provision_store` 的区别：challenge 由登录响应提供，无需 GSA lookup + start POST。
+#[allow(clippy::too_many_arguments)]
+pub fn provision_store_from_challenge<H: HttpGet + HttpPost>(
+    http: &H,
+    identity: &DeviceIdentity,
+    spim: &[u8],
+    now: f64,
+    hardware: Option<[u8; 20]>,
+    entropy: Option<BodyEntropy>,
+    storefront: &str,
+    finish_url: Option<&str>,
+    user_agent: Option<&str>,
+    locale: Option<&str>,
+) -> Result<DeviceProfile> {
+    let hardware = hardware.unwrap_or_else(|| hardware_hash(&identity.android_id));
+    let entropy = entropy.unwrap_or_else(|| BodyEntropy {
+        session_random: random_bytes(32),
+        first_nonce: random_bytes(20),
+        second_nonce: random_bytes(20),
+        padding: random_bytes(12),
+    });
+    let store_guid = store_guid_from_android_id(&identity.android_id);
+    let device_id = if identity.device_id.is_empty() {
+        device_id_from_android_id(&identity.android_id)
+    } else {
+        identity.device_id.clone()
+    };
+    if device_id.is_empty() {
+        return Err(Error::new("store provisioning needs a device id or android id"));
+    }
+    let store_agent = user_agent
+        .map(str::to_owned)
+        .unwrap_or_else(|| android_user_agent(&identity.android_id));
+    let (region_locale, _tz) = storefront_region(Some(storefront), "en_US");
+    let accept_language = locale
+        .map(str::to_owned)
+        .unwrap_or_else(|| region_locale.replace('_', "-"));
+    let mut adi_headers = BTreeMap::new();
+    adi_headers.insert("User-Agent".to_owned(), store_agent.clone());
+    adi_headers.insert(
+        "Content-Type".to_owned(),
+        "application/x-apple-plist".to_owned(),
+    );
+    adi_headers.insert("Accept-Language".to_owned(), accept_language);
+
+    let mut finish_url = finish_url.map(str::to_owned);
+    if finish_url.is_none() {
+        let bag_response = get_checked(http, STORE_BAG_URL, &adi_headers, "bag request")?;
+        let mut bag = decode_document(&bag_response.body)?;
+        if let Some(inner) = bag.get("urlBag").filter(|value| value.is_object()) {
+            bag = inner.clone();
+        }
+        finish_url = bag
+            .get("amd-finish-provisioning")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+    }
+    let finish_url = finish_url
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::new("store provisioning endpoint is missing"))?;
+
+    let selector_random = random_bytes(64);
+    let nonce = random_bytes(16);
+    let session = StoreProvisioningSession::new(
+        spim,
+        &selector_random,
+        &hardware,
+        &entropy,
+        &nonce,
+        now as u64,
+    )?;
+    finish_store_session(
+        http,
+        &session,
+        &finish_url,
+        &adi_headers,
+        &store_guid,
+        identity,
+        storefront,
+        &device_id,
+        "",
+        &store_agent,
+    )
+}
+
 /// Provision a fresh Windows GrandSlam ADI device profile (platform=2, 208-byte secondary).
 #[allow(clippy::too_many_arguments)]
 pub fn provision_windows_device<H: HttpGet + HttpPost>(
