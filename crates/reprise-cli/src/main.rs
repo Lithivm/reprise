@@ -116,6 +116,9 @@ fn run(argv: Vec<String>) -> i32 {
             reprise_cli::cli::DeviceCommand::Slots(a) => {
                 reprise_cli::commands::device::slots(a)
             }
+            reprise_cli::cli::DeviceCommand::Unbind(a) => {
+                reprise_cli::commands::device::unbind(a, cli.json, quiet)
+            }
             other => {
                 eprintln!(
                     "error: `device {}` 尚未实现（见 TODO.md 阶段规划）",

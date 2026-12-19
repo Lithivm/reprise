@@ -189,8 +189,8 @@ fn device_show_with_device_json() {
 
 #[test]
 fn device_unimplemented_subcommand_exits_1() {
-    // device new/unbind 尚未实现（需网络/有副作用）→ 退出 1；slots 已实现（只读）。
-    let out = run_bin(&["device", "unbind"]);
+    // device new 尚未实现（需网络/预配占槽位）→ 退出 1；slots/unbind 已实现。
+    let out = run_bin(&["device", "new"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr_str(&out).contains("尚未实现"), "{}", stderr_str(&out));
 }

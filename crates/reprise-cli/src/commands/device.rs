@@ -10,12 +10,12 @@ use reprise_net::error::Result;
 use reprise_runtime::device_admin::{
     export_device, import_device_dir, list_devices, remove_device, show_device, verify_device,
 };
-use reprise_runtime::device_remote::list_device_slots;
+use reprise_runtime::device_remote::{list_device_slots, remove_device_slot};
 use reprise_runtime::runtime::{CreateOptions, Runtime};
 
 use crate::cli::{
     DeviceExportArgs, DeviceImportArgs, DeviceListArgs, DeviceRemoveArgs, DeviceSelectArgs,
-    DeviceSlotsArgs, DeviceVerifyArgs,
+    DeviceSlotsArgs, DeviceUnbindArgs, DeviceVerifyArgs,
 };
 use crate::output::emit_action_output;
 
@@ -88,6 +88,55 @@ pub fn slots(args: &DeviceSlotsArgs) -> Result<i32> {
     ];
     let report = list_device_slots(&runtime, Some(store_state), args.full_guid, &local_dirs)?;
     print_json(&report);
+    Ok(0)
+}
+
+/// `reprise device unbind`：解绑远程设备槽位（hiro `_device_unbind`，破坏性——
+/// 需 `--yes`）。业务逻辑在 `reprise_runtime::device_remote::remove_device_slot`。
+pub fn unbind(args: &DeviceUnbindArgs, json: bool, quiet: bool) -> Result<i32> {
+    let store_state = args.store_state.as_deref().unwrap_or(args.state.as_str());
+    let runtime = Runtime::create_with(
+        &args.state,
+        &CreateOptions {
+            store_state: Some(store_state),
+            backend: "port",
+            ..Default::default()
+        },
+    )?;
+    let local_dirs = [
+        Some(std::path::Path::new(store_state)),
+        Some(std::path::Path::new(args.state.as_str())),
+    ];
+    let result = remove_device_slot(
+        &runtime,
+        Some(store_state),
+        args.guid.as_deref(),
+        args.index,
+        args.skip_preflight,
+        args.yes,
+        &local_dirs,
+    )?;
+    let target = result.get("target").and_then(Value::as_object);
+    let label = target
+        .and_then(|t| t.get("device_name").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .or_else(|| target.and_then(|t| t.get("guid_preview").and_then(Value::as_str)))
+        .unwrap_or("unknown");
+    let shape = target
+        .and_then(|t| t.get("guid_shape").and_then(Value::as_str))
+        .unwrap_or("");
+    let target_str = if shape.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} ({shape})")
+    };
+    let summary = format!(
+        "device unbind: target={target_str} | pod={} | method={} | status={}",
+        result["pod"].as_str().unwrap_or(""),
+        result["method"].as_str().unwrap_or(""),
+        result["http_status"].as_u64().unwrap_or(0),
+    );
+    emit_action_output(json, quiet, &result, &summary);
     Ok(0)
 }
 

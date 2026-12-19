@@ -532,6 +532,29 @@ pub struct DeviceSlotsArgs {
     pub full_guid: bool,
 }
 
+/// `reprise device unbind` 参数：解绑远程设备槽位（破坏性，需 --yes）。
+#[derive(Args, Debug)]
+pub struct DeviceUnbindArgs {
+    /// 目标槽位：完整/前缀 GUID（与 --index 互斥）
+    #[arg(long)]
+    pub guid: Option<String>,
+    /// 目标槽位：1 起始序号（见 `device slots` 输出）
+    #[arg(long)]
+    pub index: Option<usize>,
+    /// 跳过列表预检（需 --guid）
+    #[arg(long)]
+    pub skip_preflight: bool,
+    /// 确认不可逆解绑
+    #[arg(long)]
+    pub yes: bool,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// store profile 目录（默认同 --state）
+    #[arg(long)]
+    pub store_state: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum DeviceCommand {
     /// 生成新设备身份
@@ -551,7 +574,7 @@ pub enum DeviceCommand {
     /// 查看设备槽位
     Slots(DeviceSlotsArgs),
     /// 解绑设备
-    Unbind(DeviceSelectArgs),
+    Unbind(DeviceUnbindArgs),
 }
 
 #[derive(Args, Debug)]

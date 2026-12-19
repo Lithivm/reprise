@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use reprise_auth::store::StoreSession;
+use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_net::error::{Error, Result};
 use reprise_net::http::HttpAll;
 
@@ -34,6 +34,7 @@ use crate::session::classify_guid_shape;
 use crate::traced_http::TracedHttp;
 
 pub const MAX_DEVICE_SLOTS: i64 = 10;
+const MIN_GUID_PREFIX_LEN: usize = 6;
 
 const MANAGE_DEVICES_SLOT_INFO_PATH: &str = "/account/v1/devices/manageDevicesSlotInfo";
 const REMOVE_DEVICE_SLOT_PATH: &str = "/account/v1/devices/removeDeviceSlot/{guid}";
@@ -446,26 +447,7 @@ pub fn list_device_slots(
     full_guid: bool,
     local_guid_dirs: &[Option<&Path>],
 ) -> Result<Value> {
-    let profile = runtime.store_profile(store_state)?.ok_or_else(|| {
-        Error::new("no store profile found; run `reprise login` (or `reprise device new`) first")
-    })?;
-    let inner: Arc<dyn HttpAll> = Arc::clone(&runtime.http);
-    let traced = TracedHttp::new(inner, Arc::clone(&runtime.clock), true);
-    let mut client = port::make_store_client(
-        traced,
-        &profile,
-        None,
-        Some(Arc::clone(&runtime.clock)),
-        &runtime.user_agent,
-    )?;
-    let bag = client.load_bag(None)?;
-    // Open SAP so the slot query is signed; on handshake failure keep going
-    // without it (hiro) — the server response will report auth status.
-    if let Ok(sap) = port::open_sap_via_port(&runtime.http, &mut client, "android") {
-        client.set_sap(Box::new(sap));
-    }
-    let session = runtime.store_session()?;
-    let pod = resolve_store_pod(&session);
+    let (client, session, bag, pod) = open_slot_context(runtime, store_state)?;
     let (list_url, _remove_template) = resolve_device_slot_urls(pod.as_deref(), &bag)?;
 
     let mut headers = BTreeMap::new();
@@ -495,6 +477,308 @@ pub fn list_device_slots(
         "locked_count": slots.len().saturating_sub(removable_count),
         "at_limit": (slots.len() as i64) >= MAX_DEVICE_SLOTS,
         "slots": slot_dicts,
+    }))
+}
+
+/// Assemble the store client (bag + SAP, degrading to no-SAP on handshake
+/// failure) + session + pod from the stored session (shared by `list_device_slots`
+/// and `remove_device_slot`).
+fn open_slot_context(
+    runtime: &Runtime,
+    store_state: Option<&str>,
+) -> Result<(StoreClient<TracedHttp>, StoreSession, Value, Option<String>)> {
+    let profile = runtime.store_profile(store_state)?.ok_or_else(|| {
+        Error::new("no store profile found; run `reprise login` (or `reprise device new`) first")
+    })?;
+    let inner: Arc<dyn HttpAll> = Arc::clone(&runtime.http);
+    let traced = TracedHttp::new(inner, Arc::clone(&runtime.clock), true);
+    let mut client = port::make_store_client(
+        traced,
+        &profile,
+        None,
+        Some(Arc::clone(&runtime.clock)),
+        &runtime.user_agent,
+    )?;
+    let bag = client.load_bag(None)?;
+    // Open SAP so slot requests are signed; on handshake failure keep going
+    // without it (hiro) — the server response will report auth status.
+    if let Ok(sap) = port::open_sap_via_port(&runtime.http, &mut client, "android") {
+        client.set_sap(Box::new(sap));
+    }
+    let session = runtime.store_session()?;
+    let pod = resolve_store_pod(&session);
+    Ok((client, session, bag, pod))
+}
+
+/// Percent-encode for URL path segments (hiro `quote(guid, safe=".")`):
+/// unreserved characters and `.` pass through, everything else becomes `%XX`.
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Safely substitute `{guid}` into the removeDeviceSlot template
+/// (hiro `format_remove_slot_url`).
+pub fn format_remove_slot_url(template: &str, guid: &str) -> Result<String> {
+    let clean = guid.trim();
+    if clean.is_empty() {
+        return Err(Error::new("device slot guid must not be empty"));
+    }
+    // hiro `_GUID_UNSAFE_RE = [\s/\\?#%]`
+    if clean
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '%'))
+    {
+        return Err(Error::new("device slot guid contains invalid URL characters"));
+    }
+    let encoded = percent_encode(clean);
+    if template.contains("{guid}") {
+        Ok(template.replace("{guid}", &encoded))
+    } else {
+        Ok(format!("{}/{}", template.trim_end_matches('/'), encoded))
+    }
+}
+
+/// Select exactly one slot by 1-based index or exact/prefix GUID
+/// (hiro `_match_slot_target`).
+pub fn match_slot_target(
+    slots: &[RemoteDeviceSlot],
+    guid: Option<&str>,
+    index: Option<usize>,
+) -> Result<(usize, RemoteDeviceSlot)> {
+    let clean_guid = guid.unwrap_or("").trim();
+    if !clean_guid.is_empty() && index.is_some() {
+        return Err(Error::new("specify either guid or slot_index, not both"));
+    }
+    if clean_guid.is_empty() && index.is_none() {
+        return Err(Error::new("must specify a target --guid or --index to unbind"));
+    }
+    if slots.is_empty() {
+        return Err(Error::new("account currently has no bound remote device slots"));
+    }
+    if let Some(slot_index) = index {
+        if slot_index < 1 || slot_index > slots.len() {
+            return Err(Error::new(format!(
+                "slot index {slot_index} out of range (1..{})",
+                slots.len()
+            )));
+        }
+        return Ok((slot_index, slots[slot_index - 1].clone()));
+    }
+    let target_lower = clean_guid.to_lowercase();
+    for (idx, slot) in slots.iter().enumerate() {
+        if slot.guid.to_lowercase() == target_lower {
+            return Ok((idx + 1, slot.clone()));
+        }
+    }
+    if clean_guid.chars().count() < MIN_GUID_PREFIX_LEN {
+        return Err(Error::new(format!(
+            "no exact GUID match and prefix too short (need at least {MIN_GUID_PREFIX_LEN} characters)"
+        )));
+    }
+    let matches: Vec<(usize, RemoteDeviceSlot)> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| slot.guid.to_lowercase().starts_with(&target_lower))
+        .map(|(idx, slot)| (idx + 1, slot.clone()))
+        .collect();
+    if matches.len() == 1 {
+        return Ok(matches.into_iter().next().expect("single match"));
+    }
+    if !matches.is_empty() {
+        return Err(Error::new(format!(
+            "GUID prefix matched {} slots; provide a longer prefix or full GUID",
+            matches.len()
+        )));
+    }
+    Err(Error::new(format!(
+        "no remote device slot matches GUID {}",
+        mask_identifier(clean_guid)
+    )))
+}
+
+/// Validate and parse a removeDeviceSlot response (hiro `parse_remove_slot_response`).
+pub fn parse_remove_slot_response(status: u16, body: &[u8], guid: &str) -> Result<Value> {
+    let doc = decode_remote_body(body).unwrap_or(Value::Null);
+    if is_reauth_required(status, &doc) {
+        return Err(Error::new(format!(
+            "Remote device slot unbind requires fresh authentication: {REMOTE_SLOT_REAUTH_GUIDANCE}"
+        )));
+    }
+    if status != 200 && status != 204 {
+        let detail = extract_remote_error(&doc);
+        let mut msg = format!("Remote device slot unbind failed (HTTP {status})");
+        if !detail.is_empty() {
+            msg.push_str(": ");
+            msg.push_str(&detail);
+        }
+        return Err(Error::new(msg));
+    }
+    if let Some(doc_obj) = doc.as_object() {
+        let err_detail = extract_remote_error(&doc);
+        if !err_detail.is_empty() {
+            return Err(Error::new(format!(
+                "Remote device slot unbind was rejected: {err_detail}"
+            )));
+        }
+        let success_false = doc_obj.get("success").and_then(Value::as_bool) == Some(false);
+        let removed_false = doc_obj.get("removed").and_then(Value::as_bool) == Some(false);
+        if success_false || removed_false {
+            return Err(Error::new("Remote device slot unbind reported a failure status"));
+        }
+    }
+    Ok(json!({
+        "removed": true,
+        "http_status": status,
+        "guid_preview": mask_identifier(guid),
+        "response": if doc.is_object() { doc } else { json!({}) },
+    }))
+}
+
+/// Unbind a remote device slot via `removeDeviceSlot/{guid}`
+/// (hiro `remove_remote_device_slot`). Destructive: requires `yes`. By default
+/// queries `manageDevicesSlotInfo` first to verify the target, resolve an index
+/// prefix, and fail fast on cooldown-locked slots (`isUnlinkDisabled`).
+pub fn remove_device_slot(
+    runtime: &Runtime,
+    store_state: Option<&str>,
+    guid: Option<&str>,
+    index: Option<usize>,
+    skip_preflight: bool,
+    yes: bool,
+    local_guid_dirs: &[Option<&Path>],
+) -> Result<Value> {
+    if !yes {
+        return Err(Error::new(
+            "Remote device slot unbind is irreversible and requires --yes. Next: pass --yes to confirm.",
+        ));
+    }
+    let clean_guid = guid.unwrap_or("").trim().to_owned();
+    if !clean_guid.is_empty() && index.is_some() {
+        return Err(Error::new(
+            "Cannot specify both --guid and --index. Next: pass only one selector.",
+        ));
+    }
+    if clean_guid.is_empty() && index.is_none() {
+        return Err(Error::new(
+            "A target slot selector is required. Next: pass either --guid or --index.",
+        ));
+    }
+    if skip_preflight && clean_guid.is_empty() {
+        return Err(Error::new(
+            "--index requires querying the slot list first and cannot be combined with --skip-preflight. Next: pass --guid or omit --skip-preflight.",
+        ));
+    }
+
+    let (client, session, bag, pod) = open_slot_context(runtime, store_state)?;
+    let (list_url, remove_template) = resolve_device_slot_urls(pod.as_deref(), &bag)?;
+
+    let mut matched_guid = clean_guid.clone();
+    let mut matched_index = index;
+    let mut matched_slot: Option<RemoteDeviceSlot> = None;
+    let mut total_before: Option<usize> = None;
+
+    if !skip_preflight {
+        let mut headers = BTreeMap::new();
+        headers.insert("Accept".to_owned(), "application/json".to_owned());
+        let list_resp =
+            client.request(&session, &list_url, b"", "GET", Some(&headers), None, true)?;
+        let slots = parse_device_slots_response(list_resp.status, &list_resp.body)?;
+        total_before = Some(slots.len());
+        let guid_arg = if clean_guid.is_empty() {
+            None
+        } else {
+            Some(clean_guid.as_str())
+        };
+        let (idx, slot) = match_slot_target(&slots, guid_arg, index)?;
+        matched_index = Some(idx);
+        matched_guid = slot.guid.clone();
+        matched_slot = Some(slot);
+    }
+
+    let remove_url = format_remove_slot_url(&remove_template, &matched_guid)?;
+    let local_guids = collect_local_device_guids(local_guid_dirs);
+
+    if let Some(slot) = matched_slot.as_ref() {
+        if slot.unlink_disabled {
+            let rem = slot
+                .days_remaining
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            let label = if slot.device_name.is_empty() {
+                mask_identifier(&slot.guid)
+            } else {
+                slot.device_name.clone()
+            };
+            return Err(Error::new(format!(
+                "Target device {label} is in an unbind cooldown lock{rem} and cannot be removed yet. Next: wait for the cooldown period to expire or unbind a different slot."
+            )));
+        }
+    }
+
+    // Try POST then DELETE (hiro): some endpoints answer 405 to one of them.
+    let attempt_methods = ["POST", "DELETE"];
+    let attempt_count = attempt_methods.len();
+    let mut last_status = 0u16;
+    let mut last_body: Vec<u8> = Vec::new();
+    let mut used_method = "POST";
+    for (i, http_method) in attempt_methods.into_iter().enumerate() {
+        used_method = http_method;
+        let req_body: &[u8] = if http_method == "POST" { b"{}" } else { b"" };
+        let mut req_headers = BTreeMap::new();
+        req_headers.insert("Accept".to_owned(), "application/json".to_owned());
+        if !req_body.is_empty() {
+            req_headers.insert("Content-Type".to_owned(), "application/json".to_owned());
+        }
+        let resp = client.request(
+            &session,
+            &remove_url,
+            req_body,
+            http_method,
+            Some(&req_headers),
+            None,
+            true,
+        )?;
+        last_status = resp.status;
+        last_body = resp.body;
+        if resp.status == 405 && i + 1 < attempt_count {
+            continue;
+        }
+        break;
+    }
+
+    let parsed = parse_remove_slot_response(last_status, &last_body, &matched_guid)?;
+    let target_summary = match matched_slot.as_ref() {
+        Some(slot) => slot.to_dict(
+            matched_index,
+            false,
+            local_guids.contains(&slot.guid.to_lowercase()),
+        ),
+        None => json!({
+            "guid_preview": mask_identifier(&matched_guid),
+            "guid_shape": classify_guid_shape(Some(&matched_guid)),
+            "guid_length": matched_guid.chars().count(),
+            "is_current_device": local_guids.contains(&matched_guid.to_lowercase()),
+        }),
+    };
+    Ok(json!({
+        "removed": true,
+        "method": used_method,
+        "http_status": parsed["http_status"],
+        "pod": pod,
+        "endpoint": remove_template,
+        "target": target_summary,
+        "total_slots_before": total_before,
+        "response": parsed["response"],
     }))
 }
 
@@ -705,5 +989,111 @@ mod tests {
         assert!(guids.contains("abcdef"));
         assert!(guids.contains("12345"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sample_slots() -> Vec<RemoteDeviceSlot> {
+        vec![
+            RemoteDeviceSlot {
+                guid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                device_name: "A".to_owned(),
+                product_name: "iPhone".to_owned(),
+                register_date: "2024-01-01".to_owned(),
+                unlink_disabled: false,
+                days_remaining: None,
+                raw: json!({}),
+            },
+            RemoteDeviceSlot {
+                guid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                device_name: "B".to_owned(),
+                product_name: "Mac".to_owned(),
+                register_date: "2023-01-01".to_owned(),
+                unlink_disabled: true,
+                days_remaining: Some("5".to_owned()),
+                raw: json!({}),
+            },
+            RemoteDeviceSlot {
+                guid: "cccccccccccccccc".to_owned(),
+                device_name: "C".to_owned(),
+                product_name: "iPad".to_owned(),
+                register_date: "2022-01-01".to_owned(),
+                unlink_disabled: false,
+                days_remaining: None,
+                raw: json!({}),
+            },
+        ]
+    }
+
+    #[test]
+    fn match_target_by_index() {
+        let slots = sample_slots();
+        let (idx, slot) = match_slot_target(&slots, None, Some(2)).unwrap();
+        assert_eq!(idx, 2);
+        assert_eq!(slot.guid, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert!(match_slot_target(&slots, None, Some(0)).is_err());
+        assert!(match_slot_target(&slots, None, Some(4)).is_err());
+    }
+
+    #[test]
+    fn match_target_by_guid_exact_and_prefix() {
+        let slots = sample_slots();
+        // Exact match (case-insensitive).
+        let (idx, _) = match_slot_target(&slots, Some(slots[0].guid.as_str()), None).unwrap();
+        assert_eq!(idx, 1);
+        let upper = slots[0].guid.to_uppercase();
+        let (idx, _) = match_slot_target(&slots, Some(upper.as_str()), None).unwrap();
+        assert_eq!(idx, 1);
+        // Unique prefix (>= MIN_GUID_PREFIX_LEN chars).
+        let (idx, _) = match_slot_target(&slots, Some("bbbbbb"), None).unwrap();
+        assert_eq!(idx, 2);
+        // Prefix too short (< MIN_GUID_PREFIX_LEN).
+        assert!(match_slot_target(&slots, Some("bb"), None).is_err());
+        // No match.
+        assert!(match_slot_target(&slots, Some("zzzzzz"), None).is_err());
+    }
+
+    #[test]
+    fn match_target_validation() {
+        let slots = sample_slots();
+        assert!(match_slot_target(&slots, Some("aaaa"), Some(1)).is_err());
+        assert!(match_slot_target(&slots, None, None).is_err());
+        assert!(match_slot_target(&[], None, Some(1)).is_err());
+    }
+
+    #[test]
+    fn format_remove_url_substitutes_guid() {
+        let url = format_remove_slot_url(
+            "https://p31-buy.itunes.apple.com/account/v1/devices/removeDeviceSlot/{guid}",
+            "abc123",
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://p31-buy.itunes.apple.com/account/v1/devices/removeDeviceSlot/abc123"
+        );
+        let url2 = format_remove_slot_url("https://x.com/removeDeviceSlot/", "abc").unwrap();
+        assert_eq!(url2, "https://x.com/removeDeviceSlot/abc");
+        assert!(format_remove_slot_url("https://x.com/{guid}", "").is_err());
+        assert!(format_remove_slot_url("https://x.com/{guid}", "a/b").is_err());
+        assert!(format_remove_slot_url("https://x.com/{guid}", "a b").is_err());
+    }
+
+    #[test]
+    fn parse_remove_response_ok_and_errors() {
+        let r = parse_remove_slot_response(200, b"{}", "abc").unwrap();
+        assert_eq!(r["removed"], json!(true));
+        assert_eq!(r["http_status"], json!(200));
+        assert!(parse_remove_slot_response(204, b"", "abc").is_ok());
+        assert!(parse_remove_slot_response(200, b"{\"failureType\":\"5008\"}", "abc")
+            .unwrap_err()
+            .to_string()
+            .contains("fresh authentication"));
+        assert!(parse_remove_slot_response(500, b"{}", "abc")
+            .unwrap_err()
+            .to_string()
+            .contains("HTTP 500"));
+        assert!(parse_remove_slot_response(200, b"{\"success\":false}", "abc")
+            .unwrap_err()
+            .to_string()
+            .contains("failure status"));
     }
 }
