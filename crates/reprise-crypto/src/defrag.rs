@@ -26,11 +26,11 @@ const SAMPLE_ENTRY_DROP_CHILDREN: [[u8; 4]; 3] = [*b"sinf", *b"free", *b"pssh"];
 const NO_BOX: [u8; 4] = [0; 4];
 
 #[derive(Clone, Copy, Debug)]
-struct Span {
-    kind: [u8; 4],
-    start: usize,
-    payload: usize,
-    end: usize,
+pub(crate) struct Span {
+    pub(crate) kind: [u8; 4],
+    pub(crate) start: usize,
+    pub(crate) payload: usize,
+    pub(crate) end: usize,
 }
 
 impl From<BmffBox> for Span {
@@ -51,7 +51,7 @@ fn full_box(kind: &[u8], version: u8, flags: u32, payload: &[u8]) -> Result<Vec<
     pack_box(kind, &body)
 }
 
-fn read_uint(data: &[u8], offset: usize, width: usize) -> Option<u64> {
+pub(crate) fn read_uint(data: &[u8], offset: usize, width: usize) -> Option<u64> {
     let slice = data.get(offset..offset + width)?;
     let mut value = 0u64;
     for &byte in slice {
@@ -80,7 +80,7 @@ fn get_uint(data: &[u8], offset: usize, width: usize) -> Result<u64> {
         .ok_or_else(|| Error::new(format!("truncated box payload at offset {offset} width {width}")))
 }
 
-fn children(data: &[u8]) -> Vec<Span> {
+pub(crate) fn children(data: &[u8]) -> Vec<Span> {
     let Ok(top) = iter_boxes(data, 0, data.len()) else {
         return Vec::new();
     };
@@ -93,8 +93,33 @@ fn children(data: &[u8]) -> Vec<Span> {
     }
 }
 
-fn find_child(data: &[u8], kind: &[u8; 4]) -> Option<Span> {
+pub(crate) fn find_child(data: &[u8], kind: &[u8; 4]) -> Option<Span> {
     children(data).into_iter().find(|s| s.kind == *kind)
+}
+
+/// Rewrite the `duration` field of an `mvhd` box in place (32- or 64-bit variant).
+pub(crate) fn patch_mvhd_duration(box_bytes: &[u8], duration: u64) -> Result<Vec<u8>> {
+    let mut data = box_bytes.to_vec();
+    let top = iter_boxes(&data, 0, data.len())?;
+    let Some(root) = top.into_iter().next() else {
+        return Ok(box_bytes.to_vec());
+    };
+    let payload_start = root.payload_start();
+    let version = data[payload_start];
+    if version == 1 {
+        if payload_start + 32 > data.len() {
+            return Err(Error::new("truncated mvhd box"));
+        }
+        data[payload_start + 24..payload_start + 32]
+            .copy_from_slice(&duration.to_be_bytes());
+    } else {
+        if payload_start + 20 > data.len() {
+            return Err(Error::new("truncated mvhd box"));
+        }
+        data[payload_start + 16..payload_start + 20]
+            .copy_from_slice(&(duration as u32).to_be_bytes());
+    }
+    Ok(data)
 }
 
 fn child_bytes(data: &[u8], span: Span) -> &[u8] {

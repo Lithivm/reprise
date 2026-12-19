@@ -22,6 +22,8 @@ pub mod media;
 pub mod md5;
 pub mod movieid;
 pub mod mp4;
+pub mod mp4stream;
+pub mod mux;
 pub mod options;
 pub mod pipeline;
 pub mod pyrandom;
