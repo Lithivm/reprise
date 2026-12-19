@@ -754,6 +754,51 @@ fn non_empty_str(value: &str) -> Option<&str> {
 /// bind it later. `effective_guid` is the first non-empty of
 /// `guid` / profile guid / session guid (hiro `guid or profile.guid or
 /// session.guid`).
+/// Build the sbsync packet and XML plist body for a `subPlaybackDispatch`
+/// track request, without sending it. Returns `(body, sbsync_packet)`.
+///
+/// Split out from [`dispatch_document_with_sbsync`] for callers that POST
+/// through an authenticated store client (hiro `store_client.request(session,
+/// ...)` adds X-Dsid/X-Token/X-Apple-Store-Front/Cookie headers plus the SAP
+/// signature); the plain `&dyn HttpPost` path cannot carry session auth, and
+/// Apple rejects such dispatch with `MZFinance.NoAccount` / `m-allowed=false`.
+pub fn build_track_dispatch(
+    identity: &SbsyncIdentity<'_>,
+    adam_id: &str,
+    kbsync: &[u8],
+    sync_type: i64,
+    guid: Option<&str>,
+    bootstrap: bool,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let machine_id18 = machine_id18_from_guid(identity.profile_guid)?;
+    let options = SbsyncOptions {
+        bootstrap,
+        ..SbsyncOptions::default()
+    };
+    let packet = generate_sbsync(
+        identity.session_dsid,
+        sync_type as u64,
+        identity.profile_data,
+        &machine_id18,
+        &options,
+    )?;
+    let sbsync = BASE64_STANDARD.encode(&packet);
+    let effective_guid = non_empty_str(guid.unwrap_or(""))
+        .or_else(|| non_empty_str(identity.profile_guid))
+        .or_else(|| non_empty_str(identity.session_guid))
+        .unwrap_or("");
+    let body = build_dispatch_body(
+        effective_guid,
+        adam_id,
+        &DispatchBodyOptions {
+            kbsync,
+            sbsync: &sbsync,
+            ..DispatchBodyOptions::default()
+        },
+    );
+    Ok((body, packet))
+}
+
 pub fn dispatch_document_with_sbsync(
     client: &dyn HttpPost,
     identity: &SbsyncIdentity<'_>,

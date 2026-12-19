@@ -6,7 +6,7 @@
 //! [`TracedHttp`] wrapper (shared with the store client via `Arc`), so auth
 //! clock tracking and request counting are wired in at construction.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,9 +16,10 @@ use serde_json::Value;
 use reprise_auth::live::token::{is_api_token_fresh, DEFAULT_TOKEN_EXPIRY_SKEW};
 use reprise_auth::profile::DeviceProfile;
 use reprise_auth::store::{StoreClient, StoreSession};
+use reprise_net::classic::parse_dispatch_document;
 use reprise_net::dispatch::{
-    dispatch_document_with_sbsync, SbsyncIdentity, LeaseState, LeaseSummary,
-    DEFAULT_LEASE_RENEW_BUFFER_SECONDS, SYNC_TYPE_TRACK,
+    build_track_dispatch, SbsyncIdentity, LeaseState, LeaseSummary,
+    DEFAULT_LEASE_RENEW_BUFFER_SECONDS, DISPATCH_URL, SYNC_TYPE_TRACK,
 };
 use reprise_net::error::{Error, Result};
 use reprise_net::http::HttpAll;
@@ -192,19 +193,49 @@ pub fn sbsync_identity<'a>(
 impl RunContext {
     /// Call `subPlaybackDispatch` and return `(document, sbsync_packet)`
     /// (hiro `_call_dispatch`). Builds the sbsync identity from the context's
-    /// store profile + session and routes the request through the traced HTTP
-    /// wrapper (so clock tracking/counting apply).
-    pub fn call_dispatch(&self, adam_id: &str, bootstrap: bool) -> Result<(plist::Value, Vec<u8>)> {
-        let identity = sbsync_identity(&self.store_profile, &self.session)?;
-        dispatch_document_with_sbsync(
-            &self.traced_http,
-            &identity,
-            adam_id,
-            &[],
-            SYNC_TYPE_TRACK,
+    /// store profile + session, then POSTs through the store client's
+    /// authenticated `request` (hiro `store_client.request(session, ...)`),
+    /// which adds X-Dsid/X-Token/X-Apple-Store-Front/Cookie headers (plus the
+    /// SAP signature when a signer is present). The raw `traced_http` path
+    /// cannot carry session auth, and Apple rejects unauthenticated dispatch
+    /// with `MZFinance.NoAccount` / `m-allowed=false`.
+    pub fn call_dispatch(
+        &mut self,
+        adam_id: &str,
+        bootstrap: bool,
+    ) -> Result<(plist::Value, Vec<u8>)> {
+        let (body, packet) = {
+            let identity = sbsync_identity(&self.store_profile, &self.session)?;
+            build_track_dispatch(
+                &identity,
+                adam_id,
+                &[],
+                SYNC_TYPE_TRACK,
+                None,
+                bootstrap,
+            )?
+        };
+        let mut headers = BTreeMap::new();
+        headers.insert("Content-Type".to_owned(), "application/x-apple-plist".to_owned());
+        headers.insert("Accept".to_owned(), "*/*".to_owned());
+        let response = self.client.request(
+            &mut self.session,
+            DISPATCH_URL,
+            &body,
+            "POST",
+            Some(&headers),
             None,
-            bootstrap,
-        )
+            true,
+        )?;
+        if response.status != 200 {
+            return Err(Error::new(format!(
+                "subPlaybackDispatch HTTP {}",
+                response.status
+            )));
+        }
+        let document = parse_dispatch_document(&response.body)
+            .map_err(|_| Error::new("subPlaybackDispatch returned an unreadable body"))?;
+        Ok((document, packet))
     }
 }
 
