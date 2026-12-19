@@ -14,6 +14,8 @@ const IMAGE_TYPE_PNG: u32 = 14;
 const DATA_TYPE_UTF8: u32 = 1;
 const DATA_TYPE_INT: u32 = 21;
 const FREE_FORM_MEAN: &str = "com.apple.iTunes";
+/// iTunes freeform tag key used to flag files with repaired ALAC escape frames.
+pub const MP4_ALAC_BROKEN_KEY: &str = "AlacBroken";
 const MP4_INT32_MAX: i64 = 0x7FFF_FFFF;
 const MP4_INT64_MAX: i64 = 0x7FFF_FFFF_FFFF_FFFF;
 const FASTSTART_HEAD_TYPES: [[u8; 4]; 2] = [*b"ftyp", *b"pdin"];
@@ -66,6 +68,7 @@ pub struct TrackMetadata {
     pub composer_id: i64,
     pub genre_id: i64,
     pub storefront_id: i64,
+    pub alac_broken: String,
 }
 
 impl TrackMetadata {
@@ -106,6 +109,7 @@ impl TrackMetadata {
             && self.composer_id == 0
             && self.genre_id == 0
             && self.storefront_id == 0
+            && self.alac_broken.is_empty()
     }
 }
 
@@ -173,6 +177,20 @@ fn build_freeform_multi_atom(name: &str, values: &[String]) -> Result<Vec<u8>> {
 
 fn build_freeform_atom(name: &str, value: &str) -> Result<Vec<u8>> {
     build_freeform_multi_atom(name, &[value.to_owned()])
+}
+
+fn build_freeform_atom_mean(name: &str, value: &str, mean: &str) -> Result<Vec<u8>> {
+    let mut mean_payload = vec![0u8; 4];
+    mean_payload.extend_from_slice(mean.as_bytes());
+    let mean_box = pack_box(b"mean", &mean_payload)?;
+    let mut label_payload = vec![0u8; 4];
+    label_payload.extend_from_slice(name.as_bytes());
+    let label = pack_box(b"name", &label_payload)?;
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&mean_box);
+    payload.extend_from_slice(&label);
+    payload.extend_from_slice(&build_data_atom(DATA_TYPE_UTF8, value.as_bytes())?);
+    pack_box(b"----", &payload)
 }
 
 fn to_width_bytes(value: u64, width: usize) -> Vec<u8> {
@@ -313,12 +331,13 @@ pub fn build_ilst_box(metadata: &TrackMetadata) -> Result<Vec<u8>> {
         items.extend_from_slice(&pack_box(b"cpil", &build_byte_atom(1)?)?);
     }
 
-    let freeforms: [(&str, &str); 5] = [
+    let freeforms: [(&str, &str); 6] = [
         ("PERFORMER", &metadata.performer),
         ("RELEASETIME", &metadata.release_time),
         ("ISRC", &metadata.isrc),
         ("LABEL", &metadata.publisher),
         ("UPC", &metadata.upc),
+        (MP4_ALAC_BROKEN_KEY, &metadata.alac_broken),
     ];
     for (name, value) in freeforms {
         let text = value.trim();
@@ -408,7 +427,483 @@ pub fn upsert_moov_metadata(
     pack_box(b"moov", &children)
 }
 
-/// Return true when `moov` appears before every `mdat` and `moof` box.
+/// One top-level box location: type, absolute start offset, and total size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopLevelBox {
+    pub kind: [u8; 4],
+    pub start: usize,
+    pub size: usize,
+}
+
+/// Return `[(kind, start, size), ...]` for every top-level box in `data`.
+pub fn list_top_level_boxes_bytes(data: &[u8]) -> Result<Vec<TopLevelBox>> {
+    let mut boxes = Vec::new();
+    let mut offset = 0usize;
+    while offset + 8 <= data.len() {
+        let mut size = u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap()) as u64;
+        let kind: [u8; 4] = data[offset + 4..offset + 8].try_into().unwrap();
+        let header: usize = 8;
+        let header = if size == 1 {
+            if offset + 16 > data.len() {
+                return Err(Error::new(format!(
+                    "truncated extended box header {}: offset={offset}",
+                    String::from_utf8_lossy(&kind)
+                )));
+            }
+            size = u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap());
+            16
+        } else if size == 0 {
+            size = (data.len() - offset) as u64;
+            header
+        } else {
+            header
+        };
+        if size < header as u64 || size > (data.len() - offset) as u64 {
+            return Err(Error::new(format!(
+                "malformed box {}: offset={offset} size={size}",
+                String::from_utf8_lossy(&kind)
+            )));
+        }
+        boxes.push(TopLevelBox {
+            kind,
+            start: offset,
+            size: size as usize,
+        });
+        offset += size as usize;
+    }
+    Ok(boxes)
+}
+
+/// Return `[(kind, start, size), ...]` for every top-level box in a file.
+pub fn list_top_level_boxes_file(path: &std::path::Path) -> Result<Vec<TopLevelBox>> {
+    let data = std::fs::read(path)
+        .map_err(|e| Error::new(format!("read {}: {e}", path.display())))?;
+    list_top_level_boxes_bytes(&data)
+}
+
+/// Parse one `----` freeform atom's own `mean`/`name`/UTF-8 `data` values.
+fn parse_freeform_atom(
+    data: &[u8],
+    payload: usize,
+    end: usize,
+) -> Result<(String, String, Vec<String>)> {
+    let mut mean = String::new();
+    let mut name = String::new();
+    let mut values: Vec<String> = Vec::new();
+    for child in iter_boxes(data, payload, end)? {
+        let body = &data[child.payload_start()..child.end()];
+        if child.kind == *b"mean" && body.len() >= 4 {
+            mean = String::from_utf8_lossy(&body[4..]).into_owned();
+        } else if child.kind == *b"name" && body.len() >= 4 {
+            name = String::from_utf8_lossy(&body[4..]).into_owned();
+        } else if child.kind == *b"data" && body.len() >= 8 {
+            let data_type = u32::from_be_bytes(body[0..4].try_into().unwrap());
+            if data_type == 0 || data_type == DATA_TYPE_UTF8 {
+                if let Ok(text) = std::str::from_utf8(&body[8..]) {
+                    values.push(text.to_owned());
+                }
+            }
+        }
+    }
+    Ok((mean, name, values))
+}
+
+/// `(version_flags, child_start)` for a meta box payload region.
+fn meta_children_span(data: &[u8], payload: usize, end: usize) -> Result<([u8; 4], usize)> {
+    if end.saturating_sub(payload) >= 4
+        && crate::media::boxes_fill_exactly(data, payload + 4, end)
+    {
+        let mut version_flags = [0u8; 4];
+        version_flags.copy_from_slice(&data[payload..payload + 4]);
+        return Ok((version_flags, payload + 4));
+    }
+    if crate::media::boxes_fill_exactly(data, payload, end) {
+        return Ok(([0, 0, 0, 0], payload));
+    }
+    Err(Error::new("malformed meta box in moov/udta"))
+}
+
+fn build_meta_hdlr_box() -> Result<Vec<u8>> {
+    let mut payload = vec![0u8; 8];
+    payload.extend_from_slice(b"mdir");
+    payload.extend_from_slice(b"appl");
+    payload.extend_from_slice(&[0u8; 8]);
+    payload.push(0);
+    pack_box(b"hdlr", &payload)
+}
+
+/// Insert or replace the freeform tag inside a standalone `ilst` box.
+fn upsert_ilst_freeform_box(
+    ilst_bytes: &[u8],
+    name: &str,
+    value: &str,
+    mean: &str,
+) -> Result<Vec<u8>> {
+    let top = iter_boxes(ilst_bytes, 0, ilst_bytes.len())?;
+    if top.len() != 1 || top[0].kind != *b"ilst" {
+        return Err(Error::new("expected a single ilst box"));
+    }
+    let payload = top[0].payload_start();
+    let end = top[0].end();
+    let new_atom = build_freeform_atom_mean(name, value, mean)?;
+    let target_lower = name.to_lowercase();
+    let mut items: Vec<u8> = Vec::new();
+    let mut replaced = false;
+    for child in iter_boxes(ilst_bytes, payload, end)? {
+        if child.kind == *b"----" {
+            match parse_freeform_atom(ilst_bytes, child.payload_start(), child.end()) {
+                Ok((parsed_mean, parsed_name, _)) => {
+                    if parsed_mean == mean && parsed_name.to_lowercase() == target_lower {
+                        if !replaced {
+                            items.extend_from_slice(&new_atom);
+                            replaced = true;
+                        }
+                        continue;
+                    }
+                }
+                Err(_) => {
+                    items.extend_from_slice(&ilst_bytes[child.start..child.end()]);
+                    continue;
+                }
+            }
+        }
+        items.extend_from_slice(&ilst_bytes[child.start..child.end()]);
+    }
+    if !replaced {
+        items.extend_from_slice(&new_atom);
+    }
+    pack_box(b"ilst", &items)
+}
+
+/// Insert or replace the freeform tag inside a standalone `meta` box, absorbing
+/// size deltas into existing `free`/`skip` padding so `moov` keeps its length.
+fn upsert_meta_freeform_box(
+    meta_bytes: &[u8],
+    name: &str,
+    value: &str,
+    mean: &str,
+) -> Result<Vec<u8>> {
+    let top = iter_boxes(meta_bytes, 0, meta_bytes.len())?;
+    if top.len() != 1 || top[0].kind != *b"meta" {
+        return Err(Error::new("expected a single meta box"));
+    }
+    let payload = top[0].payload_start();
+    let end = top[0].end();
+    let (version_flags, child_start) = meta_children_span(meta_bytes, payload, end)?;
+    let raw_children: Vec<([u8; 4], Vec<u8>)> = iter_boxes(meta_bytes, child_start, end)?
+        .into_iter()
+        .map(|child| (child.kind, meta_bytes[child.start..child.end()].to_vec()))
+        .collect();
+
+    let mut children = raw_children.clone();
+    let ilst_idx = children.iter().position(|(kind, _)| *kind == *b"ilst");
+    let mut ilst_idx = ilst_idx;
+    if let Some(idx) = ilst_idx {
+        let updated = upsert_ilst_freeform_box(&children[idx].1, name, value, mean)?;
+        children[idx].1 = updated;
+    } else {
+        let new_ilst = pack_box(b"ilst", &build_freeform_atom_mean(name, value, mean)?)?;
+        if !children.iter().any(|(kind, _)| *kind == *b"hdlr") {
+            children.insert(0, (*b"hdlr", build_meta_hdlr_box()?));
+        }
+        let mut insert_at = children.len();
+        while insert_at > 0
+            && (children[insert_at - 1].0 == *b"free" || children[insert_at - 1].0 == *b"skip")
+        {
+            insert_at -= 1;
+        }
+        children.insert(insert_at, (*b"ilst", new_ilst));
+        ilst_idx = Some(insert_at);
+    }
+
+    // Absorb any size delta into free/skip padding (preferring the slot right
+    // after ilst where iTunes/TagLib/Mutagen expect tag padding).
+    let mut pad_start = ilst_idx.unwrap_or(0) + 1;
+    let mut pad_end = pad_start;
+    while pad_end < children.len()
+        && (children[pad_end].0 == *b"free" || children[pad_end].0 == *b"skip")
+    {
+        pad_end += 1;
+    }
+    if pad_end == pad_start {
+        let mut tail_start = children.len();
+        while tail_start > 0
+            && (children[tail_start - 1].0 == *b"free" || children[tail_start - 1].0 == *b"skip")
+        {
+            tail_start -= 1;
+        }
+        if tail_start < children.len() {
+            pad_start = tail_start;
+            pad_end = children.len();
+        }
+    }
+
+    if pad_end > pad_start {
+        let mut before: Vec<u8> = Vec::new();
+        for (_, raw) in &children[..pad_start] {
+            before.extend_from_slice(raw);
+        }
+        let mut after: Vec<u8> = Vec::new();
+        for (_, raw) in &children[pad_end..] {
+            after.extend_from_slice(raw);
+        }
+        let mut base_payload = version_flags.to_vec();
+        base_payload.extend_from_slice(&before);
+        base_payload.extend_from_slice(&after);
+        let base_meta = pack_box(b"meta", &base_payload)?;
+        let slack = meta_bytes.len() as i64 - base_meta.len() as i64;
+        if slack == 0 {
+            return Ok(base_meta);
+        }
+        if slack >= 8 {
+            let mut payload = version_flags.to_vec();
+            payload.extend_from_slice(&before);
+            payload.extend_from_slice(&pack_box(b"free", &vec![0u8; (slack - 8) as usize])?);
+            payload.extend_from_slice(&after);
+            return pack_box(b"meta", &payload);
+        }
+        return Ok(base_meta);
+    }
+
+    let mut payload = version_flags.to_vec();
+    for (_, raw) in &children {
+        payload.extend_from_slice(raw);
+    }
+    pack_box(b"meta", &payload)
+}
+
+/// Split a `udta` payload into child boxes plus an optional 4-byte terminator.
+fn split_udta_children(
+    data: &[u8],
+    payload: usize,
+    end: usize,
+) -> Result<(Vec<crate::media::BmffBox>, Option<[u8; 4]>)> {
+    let mut parse_end = end;
+    let mut terminator = None;
+    if end.saturating_sub(payload) >= 4
+        && data[end - 4..end] == [0, 0, 0, 0]
+        && !crate::media::boxes_fill_exactly(data, payload, end)
+        && crate::media::boxes_fill_exactly(data, payload, end - 4)
+    {
+        parse_end = end - 4;
+        terminator = Some([0, 0, 0, 0]);
+    }
+    let boxes = iter_boxes(data, payload, parse_end)?;
+    if parse_end > payload && (boxes.is_empty() || boxes.last().unwrap().end() != parse_end) {
+        return Err(Error::new("malformed udta box in moov"));
+    }
+    Ok((boxes, terminator))
+}
+
+/// Insert or update one freeform tag in the `moov/udta/meta/ilst` tree.
+///
+/// Prefers updating a `udta` that already carries a `meta` box (multi-`udta`
+/// files never split tags across boxes) and preserves unrelated atoms.
+pub fn upsert_moov_freeform_tag(
+    moov_bytes: &[u8],
+    name: &str,
+    value: &str,
+    mean: &str,
+) -> Result<Vec<u8>> {
+    let clean_name = name.trim();
+    let clean_value = value.trim();
+    if clean_name.is_empty() || clean_value.is_empty() {
+        return Ok(moov_bytes.to_vec());
+    }
+    let top = iter_boxes(moov_bytes, 0, moov_bytes.len())?;
+    if top.len() != 1 || top[0].kind != *b"moov" {
+        return Err(Error::new("expected a single moov box"));
+    }
+    let payload = top[0].payload_start();
+    let end = top[0].end();
+    let fresh_meta = {
+        let ilst = pack_box(b"ilst", &build_freeform_atom_mean(clean_name, clean_value, mean)?)?;
+        let mut meta_payload = vec![0u8; 4];
+        meta_payload.extend_from_slice(&build_meta_hdlr_box()?);
+        meta_payload.extend_from_slice(&ilst);
+        pack_box(b"meta", &meta_payload)?
+    };
+    let moov_children = iter_boxes(moov_bytes, payload, end)?;
+
+    // Inspect all udta boxes first: prefer udta box(es) that already carry a
+    // meta box so multi-udta files never split tags across two udta boxes.
+    let mut parsed: Vec<Option<(Vec<crate::media::BmffBox>, Option<[u8; 4]>, bool)>> =
+        (0..moov_children.len()).map(|_| None).collect();
+    let mut udta_with_meta: Vec<usize> = Vec::new();
+    let mut first_udta_idx: Option<usize> = None;
+    for (idx, child) in moov_children.iter().enumerate() {
+        if child.kind != *b"udta" {
+            continue;
+        }
+        if first_udta_idx.is_none() {
+            first_udta_idx = Some(idx);
+        }
+        let (u_boxes, u_term) =
+            split_udta_children(moov_bytes, child.payload_start(), child.end())?;
+        let has_meta = u_boxes.iter().any(|u| u.kind == *b"meta");
+        parsed[idx] = Some((u_boxes, u_term, has_meta));
+        if has_meta {
+            udta_with_meta.push(idx);
+        }
+    }
+    let target_udtas: Vec<usize> = if !udta_with_meta.is_empty() {
+        udta_with_meta
+    } else if let Some(idx) = first_udta_idx {
+        vec![idx]
+    } else {
+        Vec::new()
+    };
+
+    let mut children: Vec<u8> = Vec::new();
+    for (idx, child) in moov_children.iter().enumerate() {
+        if target_udtas.contains(&idx) {
+            let (u_boxes, u_term, _) = parsed[idx].take().unwrap();
+            let mut udta_children: Vec<u8> = Vec::new();
+            let mut found_meta = false;
+            for u in &u_boxes {
+                if u.kind == *b"meta" && !found_meta {
+                    found_meta = true;
+                    udta_children.extend_from_slice(&upsert_meta_freeform_box(
+                        &moov_bytes[u.start..u.end()],
+                        clean_name,
+                        clean_value,
+                        mean,
+)?);
+                } else {
+                    udta_children.extend_from_slice(&moov_bytes[u.start..u.end()]);
+                }
+            }
+            if !found_meta {
+                udta_children.extend_from_slice(&fresh_meta);
+            }
+            if let Some(term) = u_term {
+                udta_children.extend_from_slice(&term);
+            }
+            children.extend_from_slice(&pack_box(b"udta", &udta_children)?);
+        } else {
+            children.extend_from_slice(&moov_bytes[child.start..child.end()]);
+        }
+    }
+    if target_udtas.is_empty() {
+        children.extend_from_slice(&pack_box(b"udta", &fresh_meta)?);
+    }
+    pack_box(b"moov", &children)
+}
+
+/// Read one `----` freeform UTF-8 tag from a `moov` box, or `None` if absent.
+pub fn read_moov_freeform_tag(
+    moov_bytes: &[u8],
+    name: &str,
+    mean: &str,
+) -> Result<Option<String>> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return Ok(None);
+    }
+    let top = iter_boxes(moov_bytes, 0, moov_bytes.len())?;
+    if top.len() != 1 || top[0].kind != *b"moov" {
+        return Ok(None);
+    }
+    let payload = top[0].payload_start();
+    let end = top[0].end();
+    let target_lower = clean_name.to_lowercase();
+    let mut fallback: Option<String> = None;
+    for child in iter_boxes(moov_bytes, payload, end)? {
+        if child.kind != *b"udta" {
+            continue;
+        }
+        let udta_boxes = match iter_boxes(moov_bytes, child.payload_start(), child.end()) {
+            Ok(boxes) => boxes,
+            Err(_) => continue,
+        };
+        for u in &udta_boxes {
+            if u.kind != *b"meta" {
+                continue;
+            }
+            let child_start = match meta_children_span(moov_bytes, u.payload_start(), u.end()) {
+                Ok((_version_flags, start)) => start,
+                Err(_) => continue,
+            };
+            let meta_boxes = match iter_boxes(moov_bytes, child_start, u.end()) {
+                Ok(boxes) => boxes,
+                Err(_) => continue,
+            };
+            for m in &meta_boxes {
+                if m.kind != *b"ilst" {
+                    continue;
+                }
+                let ilst_boxes = match iter_boxes(moov_bytes, m.payload_start(), m.end()) {
+                    Ok(boxes) => boxes,
+                    Err(_) => continue,
+                };
+                for i in &ilst_boxes {
+                    if i.kind != *b"----" {
+                        continue;
+                    }
+                    let (parsed_mean, parsed_name, values) =
+                        match parse_freeform_atom(moov_bytes, i.payload_start(), i.end()) {
+                            Ok(parsed) => parsed,
+                            Err(_) => continue,
+                        };
+                    if parsed_mean != mean || values.is_empty() {
+                        continue;
+                    }
+                    if parsed_name == clean_name {
+                        return Ok(Some(values[0].clone()));
+                    }
+                    if parsed_name.to_lowercase() == target_lower && fallback.is_none() {
+                        fallback = Some(values[0].clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(fallback)
+}
+
+/// Read one freeform tag from an MP4/M4A buffer without loading `mdat`.
+pub fn read_mp4_freeform_tag_bytes(
+    data: &[u8],
+    name: &str,
+    mean: &str,
+) -> Result<Option<String>> {
+    for child in iter_boxes(data, 0, data.len())? {
+        if child.kind == *b"moov" {
+            return read_moov_freeform_tag(&data[child.start..child.end()], name, mean);
+        }
+    }
+    Ok(None)
+}
+
+/// Read one freeform tag from an MP4/M4A file without loading `mdat`.
+pub fn read_mp4_freeform_tag_file(
+    path: &std::path::Path,
+    name: &str,
+    mean: &str,
+) -> Result<Option<String>> {
+    for box_info in list_top_level_boxes_file(path)? {
+        if box_info.kind == *b"moov" {
+            if box_info.size > 64 * 1024 * 1024 {
+                return Err(Error::new(format!(
+                    "moov box is too large to read with bounded memory: size={}",
+                    box_info.size
+                )));
+            }
+            use std::io::{Read, Seek, SeekFrom};
+            let mut handle = std::fs::File::open(path)
+                .map_err(|e| Error::new(format!("open {}: {e}", path.display())))?;
+            handle
+                .seek(SeekFrom::Start(box_info.start as u64))
+                .map_err(|e| Error::new(format!("seek {}: {e}", path.display())))?;
+            let mut moov_bytes = vec![0u8; box_info.size];
+            handle
+                .read_exact(&mut moov_bytes)
+                .map_err(|e| Error::new(format!("read moov: {e}")))?;
+            return read_moov_freeform_tag(&moov_bytes, name, mean);
+        }
+    }
+    Ok(None)
+}/// Return true when `moov` appears before every `mdat` and `moof` box.
 pub fn is_faststart_boxes(box_types: &[[u8; 4]]) -> bool {
     let Some(last_moov) = box_types.iter().rposition(|k| *k == *b"moov") else {
         return false;

@@ -89,7 +89,7 @@ pub fn find_path(data: &[u8], path: &[[u8; 4]]) -> Result<Vec<(usize, usize)>> {
     Ok(current)
 }
 
-fn boxes_fill_exactly(data: &[u8], start: usize, end: usize) -> bool {
+pub(crate) fn boxes_fill_exactly(data: &[u8], start: usize, end: usize) -> bool {
     if start + 8 > end {
         return false;
     }
