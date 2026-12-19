@@ -4,6 +4,7 @@
 //! backend ports); the CLI and GUI are thin shells that only parse flags and render.
 //! Ported from hiro's `session.py` / `runtime.py` / `backends/port.py` (AGPL-3.0).
 
+pub mod media_finalize;
 pub mod media_outputs;
 pub mod port;
 pub mod run_context;

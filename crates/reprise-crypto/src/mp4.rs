@@ -13,7 +13,7 @@ const IMAGE_TYPE_JPEG: u32 = 13;
 const IMAGE_TYPE_PNG: u32 = 14;
 const DATA_TYPE_UTF8: u32 = 1;
 const DATA_TYPE_INT: u32 = 21;
-const FREE_FORM_MEAN: &str = "com.apple.iTunes";
+pub const FREE_FORM_MEAN: &str = "com.apple.iTunes";
 /// iTunes freeform tag key used to flag files with repaired ALAC escape frames.
 pub const MP4_ALAC_BROKEN_KEY: &str = "AlacBroken";
 const MP4_INT32_MAX: i64 = 0x7FFF_FFFF;
