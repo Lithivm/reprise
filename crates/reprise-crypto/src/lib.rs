@@ -29,6 +29,7 @@ pub mod mux;
 pub mod options;
 pub mod pipeline;
 pub mod pyrandom;
+pub mod qmc;
 pub mod sbsync;
 pub mod session_key;
 pub mod tllv;

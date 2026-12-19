@@ -133,7 +133,7 @@ CLI 设计原则（先定接口再实现）：
 **阶段清单**：
 - [x] M1 源抽象：`Source` 枚举 + URL 分发（`from_url`）+ `SourceTrack` 源无关统一曲目模型（`reprise-runtime/src/sources.rs`，5 单测）；搜索/下载 trait 随首个源（M3）具体化
 - [x] M2a 解密地基：拆 KGG-Decryptor `formats.rs` → `reprise-crypto/src/chinese.rs`（NCM/KWM/KGM v3/KGE 解密，零新依赖）+ `reprise decrypt` 命令（8 单测 + 2 E2E）
-- [ ] M2b QMC 系列（QQ）/KGM v5/KGG 解密：依赖外部密钥设施（QmcCipher/derive_key/AudioKeyCache/decrypt_kgg_bytes），待补
+- [x] M2b QMC 系列（QQ）/KGM v5/KGG 解密：`reprise-crypto/src/qmc.rs`（TEA/derive_key/QmcCipher(Map/Rc4/Static)/decrypt_qmc/KGG 头解析/MMKV 密钥库）+ `chinese::decrypt_bytes_with_keys` 带密钥入口 + `decrypt` CLI 加 `--ekey/--ekey-file/--keys-json/--mmkv`；KGMusicV3.db（SQLite）不自动提取（保持纯 Rust+轻，密钥经 CLI 显式提供）；musicex/STag 尾部需会话取钥，干净报错
 - [ ] M3 Qobuz 源：引入 lofty（FLAC 打标）；ureq 实现（认证/搜索/专辑/曲目/FLAC 下载）；mock 测试
 - [ ] M4 网易云源：ureq eapi 协议/登录/下载引擎（自适应并发·分块 Range·续传·MD5）+ 打标；风控仿官方客户端
 - [ ] M5 功能 ①⑤⑥⑦：跨源统一搜索/富标签模板/codec 回退/完整性校验

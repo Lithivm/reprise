@@ -63,3 +63,84 @@ fn decrypt_overwrite_guard() {
     ]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
 }
+// ---- M2b：QMC / KGM v5 / KGG（合成向量见 reprise_crypto::qmc）----
+
+#[test]
+fn decrypt_synthetic_qmc_self_contained() {
+    // 旧式 ekey 尾部自带密钥：无需任何密钥 flag。
+    let dir = temp_dir("qmc-self");
+    let file = reprise_crypto::qmc::synthetic_qmc_for_test();
+    let qmc = dir.join("song.qmcflac");
+    fs::write(&qmc, &file).unwrap();
+
+    let out = run_bin(&["decrypt", qmc.to_str().unwrap(), "-o", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
+    let flac = dir.join("song.flac");
+    assert!(flac.is_file(), "expected {} to exist", flac.display());
+    assert_eq!(&fs::read(&flac).unwrap()[..4], b"fLaC");
+}
+
+#[test]
+fn decrypt_synthetic_kgg_with_keys_json() {
+    let dir = temp_dir("kgg-keys");
+    let (file, hash, ekey) = reprise_crypto::qmc::synthetic_kgg_for_test();
+    let kgg = dir.join("song.kgg");
+    fs::write(&kgg, &file).unwrap();
+    let keys_json = dir.join("keys.json");
+    fs::write(&keys_json, format!(r#"{{"{hash}": "{ekey}"}}"#)).unwrap();
+
+    let out = run_bin(&[
+        "decrypt",
+        kgg.to_str().unwrap(),
+        "-o",
+        dir.to_str().unwrap(),
+        "--keys-json",
+        keys_json.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
+    let flac = dir.join("song.flac");
+    assert!(flac.is_file(), "expected {} to exist", flac.display());
+    assert_eq!(&fs::read(&flac).unwrap()[..4], b"fLaC");
+}
+
+#[test]
+fn decrypt_kgg_without_keys_fails_with_hint() {
+    let dir = temp_dir("kgg-nokeys");
+    let (file, _hash, _ekey) = reprise_crypto::qmc::synthetic_kgg_for_test();
+    let kgg = dir.join("song.kgg");
+    fs::write(&kgg, &file).unwrap();
+
+    let out = run_bin(&[
+        "decrypt",
+        "--json",
+        kgg.to_str().unwrap(),
+        "-o",
+        dir.to_str().unwrap(),
+    ]);
+    // 缺密钥 → 退出码 1，JSON 结果中带 audio_hash 与 --ekey 提示。
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(stdout.contains("--ekey"), "stdout: {stdout}");
+    assert!(stdout.contains("audio_hash="), "stdout: {stdout}");
+}
+
+#[test]
+fn decrypt_bad_keys_json_fails_cleanly() {
+    let dir = temp_dir("keys-bad");
+    let (file, _hash, _ekey) = reprise_crypto::qmc::synthetic_kgg_for_test();
+    let kgg = dir.join("song.kgg");
+    fs::write(&kgg, &file).unwrap();
+    let keys_json = dir.join("keys.json");
+    fs::write(&keys_json, "not json").unwrap();
+
+    let out = run_bin(&[
+        "decrypt",
+        kgg.to_str().unwrap(),
+        "-o",
+        dir.to_str().unwrap(),
+        "--keys-json",
+        keys_json.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("keys-json"), "stderr: {}", stderr_str(&out));
+}

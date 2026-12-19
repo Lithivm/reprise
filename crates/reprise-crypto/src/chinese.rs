@@ -1,4 +1,4 @@
-//! 中文音乐平台本地缓存解密（NCM / KWM / KGM v3）。
+//! 中文音乐平台本地缓存解密（NCM / KWM / KGM v3 / KGE / QMC / KGM v5 / KGG）。
 //!
 //! 移植自 Aaron-gx/KGG-Decryptor 的 `tauri-app/src-tauri/src/formats.rs`
 //! （MIT License，Copyright (c) Aaron-gx 及 KGG-Decryptor 贡献者）。
@@ -10,10 +10,12 @@
 //! - **KWM**（酷我）
 //! - **KGM v3 / KGE**（酷狗 v3 / 酷狗概念版，XOR 链）
 //!
-//! # 暂不支持（依赖外部密钥设施，见仓库根 `TODO.md` 多源扩展）
-//! - **QMC 系列**（QQ 音乐 mflac/mgg 等）：需要 `QmcCipher` / `derive_key` 密钥派生；
-//! - **KGM v5**（酷狗桌面版）：需要酷狗本地密钥库 `KGMusicV3.db`；
-//! - **KGG**（酷狗新版）：需要 `decrypt_kgg_bytes` 密钥设施。
+//! # 外部密钥格式（KGM v5 / KGG，经 [`crate::qmc::KeyStore`] 提供 ekey）
+//! - **QMC 系列**（QQ 音乐 `.qmc*` / `.mflac*` / `.mgg*` / `.tkm`）：[`crate::qmc::decrypt_qmc`]；
+//!   QTag / 旧式尾部自带 ekey 可离线解密，musicex / STag 需会话取钥（干净报错）；
+//! - **KGM v5**（酷狗桌面版）/ **KGG**（酷狗新版）：按 audio_hash 查外部 ekey。
+//!   桌面版密钥库 `KGMusicV3.db`（SQLite）不自动提取（保持纯 Rust + 轻、不引 SQLite 依赖），
+//!   经 `reprise decrypt --ekey/--ekey-file/--keys-json/--mmkv` 提供。
 //!
 //! 与参考实现一致：各解码器返回 `(解密音频, 嗅探出的扩展名)`；扩展名按魔数嗅探，
 //! 无法识别时干净报错（不 panic）。
@@ -22,7 +24,7 @@ use crate::aescrypto::aes128_ecb_decrypt;
 use crate::md5::md5;
 use crate::{bail, Error, Result};
 
-const KGM_MAGIC: [u8; 16] = [
+pub(crate) const KGM_MAGIC: [u8; 16] = [
     0x7c, 0xd5, 0x32, 0xeb, 0x86, 0x02, 0x7f, 0x4b, 0xa8, 0xaf, 0xa6, 0x8e, 0x0f, 0xff, 0x99, 0x14,
 ];
 const VPR_MAGIC: [u8; 16] = [
@@ -46,18 +48,27 @@ const CONTAINER_EXTS: &[&str] = &[
 /// 解密入口：按文件名的容器扩展名分发到对应解码器。
 ///
 /// 返回 `(解密后的音频字节, 嗅探出的扩展名)`。不支持的格式干净报错。
+/// 等价于 [`decrypt_bytes_with_keys`] 配空密钥库（QMC 自带尾部密钥的格式仍可解）。
 pub fn decrypt_bytes(data: &[u8], filename: &str) -> Result<(Vec<u8>, String)> {
+    decrypt_bytes_with_keys(data, filename, &crate::qmc::KeyStore::default())
+}
+
+/// 带外部密钥库的解密入口：KGM v5 / KGG 按 audio_hash 查 ekey（见 [`crate::qmc::KeyStore`]）。
+pub fn decrypt_bytes_with_keys(
+    data: &[u8],
+    filename: &str,
+    keys: &crate::qmc::KeyStore,
+) -> Result<(Vec<u8>, String)> {
     let ext = container_ext(filename);
     match ext.as_str() {
-        "kgm" | "kgma" | "vpr" | "kge" => decrypt_kgm(data),
+        "kgm" | "kgma" | "vpr" | "kge" => decrypt_kgm_with_keys(data, keys),
+        "kgg" => crate::qmc::decrypt_kgg(data, keys),
         "ncm" => decrypt_ncm(data),
         "kwm" => decrypt_kwm(data),
         "krc" => bail!("KRC 是歌词格式，不是音频文件"),
-        // 以下格式依赖外部密钥设施，本模块暂不支持（见 TODO.md 多源扩展）。
-        "kgg" => bail!("KGG 暂不支持：需要 decrypt_kgg_bytes 密钥设施"),
         "qmc0" | "qmc2" | "qmc3" | "qmc4" | "qmc6" | "qmc8" | "qmcflac" | "qmcogg" | "tkm"
         | "mflac" | "mflac0" | "mflac1" | "mgg" | "mgg0" | "mgg1" | "mggl" => {
-            bail!("QMC 系列（.{ext}）暂不支持：需要 QmcCipher/derive_key 密钥派生")
+            crate::qmc::decrypt_qmc(data)
         }
         other => bail!("暂不支持 .{} 格式", if other.is_empty() { "?" } else { other }),
     }
@@ -95,7 +106,7 @@ fn sniff_ext(data: &[u8]) -> &'static str {
 }
 
 /// 嗅探解密结果的音频格式；`"bin"`（无法识别）视为错误。
-fn sniff_audio(data: &[u8]) -> Result<String> {
+pub(crate) fn sniff_audio(data: &[u8]) -> Result<String> {
     let ext = sniff_ext(data);
     if ext != "bin" {
         Ok(ext.to_owned())
@@ -104,7 +115,7 @@ fn sniff_audio(data: &[u8]) -> Result<String> {
     }
 }
 
-fn read_u32_le(data: &[u8], at: usize) -> Result<u32> {
+pub(crate) fn read_u32_le(data: &[u8], at: usize) -> Result<u32> {
     data.get(at..at + 4)
         .ok_or_else(|| Error::new("文件头长度不足"))
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
@@ -121,7 +132,7 @@ fn kugou_md5(input: &[u8]) -> [u8; 16] {
     out
 }
 
-fn decrypt_kgm(data: &[u8]) -> Result<(Vec<u8>, String)> {
+fn decrypt_kgm_with_keys(data: &[u8], keys: &crate::qmc::KeyStore) -> Result<(Vec<u8>, String)> {
     if data.len() < 0x44 || (!data.starts_with(&KGM_MAGIC) && !data.starts_with(&VPR_MAGIC)) {
         bail!("无效的 KGM 文件头");
     }
@@ -141,7 +152,28 @@ fn decrypt_kgm(data: &[u8]) -> Result<(Vec<u8>, String)> {
             }
             decrypt_kgm_v3(data, &mut audio);
         }
-        5 => bail!("KGM v5 暂不支持：需要酷狗本地密钥库 KGMusicV3.db（见 TODO.md）"),
+        5 => {
+            // KGM v5（酷狗桌面版）：audio_hash（0x44 长度 + 0x48 字符串，裁 NUL）
+            // → 外部 ekey → QmcCipher。桌面版 KGMusicV3.db 不自动提取（见模块文档）。
+            let hash_len = read_u32_le(data, 0x44)? as usize;
+            let hash_end = 0x48usize
+                .checked_add(hash_len)
+                .ok_or_else(|| Error::new("KGM audio hash 溢出"))?;
+            if hash_len == 0 || hash_end > data.len() {
+                bail!("KGM audio hash 无效");
+            }
+            let hash = String::from_utf8_lossy(&data[0x48..hash_end])
+                .trim_end_matches('\0')
+                .to_string();
+            let ekey = keys.lookup(&hash).ok_or_else(|| {
+                Error::new(format!(
+                    "KGM v5 需要 ekey：audio_hash={hash} 无密钥（用 --ekey/--ekey-file/--keys-json/--mmkv 提供）"
+                ))
+            })?;
+            let cipher = crate::qmc::QmcCipher::new(crate::qmc::derive_key(ekey)?)
+                .ok_or_else(|| Error::new("KGM v5 ekey 无法建立解密器"))?;
+            cipher.decrypt(&mut audio, 0);
+        }
         other => bail!("不支持的 KGM 加密版本 {other}"),
     }
     let format = sniff_audio(&audio)?;
@@ -512,5 +544,44 @@ mod tests {
         assert_eq!(sniff_ext(&[0xFF, 0xFB, 0x90, 0x00]), "mp3");
         assert_eq!(sniff_ext(b"OggS...."), "ogg");
         assert_eq!(sniff_ext(b"random"), "bin");
+    }
+
+    // ---- KGM v5 / KGG：外部密钥路径（合成向量见 qmc.rs）----
+
+    #[test]
+    fn kgm_v5_round_trip_with_keys() {
+        let (file, hash, ekey) = crate::qmc::synthetic_kgg_for_test();
+        let mut keys = crate::qmc::KeyStore::default();
+        keys.by_audio_id.insert(hash, ekey);
+        let (audio, ext) = decrypt_bytes_with_keys(&file, "song.kgm", &keys).unwrap();
+        assert_eq!(&audio[..4], b"fLaC");
+        assert_eq!(ext, "flac");
+    }
+
+    #[test]
+    fn kgg_round_trip_via_decrypt_bytes_with_keys() {
+        let (file, hash, ekey) = crate::qmc::synthetic_kgg_for_test();
+        let mut keys = crate::qmc::KeyStore::default();
+        keys.by_audio_id.insert(hash, ekey);
+        let (audio, _) = decrypt_bytes_with_keys(&file, "song.kgg", &keys).unwrap();
+        assert_eq!(&audio[..4], b"fLaC");
+    }
+
+    #[test]
+    fn kgm_v5_without_keys_errors_with_hint() {
+        let (file, _hash, _ekey) = crate::qmc::synthetic_kgg_for_test();
+        // decrypt_bytes（空密钥库）走 v5 路径时必须干净报错并提示密钥 flag。
+        let err = decrypt_bytes(&file, "song.kgm").unwrap_err().to_string();
+        assert!(err.contains("--ekey"), "got: {err}");
+        assert!(err.contains("audio_hash="), "got: {err}");
+    }
+
+    #[test]
+    fn qmc_self_contained_needs_no_keys() {
+        // QMC 旧式尾部自带 ekey：decrypt_bytes（空密钥库）也能解。
+        let file = crate::qmc::synthetic_qmc_for_test();
+        let (audio, ext) = decrypt_bytes(&file, "song.qmcflac").unwrap();
+        assert_eq!(&audio[..4], b"fLaC");
+        assert_eq!(ext, "flac");
     }
 }

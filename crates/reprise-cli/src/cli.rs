@@ -46,7 +46,7 @@ pub enum Command {
     Classic(ClassicArgs),
     /// 扫描 ALAC MP4/M4A 并修复损坏的 escape 帧
     RepairAlac(RepairAlacArgs),
-    /// 解密中文平台本地缓存文件（NCM/KWM/KGM v3/KGE）为可播放音频
+    /// 解密中文平台本地缓存文件（NCM/KWM/KGM v3/KGE/QMC/KGM v5/KGG）为可播放音频
     Decrypt(DecryptArgs),
     /// 检查本地能力或探测远端端点（阶段 5 实现）
     Doctor(DoctorArgs),
@@ -473,7 +473,7 @@ pub struct RepairAlacArgs {
 /// 负责读取输入、调用解密、写出输出。
 #[derive(Args, Debug)]
 pub struct DecryptArgs {
-    /// 要解密的中文平台缓存文件（NCM/KWM/KGM v3/KGE）
+    /// 要解密的中文平台缓存文件（NCM/KWM/KGM v3/KGE/QMC/KGM v5/KGG）
     #[arg(value_name = "INPUT", required = true)]
     pub inputs: Vec<String>,
     /// 将解密输出写到此目录（默认：各输入文件所在目录）
@@ -482,6 +482,18 @@ pub struct DecryptArgs {
     /// 目标输出文件已存在时允许覆盖
     #[arg(long)]
     pub overwrite: bool,
+    /// KGM v5/KGG 的 ekey（base64 文本；适用于任意 audio_hash 的回退密钥）
+    #[arg(long, value_name = "EKEY")]
+    pub ekey: Option<String>,
+    /// 含 ekey 的文本文件路径（内容即 ekey）
+    #[arg(long, value_name = "PATH")]
+    pub ekey_file: Option<String>,
+    /// audio_hash → ekey 的 JSON 映射文件（{"<hash>": "<ekey>", ...}）
+    #[arg(long, value_name = "PATH")]
+    pub keys_json: Option<String>,
+    /// 酷狗概念版 MMKV 密钥文件（mggkey_multi_process，自动解析 ekey 表）
+    #[arg(long, value_name = "PATH")]
+    pub mmkv: Option<String>,
 }
 
 #[derive(Args, Debug)]
