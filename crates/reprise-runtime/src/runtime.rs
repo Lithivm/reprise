@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -67,7 +67,7 @@ pub struct Runtime {
     pub backend_name: String,
     /// Instance-scoped Classic seed context (account material + fallback seed),
     /// built once at construction so multiple runtimes stay isolated.
-    pub classic_seed_ctx: ClassicSeedContext,
+    pub classic_seed_ctx: Mutex<ClassicSeedContext>,
 }
 
 impl Runtime {
@@ -143,7 +143,7 @@ impl Runtime {
                 .to_owned(),
             store_state_dir,
             backend_name: options.backend.to_owned(),
-            classic_seed_ctx,
+            classic_seed_ctx: Mutex::new(classic_seed_ctx),
         })
     }
 
@@ -270,7 +270,7 @@ impl Runtime {
     /// 消息报错（hiro 抛 ConfigError，reprise 的 Error 只有字符串，结构化
     /// 字段见消息文本）；成功 → 摘要缓存进 `ctx.precheck`。
     pub fn run_subscription_precheck(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
     ) -> std::result::Result<Value, TrackError> {
         let log = get_logger("runtime");

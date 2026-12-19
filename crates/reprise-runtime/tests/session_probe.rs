@@ -476,7 +476,7 @@ fn test_runtime(state_dir: PathBuf, http: RouteMock) -> Runtime {
         user_agent: "reprise-test".to_owned(),
         store_state_dir: None,
         backend_name: "port".to_owned(),
-        classic_seed_ctx: ClassicSeedContext::new(),
+        classic_seed_ctx: std::sync::Mutex::new(ClassicSeedContext::new()),
     }
 }
 

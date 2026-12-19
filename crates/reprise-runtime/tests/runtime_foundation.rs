@@ -78,8 +78,8 @@ fn create_makes_state_dir_and_defaults() {
     assert_eq!(rt.user_agent, DEFAULT_AGENT);
     assert_eq!(rt.backend_name, "port");
     assert!(rt.store_state_dir.is_none());
-    assert!(!rt.classic_seed_ctx.has_account_material());
-    assert!(!rt.classic_seed_ctx.has_fallback_seed());
+    assert!(!rt.classic_seed_ctx.lock().unwrap().has_account_material());
+    assert!(!rt.classic_seed_ctx.lock().unwrap().has_fallback_seed());
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn create_loads_fallback_seed_from_media_d80_bin() {
 
     let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
     assert!(
-        rt.classic_seed_ctx.has_fallback_seed(),
+        rt.classic_seed_ctx.lock().unwrap().has_fallback_seed(),
         "valid media_d80.bin should bind the fallback seed"
     );
 }
@@ -260,7 +260,7 @@ fn create_ignores_invalid_seed_without_failing() {
     fs::write(dir.join("media_d80.bin"), vec![0u8; 100]).unwrap();
 
     let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
-    assert!(!rt.classic_seed_ctx.has_fallback_seed());
+    assert!(!rt.classic_seed_ctx.lock().unwrap().has_fallback_seed());
 }
 
 #[test]
@@ -274,5 +274,5 @@ fn create_ignores_invalid_account_material_without_failing() {
     fs::write(dir.join("IC-Info.sids"), b"not-valid-sids").unwrap();
 
     let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
-    assert!(!rt.classic_seed_ctx.has_account_material());
+    assert!(!rt.classic_seed_ctx.lock().unwrap().has_account_material());
 }

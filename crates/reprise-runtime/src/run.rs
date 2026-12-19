@@ -642,7 +642,7 @@ impl Runtime {
     /// hiro `_resolve_catalog`：解析集合曲目（含 clock offset 保护与
     /// developer token 回填）。
     pub fn resolve_catalog(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         link: &StoreLink,
     ) -> Result<CatalogCollection> {
@@ -673,7 +673,7 @@ impl Runtime {
     }
 
     fn resolve_catalog_inner(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         link: &StoreLink,
         storefront: &str,
@@ -695,7 +695,7 @@ impl Runtime {
     }
 
     /// hiro `_start_lease`：subplayback 运行时启动订阅播放 lease。
-    pub fn start_lease(&mut self, ctx: &mut RunContext) -> Result<()> {
+    pub fn start_lease(&self, ctx: &mut RunContext) -> Result<()> {
         if !ctx.lease_enabled {
             return Ok(());
         }
@@ -753,7 +753,7 @@ impl Runtime {
 
     /// hiro `_renew_lease_if_needed`：接近到期时续租。
     pub fn renew_lease_if_needed(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         adam_id: Option<&str>,
     ) -> Result<()> {
@@ -812,7 +812,7 @@ impl Runtime {
     }
 
     /// hiro `_stop_lease`：停止并清理 lease 状态，返回摘要 JSON。
-    pub fn stop_lease(&mut self, ctx: &mut RunContext) -> Result<Option<Value>> {
+    pub fn stop_lease(&self, ctx: &mut RunContext) -> Result<Option<Value>> {
         let log = get_logger("runtime");
         if let Some(state) = ctx.lease_state.take() {
             let stopped = lease_stop(Some(state), Some(self.clock.now()));
@@ -833,7 +833,7 @@ impl Runtime {
     /// hiro 只在 `PlaylistError.detail` 含 `quality` 时回退；reprise 的错误是
     /// 纯字符串，以 `select_variant` 的确定性消息前缀判定「质量不可用」。
     fn execute_with_fallback(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         base: ExecuteTrackOptions<'_>,
         quality_priority: &[String],
@@ -912,7 +912,7 @@ impl Runtime {
     }
 
     /// hiro `runtime.py` `run`：解析、下载、解密并打标单曲或集合。
-    pub fn run(&mut self, options: &RunOptions) -> Result<Value> {
+    pub fn run(&self, options: &RunOptions) -> Result<Value> {
         let link = parse_link(&options.url)?;
         if link.kind == "station" {
             // hiro `run_radio`（电台录制）已降级为后续可选项。
@@ -1013,7 +1013,7 @@ impl Runtime {
 
     /// hiro `run` 的集合分支（album/playlist/artist/isrc）。
     fn run_collection(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         link: &StoreLink,
         options: &RunOptions,
@@ -1480,7 +1480,7 @@ impl Runtime {
 
     /// hiro `run` 的单曲分支。
     fn run_single(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         link: &StoreLink,
         options: &RunOptions,
@@ -1607,7 +1607,7 @@ impl Runtime {
     /// 落地）；station/radio 链接记为失败（radio 已降级为后续可选项，hiro
     /// 走 `run_radio`）；hiro 的 `prefetch_song_metadata` 批量预取未引入
     /// （`single_track` 在 `track_meta` 缺失时惰性解析，行为等价）。
-    pub fn run_batch(&mut self, urls: &[String], options: &RunOptions) -> Result<Value> {
+    pub fn run_batch(&self, urls: &[String], options: &RunOptions) -> Result<Value> {
         let log = get_logger("runtime");
         // 校验：与 `run` 同款（hiro 3720-3741；radio 专属的 duration/
         // track_limit/subtitles 参数随 radio 降级跳过）。

@@ -196,7 +196,7 @@ impl Runtime {
     /// 拒绝时以同步时钟重试一次 dispatch；预取流与当前 source/quality 匹配时
     /// 复用其 doc/variant，媒体或 CKC 获取失败则丢弃预取用新 dispatch 重试。
     pub fn execute_single_track(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         options: ExecuteTrackOptions<'_>,
     ) -> std::result::Result<Value, TrackError> {
@@ -224,8 +224,9 @@ impl Runtime {
 
             if is_subplayback {
                 // ---- subplayback 分支 ----
-                let need_subkeybag = !self.classic_seed_ctx.has_account_material()
-                    && !self.classic_seed_ctx.has_fallback_seed();
+                let need_subkeybag =
+                    !lock_mutex(&self.classic_seed_ctx).has_account_material()
+                        && !lock_mutex(&self.classic_seed_ctx).has_fallback_seed();
                 let is_music_video =
                     options.link.kind == "music-video" || options.link.kind == "music-videos";
 

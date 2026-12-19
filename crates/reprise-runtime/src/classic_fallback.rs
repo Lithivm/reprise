@@ -80,13 +80,13 @@ impl Runtime {
     /// 仅在种子上下文尚无账号材料且 sbsync 包存在时尝试；MAC 校验失败或任何
     /// 异常都只警告并返回 `false`，不阻断播放。
     pub fn bind_classic_subkeybag(
-        &mut self,
+        &self,
         doc: &plist::Value,
         sbsync_packet: Option<&[u8]>,
         ctx: &RunContext,
     ) -> bool {
         let log = get_logger("runtime");
-        if self.classic_seed_ctx.has_account_material() {
+        if lock_mutex(&self.classic_seed_ctx).has_account_material() {
             return false;
         }
         let Some(packet) = sbsync_packet else {
@@ -110,7 +110,7 @@ impl Runtime {
                 return Ok(false);
             }
             let mid60 = ctx.store_profile.state.profile_data.clone();
-            self.classic_seed_ctx
+            lock_mutex(&self.classic_seed_ctx)
                 .bind_subkeybag(
                     &bag,
                     &decrypted.plaintext,
@@ -236,7 +236,7 @@ impl Runtime {
         ));
 
         // 逐 sinf2 种子解析（hiro seed_context 通路）。
-        let seed_ctx = &self.classic_seed_ctx;
+        let seed_ctx = lock_mutex(&self.classic_seed_ctx);
         let keys_by_track = derive_asset_keys_resolved(
             &asset.sinfs,
             asset.is_video(),

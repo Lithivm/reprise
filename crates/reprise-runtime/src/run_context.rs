@@ -208,7 +208,7 @@ impl RunContext {
     /// cannot carry session auth, and Apple rejects unauthenticated dispatch
     /// with `MZFinance.NoAccount` / `m-allowed=false`.
     pub fn call_dispatch(
-        &mut self,
+        &self,
         adam_id: &str,
         bootstrap: bool,
     ) -> Result<(plist::Value, Vec<u8>)> {

@@ -293,7 +293,7 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
         }
         None => None,
     };
-    let mut runtime = Runtime::create_with(
+    let runtime = Runtime::create_with(
         &state,
         &CreateOptions {
             http,

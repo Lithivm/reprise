@@ -70,7 +70,10 @@ fn build_seed_context(state: Option<&str>, d80: Option<&str>) -> Result<ClassicS
         }
         // 复用 Runtime 的种子构造（account material + media_d80.bin + env）。
         let runtime = Runtime::create(state_dir)?;
-        return Ok(runtime.classic_seed_ctx);
+        return Ok(runtime
+            .classic_seed_ctx
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()));
     }
     Ok(ClassicSeedContext::new())
 }

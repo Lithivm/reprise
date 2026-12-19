@@ -94,7 +94,7 @@ impl Runtime {
     /// 早退（doc + 资产标签）或 master/variant 选择；enhanced-hls：dev/media
     /// token → master playlist → variant 选择（clock offset 保护）。
     pub fn prefetch_track_stream(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         options: &PrefetchTrackOptions<'_>,
     ) -> std::result::Result<PrefetchedTrack, TrackError> {
@@ -122,8 +122,10 @@ impl Runtime {
                 if !cookie_hdr.is_empty() {
                     cdn_headers.insert("Cookie".to_owned(), cookie_hdr.join("; "));
                 }
-                let need_subkeybag = !self.classic_seed_ctx.has_account_material()
-                    && !self.classic_seed_ctx.has_fallback_seed();
+                let need_subkeybag =
+                    !crate::run_context::lock_mutex(&self.classic_seed_ctx).has_account_material()
+                        && !crate::run_context::lock_mutex(&self.classic_seed_ctx)
+                            .has_fallback_seed();
                 let is_music_video =
                     options.link.kind == "music-video" || options.link.kind == "music-videos";
                 let bootstrap_keybag = need_subkeybag && is_music_video;
@@ -367,7 +369,7 @@ impl Runtime {
     /// 只探测「needs_dir_stream 且同组曲目数 > 1」的组；单个探测失败按
     /// best-effort 跳过（debug 日志），错误在主执行路径浮现。B2 顺序探测。
     pub fn prefetch_dir_group_tags(
-        &mut self,
+        &self,
         ctx: &mut RunContext,
         items: &[PrefetchGroupItem<'_>],
         quality: &str,
