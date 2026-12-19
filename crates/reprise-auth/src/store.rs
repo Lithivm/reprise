@@ -584,7 +584,7 @@ pub struct StoreClient<H> {
     pub guid: String,
     pub machine_id_header: String,
     pub otp_header: Option<OtpProvider>,
-    pub sap: Option<Box<dyn StoreSigner>>,
+    pub sap: Mutex<Option<Box<dyn StoreSigner>>>,
     pub clock: Option<Clock>,
     pub user_agent: String,
     pub protocol: String,
@@ -602,7 +602,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
             guid: String::new(),
             machine_id_header: String::new(),
             otp_header: None,
-            sap: None,
+            sap: Mutex::new(None),
             clock: None,
             user_agent: DEFAULT_AGENT.to_owned(),
             protocol: "android_amp".to_owned(),
@@ -626,7 +626,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
         client.profile = Some(profile);
         client.guid = guid;
         client.machine_id_header = machine_id_header;
-        client.sap = sap;
+        *lock_mutex(&client.sap) = sap;
         client.clock = clock;
         client.user_agent = user_agent;
         Ok(client)
@@ -650,14 +650,24 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
         self
     }
 
-    pub fn with_signer(mut self, signer: Box<dyn StoreSigner>) -> Self {
-        self.sap = Some(signer);
+    pub fn with_signer(self, signer: Box<dyn StoreSigner>) -> Self {
+        *lock_mutex(&self.sap) = Some(signer);
         self
     }
 
-    pub fn with_sap(mut self, sap: SapSession) -> Self {
-        self.sap = Some(Box::new(sap));
+    pub fn with_sap(self, sap: SapSession) -> Self {
+        *lock_mutex(&self.sap) = Some(Box::new(sap));
         self
+    }
+
+    /// Replace the SAP signer after lazily opening a session (thread-safe).
+    pub fn set_sap(&self, sap: Box<dyn StoreSigner>) {
+        *lock_mutex(&self.sap) = Some(sap);
+    }
+
+    /// Whether a SAP signer is already installed.
+    pub fn has_sap(&self) -> bool {
+        lock_mutex(&self.sap).is_some()
     }
 
     pub fn with_clock<F>(mut self, clock: F) -> Self
@@ -863,11 +873,13 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
             if !cookie_header.is_empty() {
                 headers.insert("Cookie".to_owned(), cookie_header);
             }
-            let signer = self
-                .sap
-                .as_ref()
-                .ok_or_else(|| Error::new("store login requires a SAP signer"))?;
-            let signature = signer.sign(&body)?;
+            let signature = {
+                let sap_guard = lock_mutex(&self.sap);
+                let signer = sap_guard
+                    .as_ref()
+                    .ok_or_else(|| Error::new("store login requires a SAP signer"))?;
+                signer.sign(&body)?
+            };
             headers.insert(
                 "X-Apple-ActionSignature".to_owned(),
                 BASE64_STANDARD.encode(signature),
@@ -1064,7 +1076,8 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
             url = target.to_owned();
         }
         let signature = if sign {
-            match &self.sap {
+            let sap_guard = lock_mutex(&self.sap);
+            match sap_guard.as_ref() {
                 Some(sap) => Some(BASE64_STANDARD.encode(sap.sign(sign_data.unwrap_or(body))?)),
                 None => None,
             }

@@ -285,7 +285,7 @@ impl Runtime {
         if normalized_source == RunSource::EnhancedHls {
             // hiro opens a SAP session here (`client.sap = self.open_sap(client)`).
             let sap = port::open_sap_via_port(&self.http, &mut client, "android")?;
-            client.sap = Some(Box::new(sap));
+            client.set_sap(Box::new(sap));
         }
 
         // Session load. Hiro falls back to `_handle_session_expired` (relogin)

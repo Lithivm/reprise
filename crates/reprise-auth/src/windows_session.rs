@@ -1456,7 +1456,7 @@ pub fn login_windows_store_with_pet<'a, H: HttpGet + HttpPost>(
         .filter(|url| url.starts_with("https://"))
         .map(str::to_owned)
         .ok_or_else(|| Error::new("Windows bag has no usable authenticateAccount URL"))?;
-    if client.sap.is_none() {
+    if !client.has_sap() {
         let sap_session = open_windows_sap_session(
             http,
             &effective_bag,
@@ -1469,7 +1469,7 @@ pub fn login_windows_store_with_pet<'a, H: HttpGet + HttpPost>(
             None,
             None,
         )?;
-        client.sap = Some(Box::new(sap_session) as Box<dyn StoreSigner>);
+        client.set_sap(Box::new(sap_session) as Box<dyn StoreSigner>);
     }
 
     let mut payload = Map::new();
@@ -1550,8 +1550,11 @@ pub fn login_windows_store_with_pet<'a, H: HttpGet + HttpPost>(
             headers.insert("Cookie".to_owned(), cookie_header);
         }
         let signature = {
-            let signer = client
+            let sap_guard = client
                 .sap
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let signer = sap_guard
                 .as_ref()
                 .ok_or_else(|| Error::new("store login requires a SAP signer"))?;
             BASE64_STANDARD.encode(signer.sign(&body)?)

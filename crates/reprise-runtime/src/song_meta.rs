@@ -442,9 +442,9 @@ impl Runtime {
         ctx.amp_token_attempted = true;
         // hiro's `acquire_amp_tokens(..., open_sap=...)` opens a SAP session
         // when the client has no signer yet; the token chain signs its requests.
-        let opened: Result<()> = if ctx.client.sap.is_none() {
+        let opened: Result<()> = if !ctx.client.has_sap() {
             port::open_sap_via_port(&self.http, &mut ctx.client, "android").map(|sap| {
-                ctx.client.sap = Some(Box::new(sap));
+                ctx.client.set_sap(Box::new(sap));
             })
         } else {
             Ok(())

@@ -291,7 +291,7 @@ impl Runtime {
             &self.user_agent,
         )?;
         let sap = port::open_sap_via_port(&self.http, &mut client, "android")?;
-        client.sap = Some(Box::new(sap) as Box<dyn StoreSigner>);
+        client.set_sap(Box::new(sap) as Box<dyn StoreSigner>);
         let login_guid = if profile.guid.is_empty() {
             profile.store_guid.as_str()
         } else {
@@ -411,7 +411,7 @@ impl Runtime {
         .with_clock(move || client_clock.now())
         .with_provisioner(provisioner);
         let sap = port::open_sap_via_port(&self.http, &mut client, "android")?;
-        client.sap = Some(Box::new(sap) as Box<dyn StoreSigner>);
+        client.set_sap(Box::new(sap) as Box<dyn StoreSigner>);
         let mut session = client.login(
             options.email,
             options.password,
