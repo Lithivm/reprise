@@ -50,7 +50,7 @@
 - [x] Classic 周边：`classic_seed_expand.py`、`classic_sids.py`、`classic_seed.py`、`classic_keybag.py`（`reprise-crypto/src/classic_*.rs`，含 SIDS/h3 解码、种子展开/阶段账、subKeyBag 导入与上下文缓存，33 项测试；`md5` 移入 `reprise-crypto` 共用）
 
 ### 阶段 5：上层编排与媒体功能
-- [ ] `session.py`
+- [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；在线探测 `check_session_online`/`precheck_subscription`/relogin 就绪待 `backends/port.py` 后补）
 - [ ] `runtime.py`（核心下载流程优先）
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`

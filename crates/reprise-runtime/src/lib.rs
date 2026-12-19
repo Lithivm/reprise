@@ -1,0 +1,7 @@
+//! Upper-layer orchestration shared by the reprise CLI and the GPUI desktop app.
+//!
+//! Business logic lives here (run-session serialization, the runtime facade and the
+//! backend ports); the CLI and GUI are thin shells that only parse flags and render.
+//! Ported from hiro's `session.py` / `runtime.py` / `backends/port.py` (AGPL-3.0).
+
+pub mod session;

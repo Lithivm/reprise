@@ -1,0 +1,11 @@
+[package]
+name = "reprise-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+reprise-crypto = { path = "../reprise-crypto" }
+reprise-net = { path = "../reprise-net" }
+reprise-auth = { path = "../reprise-auth" }
+serde_json = "1"
