@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use reprise_net::error::{Error, Result};
 use reprise_net::{HttpAll, UreqClient};
+use reprise_runtime::sources::naming::NamingTemplates;
 use reprise_runtime::sources::qobuz::{
     self, QobuzClient, QobuzSession, TargetKind, resolve_target,
 };
@@ -219,11 +220,21 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
     let target = resolve_target(&args.target, Some(hint))?;
     let out_dir = Path::new(&args.out);
     let cover = !args.no_cover;
+    let naming = NamingTemplates {
+        name_template: args.name_template.clone(),
+        dir_template: args.dir_template.clone(),
+    };
 
     match target.kind {
         TargetKind::Album => {
-            let report =
-                client.download_album(&target.id, out_dir, &args.quality, args.overwrite, cover)?;
+            let report = client.download_album(
+                &target.id,
+                out_dir,
+                &args.quality,
+                args.overwrite,
+                cover,
+                &naming,
+            )?;
             let downloaded: Vec<Value> = report
                 .downloaded
                 .iter()
@@ -274,8 +285,14 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
             let track_id: i64 = target.id.parse().map_err(|_| {
                 Error::new(format!("Qobuz 单曲 id 必须为数字：{}", target.id))
             })?;
-            let downloaded =
-                client.download_single(track_id, out_dir, &args.quality, args.overwrite, cover)?;
+            let downloaded = client.download_single(
+                track_id,
+                out_dir,
+                &args.quality,
+                args.overwrite,
+                cover,
+                &naming,
+            )?;
             let payload = json!({
                 "path": downloaded.path,
                 "format_id": downloaded.format_id,

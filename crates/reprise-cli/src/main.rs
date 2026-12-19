@@ -137,6 +137,9 @@ fn run(argv: Vec<String>) -> i32 {
         Command::Netease(args) => {
             reprise_cli::commands::netease::execute(args, &config, cli.json, quiet)
         }
+        Command::Search(args) => {
+            reprise_cli::commands::search::execute(args, &config, cli.json, quiet)
+        }
     };
     match result {
         Ok(code) => code,

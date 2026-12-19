@@ -58,6 +58,8 @@ pub enum Command {
     Qobuz(QobuzArgs),
     /// 网易云源：登录（扫码/手机/cookie）/ 搜索 / 歌单·专辑·单曲下载
     Netease(NeteaseArgs),
+    /// 跨源统一搜索（Apple / 网易云 / Qobuz）
+    Search(SearchArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -792,6 +794,12 @@ pub struct QobuzDownloadArgs {
     /// 覆盖已存在文件（缺省断点续传）
     #[arg(long)]
     pub overwrite: bool,
+    /// 文件名模板（复用 Apple 路线语法；缺省 "{:02} - {title}"）
+    #[arg(long)]
+    pub name_template: Option<String>,
+    /// 目录模板（如 "{album_artist}/{album}"；缺省专辑名）
+    #[arg(long)]
+    pub dir_template: Option<String>,
     #[command(flatten)]
     pub common: QobuzCommon,
 }
@@ -895,6 +903,35 @@ pub struct NeteaseDownloadArgs {
     /// 允许低于请求的音质落盘（缺省报错）
     #[arg(long)]
     pub allow_lower_quality: bool,
+    /// 文件名模板（复用 Apple 路线语法，如 "{artist} - {title}"；缺省 "{:02} - {title}"）
+    #[arg(long)]
+    pub name_template: Option<String>,
+    /// 目录模板（如 "{album_artist}/{album}"；缺省专辑名）
+    #[arg(long)]
+    pub dir_template: Option<String>,
     #[command(flatten)]
     pub common: NeteaseCommon,
+}
+
+// ---------------------------------------------------------------------------
+// search（M5①：跨源统一搜索）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct SearchArgs {
+    /// 搜索词
+    #[arg(value_name = "QUERY")]
+    pub query: String,
+    /// 每源返回条数上限（默认 10）
+    #[arg(long, default_value_t = 10)]
+    pub limit: u32,
+    /// 只搜指定源（可重复；缺省全部）：apple|netease|qobuz
+    #[arg(long = "source", value_name = "SOURCE")]
+    pub sources: Vec<String>,
+    /// 账号状态目录（Qobuz 凭据 / 网易云会话；默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
 }

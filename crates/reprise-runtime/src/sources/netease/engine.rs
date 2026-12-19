@@ -1258,6 +1258,10 @@ pub struct EngineOptions {
     pub write_lyrics: bool,
     /// 允许低于请求的音质（否则报错）。
     pub allow_lower_quality: bool,
+    /// 文件名模板（M5⑤；缺省 `{:02} - {title}`）。复用 `reprise-net::urls` 渲染。
+    pub name_template: Option<String>,
+    /// 目录模板（M5⑤；缺省专辑名）。复用 `reprise-net::urls` 渲染。
+    pub dir_template: Option<String>,
 }
 
 impl Default for EngineOptions {
@@ -1269,6 +1273,8 @@ impl Default for EngineOptions {
             embed_cover: true,
             write_lyrics: true,
             allow_lower_quality: false,
+            name_template: None,
+            dir_template: None,
         }
     }
 }
@@ -1358,9 +1364,15 @@ impl Engine {
         opts: &EngineOptions,
         progress: ProgressFn,
     ) -> Result<TrackResult, TrackError> {
-        // 目录与文件名（M4 默认命名；M5 接统一模板）。
-        let album_dir = opts.out_dir.join(sanitize_filename(&track.album.name, 150));
-        let title = sanitize_filename(&track.name, 150);
+        // 目录与文件名：显式模板 → 复用 urls.rs 渲染；缺省 → M4 硬编码命名。
+        let fields = template_fields(track);
+        let album_dir = match opts.dir_template.as_deref() {
+            Some(tmpl) => match crate::sources::naming::render_dir(&fields, tmpl) {
+                Ok(rel) if !rel.is_empty() => opts.out_dir.join(rel),
+                _ => opts.out_dir.join(sanitize_filename(&track.album.name, 150)),
+            },
+            None => opts.out_dir.join(sanitize_filename(&track.album.name, 150)),
+        };
 
         // 已存在 → 跳过。
         if !opts.overwrite {
@@ -1393,9 +1405,17 @@ impl Engine {
             ));
         }
 
-        let base = format!("{:02} - {title}", track.track_no);
-        let final_path = album_dir.join(format!("{base}.{ext}"));
-        let part_path = album_dir.join(format!("{base}.{ext}.part"));
+        let file_name = match opts.name_template.as_deref() {
+            Some(tmpl) => crate::sources::naming::render_name(&fields, tmpl, &ext)
+                .map_err(|e| TrackError::failed(FailKind::Other, format!("命名模板渲染失败：{e}")))?,
+            None => format!(
+                "{:02} - {}.{ext}",
+                track.track_no,
+                sanitize_filename(&track.name, 150)
+            ),
+        };
+        let final_path = album_dir.join(&file_name);
+        let part_path = album_dir.join(format!("{file_name}.part"));
 
         // 续传键：曲目 id + MD5。
         let resume_key = format!("{}:{}", track.id, song.md5.as_deref().unwrap_or_default());
@@ -1564,6 +1584,31 @@ fn pick_extension(song: &SongUrl) -> String {
         .filter(|e| AUDIO_EXTENSIONS.contains(e))
         .unwrap_or("mp3")
         .to_owned()
+}
+
+/// 曲目 → 命名模板字段（M5⑤）。
+fn template_fields(track: &Track) -> crate::sources::naming::TemplateFields {
+    let year = track
+        .publish_time_ms
+        .filter(|ms| *ms > 0)
+        .and_then(|ms| {
+            let days = ms / 1000 / 86_400;
+            let (y, _, _) = crate::sources::netease::tagging::civil_from_days(days);
+            (1970..=2100).contains(&y).then(|| y.to_string())
+        });
+    crate::sources::naming::TemplateFields {
+        title: track.name.clone(),
+        artist: track.artist_names("、"),
+        album: track.album.name.clone(),
+        album_artist: None,
+        track_number: (track.track_no > 0).then_some(track.track_no as i64),
+        track_total: None,
+        disc_number: track.disc.parse::<i64>().ok(),
+        disc_total: None,
+        year,
+        genre: None,
+        id: Some(track.id.to_string()),
+    }
 }
 
 #[cfg(test)]

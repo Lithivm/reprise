@@ -291,6 +291,8 @@ fn download(
         embed_cover: !args.no_cover,
         write_lyrics: !args.no_lyrics,
         allow_lower_quality: args.allow_lower_quality,
+        name_template: args.name_template.clone(),
+        dir_template: args.dir_template.clone(),
     };
     let engine = Engine::new(client, http);
     engine.start_controller();

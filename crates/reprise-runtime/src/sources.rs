@@ -11,8 +11,10 @@
 
 use std::fmt;
 
+pub mod naming;
 pub mod netease;
 pub mod qobuz;
+pub mod search;
 
 /// 支持的音乐源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

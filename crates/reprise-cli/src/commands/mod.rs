@@ -9,4 +9,5 @@ pub mod netease;
 pub mod qobuz;
 pub mod repair_alac;
 pub mod run;
+pub mod search;
 pub mod session;

@@ -31,6 +31,7 @@ use reprise_net::http::{HttpAll, HttpError};
 use reprise_net::urls::sanitize_filename;
 
 use crate::sources::SourceTrack;
+use crate::sources::naming::{NamingTemplates, TemplateFields, render_dir, render_stem};
 
 /// Qobuz API v0.2 base URL（与参考实现一致）。
 pub const BASE_URL: &str = "https://www.qobuz.com/api.json/0.2";
@@ -483,10 +484,21 @@ impl QobuzClient {
         quality: &str,
         overwrite: bool,
         cover: bool,
+        naming: &NamingTemplates,
     ) -> Result<AlbumDownloadReport> {
         quality_chain(quality)?; // 先校验音质名，避免白跑 API
         let detail = self.get_album(album_id)?;
-        let dir = out_dir.join(sanitize_dir_name(&detail.album.title));
+        let dir = match naming.dir_template.as_deref() {
+            Some(tmpl) => {
+                let rel = render_dir(&album_template_fields(&detail.album), tmpl)?;
+                if rel.is_empty() {
+                    out_dir.join(sanitize_dir_name(&detail.album.title))
+                } else {
+                    out_dir.join(rel)
+                }
+            }
+            None => out_dir.join(sanitize_dir_name(&detail.album.title)),
+        };
         fs::create_dir_all(&dir)
             .map_err(|e| Error::new(format!("create album dir failed: {e}")))?;
 
@@ -509,7 +521,10 @@ impl QobuzClient {
         let mut downloaded = Vec::new();
         let mut failed = Vec::new();
         for track in &detail.tracks {
-            let stem = track_output_stem(track);
+            let stem = match naming.name_template.as_deref() {
+                Some(tmpl) => PathBuf::from(render_stem(&track_template_fields(track), tmpl)?),
+                None => track_output_stem(track),
+            };
             let result = self.download_track_with_fallback(track, quality, &dir.join(stem), overwrite);
             match result {
                 Ok(downloaded_track) => {
@@ -547,13 +562,21 @@ impl QobuzClient {
         quality: &str,
         overwrite: bool,
         cover: bool,
+        naming: &NamingTemplates,
     ) -> Result<Downloaded> {
         quality_chain(quality)?;
         let track = self.get_track(track_id)?;
-        let dir = out_dir.join(sanitize_dir_name(&track.album));
+        let dir = match naming.dir_template.as_deref() {
+            Some(tmpl) => out_dir.join(render_dir(&track_template_fields(&track), tmpl)?),
+            None => out_dir.join(sanitize_dir_name(&track.album)),
+        };
         fs::create_dir_all(&dir)
             .map_err(|e| Error::new(format!("create output dir failed: {e}")))?;
-        let stem = dir.join(track_output_stem(&track));
+        let stem = match naming.name_template.as_deref() {
+            Some(tmpl) => PathBuf::from(render_stem(&track_template_fields(&track), tmpl)?),
+            None => track_output_stem(&track),
+        };
+        let stem = dir.join(stem);
         let downloaded = self.download_track_with_fallback(&track, quality, &stem, overwrite)?;
 
         if cover {
@@ -887,6 +910,44 @@ fn track_output_stem(track: &TrackHit) -> PathBuf {
     let number = track.track_number.unwrap_or(0);
     let title = sanitize_filename(&track.title, 150);
     PathBuf::from(format!("{number:02} - {title}"))
+}
+
+/// 曲目 → 命名模板字段（M5⑤）。
+fn track_template_fields(track: &TrackHit) -> TemplateFields {
+    TemplateFields {
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone(),
+        album_artist: Some(track.artist.clone()),
+        track_number: track.track_number,
+        track_total: None,
+        disc_number: track.disc_number,
+        disc_total: None,
+        year: year_from_date(track.date.as_deref()),
+        genre: None,
+        id: Some(track.id.to_string()),
+    }
+}
+
+/// 专辑 → 命名模板字段（目录模板用）。
+fn album_template_fields(album: &AlbumHit) -> TemplateFields {
+    TemplateFields {
+        title: album.title.clone(),
+        artist: album.artist.clone(),
+        album: album.title.clone(),
+        album_artist: Some(album.artist.clone()),
+        year: year_from_date(album.date.as_deref()),
+        ..TemplateFields::default()
+    }
+}
+
+/// ISO 日期/年份 → 4 位年份。
+fn year_from_date(date: Option<&str>) -> Option<String> {
+    date.and_then(|d| {
+        d.get(..4)
+            .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_owned)
+    })
 }
 
 /// 目录名净化（专辑名 → 安全目录段）。

@@ -258,6 +258,8 @@ fn engine_options(out: &Path) -> EngineOptions {
         embed_cover: false,
         write_lyrics: false,
         allow_lower_quality: false,
+        name_template: None,
+        dir_template: None,
     }
 }
 
@@ -404,6 +406,31 @@ fn transient_503_retries_and_succeeds() {
     assert_eq!(result.bytes, data.len() as u64);
     let written = std::fs::read(final_path(&out, 1)).unwrap();
     assert_eq!(written, data);
+    std::fs::remove_dir_all(&out).ok();
+}
+
+#[test]
+fn name_and_dir_templates_render_paths() {
+    let data = payload();
+    let md5 = md5_hex(&data);
+    let http = NeteaseMock::new(
+        data.clone(),
+        vec![guest_reg(), song_url_json(1, "https://cdn/x.flac", data.len() as u64, &md5)],
+    );
+    let out = temp_out("template");
+    let engine = build(http);
+
+    let mut opts = engine_options(&out);
+    opts.dir_template = Some("{album}".into());
+    opts.name_template = Some("{track:02d} {artist} - {title}".into());
+    let result = engine
+        .download_track(&track(1), &opts, no_progress())
+        .expect("template download should succeed");
+
+    // 期望：out/专辑/01 歌手 - 歌 1.flac
+    let expected = out.join("专辑").join("01 歌手 - 歌 1.flac");
+    assert_eq!(result.path, expected, "got {}", result.path.display());
+    assert!(expected.is_file());
     std::fs::remove_dir_all(&out).ok();
 }
 
