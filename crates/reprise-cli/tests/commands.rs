@@ -113,13 +113,31 @@ fn classic_decrypt_key_iv_must_pair() {
 }
 
 #[test]
-fn classic_media_d80_not_implemented() {
+fn classic_media_d80_set_missing_file_errors() {
     let args = ClassicMediaD80Args {
-        state: "state".to_owned(),
+        state: temp_state_dir("d80-set"),
+        set: Some(missing("no-such-seed.bin")),
+        show: false,
+    };
+    assert!(classic::media_d80(&args, false, false).is_err());
+}
+
+#[test]
+fn classic_media_d80_show_empty_state_ok() {
+    // 空状态目录 → 无种子 → Ok(0)（seed 为 none）。
+    let args = ClassicMediaD80Args {
+        state: temp_state_dir("d80-show"),
         set: None,
         show: false,
     };
-    assert!(classic::media_d80(&args).is_err());
+    assert!(classic::media_d80(&args, false, false).is_ok());
+}
+
+fn temp_state_dir(tag: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("reprise-cli-d80-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.to_string_lossy().to_string()
 }
 
 #[test]

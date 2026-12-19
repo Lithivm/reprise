@@ -6,15 +6,16 @@
 //!
 //! `classic media-d80`（种子管理）留 WP6-3。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use reprise_crypto::classic::derive_track_key_iv;
-use reprise_crypto::classic_seed::ClassicSeedContext;
+use reprise_crypto::classic_seed::{validate_account_material, ClassicSeedContext};
 use reprise_crypto::mp4::decrypt_classic_mp4;
 use reprise_net::error::{Error, Result};
-use reprise_runtime::runtime::{read_media_d80_file, Runtime};
+use reprise_runtime::port::load_profile;
+use reprise_runtime::runtime::{read_media_d80_env, read_media_d80_file, Runtime};
 
 use crate::cli::{ClassicDecryptArgs, ClassicDeriveArgs, ClassicMediaD80Args};
 use crate::output::emit_action_output;
@@ -252,7 +253,140 @@ pub fn decrypt(args: &ClassicDecryptArgs, json: bool, quiet: bool) -> Result<i32
     Ok(0)
 }
 
-/// `reprise classic media-d80`：种子管理（WP6-3 实现）。
-pub fn media_d80(_args: &ClassicMediaD80Args) -> Result<i32> {
-    Err(Error::new("classic media-d80 尚未实现（计划 WP6-3）"))
+/// `reprise classic media-d80`：每账号 384 字节 Classic 媒体种子管理
+/// （hiro `_classic_media_d80`）。`--set` 安装种子；缺省为诊断 show。
+///
+/// show 优先级：`<state>/media_d80.bin` → env（HIRO_MEDIA_D80/_FILE）→
+/// 动态（IC-Info.sids + device.json，按 sinf2 派生、无单一种子可打印）。
+/// 进程级绑定在 CLI 上下文不适用，省略。
+pub fn media_d80(args: &ClassicMediaD80Args, json: bool, quiet: bool) -> Result<i32> {
+    let state_dir = PathBuf::from(&args.state);
+    let stored = state_dir.join("media_d80.bin");
+
+    // --set：安装种子文件。
+    if let Some(set_path) = args.set.as_deref() {
+        let source = Path::new(set_path);
+        if !source.is_file() {
+            return Err(Error::new(format!(
+                "seed file not found (path={})",
+                source.display()
+            )));
+        }
+        let raw = read_media_d80_file(source)?;
+        std::fs::create_dir_all(&state_dir)
+            .map_err(|e| Error::new(format!("create {}: {e}", state_dir.display())))?;
+        std::fs::write(&stored, &raw)
+            .map_err(|e| Error::new(format!("write {}: {e}", stored.display())))?;
+        let payload = json!({
+            "stored": stored.display().to_string(),
+            "bytes": raw.len(),
+            "seed": hex_encode(&raw),
+        });
+        emit_action_output(
+            json,
+            quiet,
+            &payload,
+            &format!(
+                "classic media-d80: installed {} B -> {}",
+                raw.len(),
+                stored.display()
+            ),
+        );
+        return Ok(0);
+    }
+
+    // show：动态校验 + 静态 fallback + env。
+    let sids_path = state_dir.join("IC-Info.sids");
+    let device_path = state_dir.join("device.json");
+    let mut dynamic_ok = false;
+    let mut dynamic_error: Option<String> = None;
+    if sids_path.is_file() && device_path.is_file() {
+        match validate_dynamic_material(&sids_path, &device_path) {
+            Ok(_) => dynamic_ok = true,
+            Err(e) => dynamic_error = Some(e.to_string()),
+        }
+    }
+
+    let mut current: Option<Vec<u8>> = None;
+    let mut fallback_source = "unconfigured".to_owned();
+    let mut stored_error: Option<String> = None;
+    if stored.is_file() {
+        match read_media_d80_file(&stored) {
+            Ok(seed) => {
+                current = Some(seed);
+                fallback_source = "account file".to_owned();
+            }
+            Err(e) => stored_error = Some(e.to_string()),
+        }
+    }
+    if current.is_none() {
+        match read_media_d80_env() {
+            Ok((Some(seed), Some(src))) => {
+                current = Some(seed);
+                fallback_source = src;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if stored_error.is_none() {
+                    stored_error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    let effective_source = if dynamic_ok {
+        "dynamic (IC-Info.sids)"
+    } else {
+        fallback_source.as_str()
+    };
+    let effective_seed = if dynamic_ok { None } else { current.clone() };
+    let payload = json!({
+        "source": effective_source,
+        "stored": if stored.is_file() { Value::String(stored.display().to_string()) } else { Value::Null },
+        "stored_error": stored_error,
+        "account_sids": if dynamic_ok { Value::String(sids_path.display().to_string()) } else { Value::Null },
+        "account_sids_error": dynamic_error,
+        "fallback_source": fallback_source,
+        "fallback_seed": current.as_deref().map(hex_encode),
+        "bytes": effective_seed.as_ref().map(|s| s.len()).unwrap_or(0),
+        "seed": effective_seed.as_deref().map(hex_encode),
+    });
+
+    let seed_desc = if dynamic_ok {
+        format!("per-sinf2 seed (fallback: {fallback_source})")
+    } else if let Some(s) = effective_seed.as_ref() {
+        let head = hex_encode(&s[..8.min(s.len())]);
+        let tail = hex_encode(&s[s.len().saturating_sub(8)..]);
+        format!("{head}...{tail}")
+    } else {
+        "none".to_owned()
+    };
+    let mut diagnostics: Vec<String> = Vec::new();
+    if let Some(err) = &dynamic_error {
+        diagnostics.push(format!("invalid IC-Info.sids/device.json: {err}"));
+    }
+    if let Some(err) = &stored_error {
+        diagnostics.push(format!("invalid media_d80.bin: {err}"));
+    }
+    let diag_suffix = if diagnostics.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", diagnostics.join("; "))
+    };
+    emit_action_output(
+        json,
+        quiet,
+        &payload,
+        &format!("classic media-d80: {effective_source} | {seed_desc}{diag_suffix}"),
+    );
+    Ok(0)
+}
+
+/// 校验动态 account material（IC-Info.sids + device.json）。
+fn validate_dynamic_material(sids_path: &Path, device_path: &Path) -> Result<()> {
+    let sids = std::fs::read(sids_path)
+        .map_err(|e| Error::new(format!("read {}: {e}", sids_path.display())))?;
+    let profile = load_profile(&device_path.to_string_lossy())?;
+    validate_account_material(&sids, &profile.android_id, &profile.state.profile_data)?;
+    Ok(())
 }

@@ -88,14 +88,15 @@ CLI 设计原则（先定接口再实现）：
 - [x] `config.py`（TOML 解析与参数校验）→ `reprise-cli/src/config.rs`：`--config` 预扫描、`./reprise.toml` 默认、全局段（defaults/global/network）+ 每命令段（`[run]`、`[session.check]` 等）、键名规范化、全键集校验（字符串/布尔/反向布尔对/quality/quality_priority/muxer/subtitles/video_quality/duration/limit/concurrency/song_concurrency/source/tracks/模板/徽标/lyrics_format/artwork/timeout/retries）、未知键报错。
 - [x] `cli.py` / 二进制入口（WP6-1）→ `reprise-cli` crate（lib+bin `reprise`）：clap derive 命令树（run/session/classic/repair-alac/doctor/login/device）、`run` 全集 flag（CLI > 配置 > 默认 优先级）、单 URL→`Runtime::run` / 多 URL 或 `--batch-file`→`Runtime::run_batch`、输出契约（`--json` 完整 JSON / 人类可读摘要 / `-q` 静默，stdout 只承载结果）、语义化退出码（0 成功 / 1 动作失败（含批量有失败项）/ 2 配置与用法错误）、FPS 证书日志、`_format_run_summary` 人类可读摘要。
 - [x] WP6-2（部分）：`session show/check`、`classic derive/decrypt`、`repair-alac`、`login` 接线到已有库函数（`commands/{session,classic,repair_alac,login}.rs`）；错误路径冒烟测试 8 项。`classic media-d80` 留 WP6-3。
-- [ ] WP6-3：`--dry-run`/`--list-variants` inspect 模式；`classic media-d80`；二进制级集成测试（非交互、`--json`、退出码、无 TTY）；runtime 指引文本 `hiro login` → `reprise login`。
+- [x] WP6-3（部分）：`classic media-d80`（`commands::classic::media_d80`：`--set` 安装 384/512B seed 校验后写 `<state>/media_d80.bin`；show 诊断动态 IC-Info.sids+device.json → 静态 → env，报告 source/fallback_seed/seed hex）；`tests/binary.rs` 14 项二进制级测试（`CARGO_BIN_EXE_reprise`、stdin 置 null 非交互：version/help→0、无 URL→1、未知命令→2、缺/坏 config→2、session show 缺失→1 / --json 成功→0、derive/repair 缺失→1、login 无密码不挂起→1）。
+- [ ] WP6-3 余项：`--dry-run`/`--list-variants` inspect 模式 —— **推迟**：输出路径规划与 `run_collection`/`run_single` 模板/dir 逻辑深度交织，干净实现需先抽取「规划半段」（风险高）；属打磨特性非核心。
 - [ ] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线。
 - 与 hiro 的差异（已记录）：
   - `--cacert`/`--insecure`/`timeout`/`retries`：UreqClient 暂不支持，警告后忽略；
   - `--subtitles`/`--duration`/`--limit`：radio 未实现（后续可选），警告后忽略；
   - `--song-concurrency`>1：B3b 并发前恒为串行，警告；
   - BooleanOptionalAction 正形式（如 `--embed-lyrics`）在默认开启时冗余，只保留 `--no-X` 负形式（语义等价）；
-  - `--dry-run`/`--list-variants`：WP6-3 实现，当前报错。
+  - `--dry-run`/`--list-variants`：推迟（需抽取 run() 规划半段，见 WP6-3 余项），当前报错。
   - 配置回退（CLI > 配置 > 默认）目前仅 `run` 命令完整实现；session/classic/repair-alac/login 直接用 CLI 参数（后续可扩展）。
 
 ### 阶段 7：GPUI 桌面应用

@@ -1,0 +1,159 @@
+//! 二进制级集成测试（agent 契约：非交互、`--json`、语义化退出码、无 TTY）。
+//!
+//! 通过 `CARGO_BIN_EXE_reprise` 拉起真实二进制；stdin 一律置 null 保证非交互。
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+fn reprise() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_reprise"));
+    // 非交互：stdin 置 null（agent 场景无 TTY）。
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn run_bin(args: &[&str]) -> Output {
+    reprise().args(args).output().expect("failed to spawn reprise")
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("reprise-bin-tests-{tag}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn stdout_str(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+fn stderr_str(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn version_and_help() {
+    let out = run_bin(&["--version"]);
+    assert!(out.status.code() == Some(0));
+    assert!(stdout_str(&out).contains("reprise"), "{}", stdout_str(&out));
+
+    let out = run_bin(&["--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    let s = stdout_str(&out);
+    assert!(s.contains("run"), "{s}");
+    assert!(s.contains("--json"), "{s}");
+
+    let out = run_bin(&["run", "--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stdout_str(&out).contains("--quality"), "{}", stdout_str(&out));
+}
+
+#[test]
+fn no_url_exits_1() {
+    let out = run_bin(&["run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("URL"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn unknown_subcommand_exits_2() {
+    let out = run_bin(&["bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn missing_config_exits_2() {
+    let out = run_bin(&["--config", "/definitely/not/a/config.toml", "run", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr_str(&out).contains("config file not found"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn invalid_config_key_exits_2() {
+    let dir = temp_dir("bad-config");
+    let path = dir.join("reprise.toml");
+    fs::write(&path, "bogus_key = 1\n").unwrap();
+    let out = run_bin(&["--config", path.to_str().unwrap(), "run", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr_str(&out).contains("unknown config key"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn invalid_config_quality_exits_2() {
+    let dir = temp_dir("bad-quality");
+    let path = dir.join("reprise.toml");
+    fs::write(&path, "[run]\nquality = \"bogus\"\n").unwrap();
+    let out = run_bin(&["--config", path.to_str().unwrap(), "run", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn session_show_missing_exits_1() {
+    let dir = temp_dir("no-session");
+    let out = run_bin(&["session", "show", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("session"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn session_show_json_success() {
+    let dir = temp_dir("session-show");
+    fs::write(
+        dir.join("session.json"),
+        r#"{"guid":"12345678-1234-1234-1234-123456789012","dsid":"123","passwordToken":"tok","storefront":"143441-1,29","cookies":[]}"#,
+    )
+    .unwrap();
+    let out = run_bin(&["session", "show", "--json", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    // stdout 是合法 JSON 且含 guid 字段。
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).expect("valid json");
+    assert!(parsed.get("guid").is_some(), "{}", stdout_str(&out));
+}
+
+#[test]
+fn classic_derive_missing_exits_1() {
+    let out = run_bin(&["classic", "derive", "--sinf2", "/definitely/not/here.sinf2"]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn repair_alac_missing_exits_1() {
+    let out = run_bin(&["repair-alac", "/definitely/not/here.m4a"]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn login_without_password_exits_1_no_hang() {
+    // stdin 已置 null：read_line 立即返回 → 空密码 → 报错退出 1（不阻塞）。
+    let out = run_bin(&["login", "--email", "test@example.com"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr_str(&out);
+    assert!(err.contains("password"), "{err}");
+}
+
+#[test]
+fn json_flag_accepted_on_error_path() {
+    // --json 不改变错误路径：仍是退出码 1，错误走 stderr。
+    let out = run_bin(&["--json", "run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("URL"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn quiet_suppresses_summary_but_not_errors() {
+    // -q：错误仍走 stderr，退出码不变。
+    let out = run_bin(&["-q", "run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stderr_str(&out).is_empty());
+}
+
+#[test]
+fn config_run_section_applies_to_quality_validation() {
+    // [run] quality 非法 → 配置加载即报错（退出 2），证明配置生效。
+    let dir = temp_dir("cfg-quality");
+    let path = dir.join("reprise.toml");
+    fs::write(&path, "[run]\nquality = \"not-a-quality\"\n").unwrap();
+    let out = run_bin(&["--config", path.to_str().unwrap(), "run", "https://example.com/x"]);
+    assert_eq!(out.status.code(), Some(2));
+}

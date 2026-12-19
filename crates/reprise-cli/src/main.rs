@@ -87,7 +87,7 @@ fn run(argv: Vec<String>) -> i32 {
                 reprise_cli::commands::classic::decrypt(a, cli.json, quiet)
             }
             reprise_cli::cli::ClassicCommand::MediaD80(a) => {
-                reprise_cli::commands::classic::media_d80(a)
+                reprise_cli::commands::classic::media_d80(a, cli.json, quiet)
             }
         },
         Command::RepairAlac(args) => {
