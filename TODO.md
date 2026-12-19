@@ -118,6 +118,26 @@ CLI 设计原则（先定接口再实现）：
 - [ ] **多并发下载停滞问题（搁置，最后处理）**：E2E（3 首专辑）`--song-concurrency 4` 与 `1` 均在 `ckc: acquired` 后卡死、零字节落盘、300s 超时 → **非并发 bug**（串行路径同样卡）；API（dispatch/master/media/ckc）全部成功，仅 segment 下载（CDN，与 API 不同服务器）卡死。疑为 CDN 限速涓流（`timeout_per_read(60s)` 对「每次 read 都能读到一点」不触发）。**已做缓解**：默认 `song_concurrency` 降回 1（串行），并发代码保留不启用。排查方向：① 加「整首下载」看门狗 timeout（把静默卡死变报错、兼助定位）；② 换时段重试看是否临时限速自愈；③ 复查 segment 下载路径有无 B3b 引入问题。
 - [x] 端到端集成测试与收尾：真实专辑 10/10 下载成功（215 MiB、alac、artwork 10/10）；`device slots` 活体验证；`device unbind` CLI 校验确认；`doctor --net` 5 端点探测可用。剩余：`device new`（推迟）、多并发下载停滞（搁置，见上）
 
+## 多源扩展（当前优先：网易云 + Qobuz）
+
+> 战略：reprised 差异化 = **Rust 原生 + GPUI 桌面 + 多源**（hiro/AMDL 均 Apple 单源）。调研详见 `MULTI_SOURCE.md` / `ECOSYSTEM.md` / `COMPARISON.md`。
+
+**已确认决策**：
+- **源**：网易云（中文曲库）+ Qobuz（hi-res FLAC）；TIDAL 缓议；Spotify 不做 hifi 源（无无损）。
+- **实现路线**：借参考逻辑 + **ureq 自实现**（**不引 tokio/reqwest**，保住「纯 Rust + 轻+小+快」）。参考：网易云=NeteaseMusicDownloader（AGPL-3.0 同许可）、Qobuz=qobuz-api（作蓝图）、中国平台解密=KGG-Decryptor `formats.rs`（MIT）。
+- **lofty**：直接引入（FLAC/音频打标；Qobuz/网易云无损均为 FLAC）。
+- **账号策略**：跟原实现走——Qobuz/网易云无损为账号制（需订阅），不加免账号；中国平台缓存解密（formats.rs）为被动 utility（附赠 QQ/酷狗/酷我）。
+- **功能**：补 ①跨源搜索 ⑤富标签+命名模板 ⑥codec 回退 ⑦完整性校验（②FLAC 转码、③MCP、④多流对冲 不做/缓）。
+- **验证约束**：Qobuz 无账号→mock 测试；网易云无损需 VIP 账号（用户侧）。
+
+**阶段清单**：
+- [ ] M1 源抽象：设计源无关 trait（搜索/元数据/下载）+ 统一 catalog/track 模型，让 Apple/网易云/Qobuz 插入
+- [ ] M2 基础设施：引入 lofty；拆 KGG-Decryptor `formats.rs`（NCM/QMC/KGM/KWM 解密）+ 解密命令
+- [ ] M3 Qobuz 源：ureq 实现（认证/搜索/专辑/曲目/FLAC 下载）+ lofty 打标；mock 测试
+- [ ] M4 网易云源：ureq eapi 协议/登录/下载引擎（自适应并发·分块 Range·续传·MD5）+ 打标；风控仿官方客户端
+- [ ] M5 功能 ①⑤⑥⑦：跨源统一搜索/富标签模板/codec 回退/完整性校验
+- [ ] （远期）GPUI 多源 UI；高性能播放器（见「后续可选」）
+
 ## 后续可选（不进当前排期）
 - [ ] radio 功能：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、
       `runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。
