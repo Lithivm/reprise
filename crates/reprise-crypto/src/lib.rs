@@ -3,6 +3,7 @@
 //! Pure computation: no network, no native dependencies.
 
 pub mod aescrypto;
+pub mod alac_repair;
 pub mod classic;
 pub mod classic_keybag;
 pub mod classic_seed;

@@ -52,7 +52,7 @@
 ### 阶段 5：上层编排与媒体功能
 - [ ] `session.py`
 - [ ] `runtime.py`（核心下载流程优先）
-- [ ] `mux.py`、`mp4stream.py`、`alac_repair.py`
+- [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`
 
 ### 阶段 6：Agent 友好 CLI 与配置
