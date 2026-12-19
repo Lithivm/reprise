@@ -56,7 +56,7 @@ pub struct ReadinessOptions<'a> {
 /// `store_state` 给定时必须能在其中找到合法 device.json，否则报错；未给定时
 /// 依次尝试 `<session 目录>/device.json` 与 `<state>/device.json`（去重），
 /// 都不可用则返回 `None`。
-fn resolve_optional_store_profile(
+pub(crate) fn resolve_optional_store_profile(
     session_path: &Path,
     store_state: Option<&str>,
     state: &str,

@@ -58,7 +58,7 @@
 - [x] `media_pipeline.py` 收尾（`reprise-net`）：补 `resolve_muxer`、`mux_av_tracks`（python/ffmpeg/auto 三后端，auto 失败回退 ffmpeg）、`download_and_decrypt_dual_hls`、分 segment 进度日志（对应 hiro `segment_progress_context`，Rust 用 `WriteOptions.total_segments` 显式传递）、`HttpStream` 开放 Range 流式下载与 Classic 断点续传（box 边界恢复、Range 失败告警回退全量）；新增对照测试 `tests/muxer.rs`（7 项）、`tests/classic_resume.rs`（3 项）；保留 hiro 怪癖：`_fragment_tfdt` 对普通 moof+mdat fragment 恒为 None，mux 时 fragment 按 kind 排序（video 先、audio 后）
 
 ### 阶段 5：上层编排与媒体功能
-- [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；relogin 就绪检查已入 `resilience.rs`；在线探测 `check_session_online`/`precheck_subscription` 待补）
+- [x] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心 + 在线探测 `check_session_online`/`precheck_subscription`（请求预算包装、探测响应评估、本地/在线订阅评估、会话过期与授权拒绝分流）+ `runtime.rs` 的 `run_subscription_precheck`（skip_precheck 短路、授权拒绝逐曲继续不缓存、成功摘要缓存）；relogin 就绪检查在 `resilience.rs`；对照测试 `tests/session_probe.rs` 15 项）
 - [ ] `runtime.py`（核心下载流程优先）
   - [x] Runtime 门面地基：`create`/`create_with`、访问器（`path`/`save_json`/`device`/`store_profile`/`store_session`/`session_profile`/`store_client`）、`classic_seed_ctx`（media_d80 + 账号材料）、media_d80 读取器；`MediaOutputs`；`make_store_client`
   - [x] `traced_http`：TracedHttp（clock offset 跟踪 + 控制/媒体请求计数、`_is_clock_authoritative`/`_CDN_HOST_RE`/clock-auth host 匹配）

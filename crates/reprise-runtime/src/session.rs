@@ -1,19 +1,24 @@
 //! Run-compatible store session serialization and loading (auth-free).
 //!
-//! Ported from hiro's `session.py` (AGPL-3.0-only). The pure/serialization and file-IO
-//! surface is implemented here. The online-probe helpers that depend on the backend port
-//! facade (`check_session_online`, `precheck_subscription`, relogin readiness, store-profile
-//! resolution) land together with the `backends/port.py` port.
+//! Ported from hiro's `session.py` (AGPL-3.0-only). 纯序列化/文件 IO 核心与
+//! 在线探测（`check_session_online` / `precheck_subscription`）均在本模块；
+//! relogin 就绪检查与登录在 `resilience.rs`。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
+use reprise_auth::auth_types::SessionProfile;
+use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_net::error::{service_error_hint, Error, Result};
+use reprise_net::http::{HttpAll, HttpError, HttpGet, HttpPost, HttpResponse, HttpStream};
+use reprise_net::net::Clock;
 
 pub const DEFAULT_SESSION_FILENAME: &str = "session.json";
 pub const DEFAULT_COOKIE_DOMAIN: &str = ".apple.com";
@@ -1533,6 +1538,657 @@ fn unix_secs_to_iso8601(secs: f64) -> String {
     let (y, m, d) = civil_from_days(days);
     let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, h, mi, s)
+}
+
+// ---------------------------------------------------------------------------
+// 在线探测（hiro session.py：check_session_online / precheck_subscription）
+// ---------------------------------------------------------------------------
+
+/// [`check_session_online`] 的选项（hiro 的关键字参数；HTTP 客户端的
+/// `timeout`/`retries`/`proxy`/`cafile`/`insecure` 由注入的 [`HttpAll`] 自身
+/// 持有，这里不再重复）。
+pub struct SessionCheckOptions<'a> {
+    /// 专用 store 状态目录（hiro `store_state`）。
+    pub store_state: Option<&'a str>,
+    /// 主状态目录（hiro `state`，默认 "state"）。
+    pub state: &'a str,
+    /// 探测端点的 bag 键（hiro 默认 "account-flags"）。
+    pub endpoint: &'a str,
+    /// HTTP 请求预算上限（hiro 默认 2）。
+    pub max_requests: usize,
+}
+
+impl<'a> SessionCheckOptions<'a> {
+    /// hiro 默认值（state 由调用方给出，endpoint="account-flags"、max_requests=2）。
+    pub fn new(state: &'a str) -> Self {
+        Self {
+            store_state: None,
+            state,
+            endpoint: ACCOUNT_FLAGS_ENDPOINT,
+            max_requests: 2,
+        }
+    }
+}
+
+/// 请求预算包装器（hiro `counted_http`）：计数所有 HTTP 调用，超出预算时
+/// 返回 [`HttpError`]（调用方将其呈现为 `error` 状态而非 panic）。计数器
+/// 用 `Arc` 共享，client 拿走包装器后调用方仍能读已用请求数。
+struct BudgetHttp {
+    inner: Arc<dyn HttpAll>,
+    max_requests: usize,
+    remaining: Arc<AtomicUsize>,
+}
+
+impl BudgetHttp {
+    /// 返回包装器与共享的剩余计数句柄（已用数 = max_requests - 剩余）。
+    fn new(inner: Arc<dyn HttpAll>, max_requests: usize) -> (Self, Arc<AtomicUsize>) {
+        let remaining = Arc::new(AtomicUsize::new(max_requests));
+        (
+            Self {
+                inner,
+                max_requests,
+                remaining: Arc::clone(&remaining),
+            },
+            remaining,
+        )
+    }
+
+    fn try_take(&self) -> bool {
+        let current = self.remaining.load(Ordering::SeqCst);
+        if current == 0 {
+            return false;
+        }
+        self.remaining.store(current - 1, Ordering::SeqCst);
+        true
+    }
+}
+
+impl HttpGet for BudgetHttp {
+    fn get(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        range: Option<(u64, u64)>,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        if !self.try_take() {
+            return Err(HttpError::new(format!(
+                "session check exceeded request budget ({})",
+                self.max_requests
+            )));
+        }
+        self.inner.get(url, headers, range)
+    }
+}
+
+impl HttpPost for BudgetHttp {
+    fn post(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        body: &[u8],
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        if !self.try_take() {
+            return Err(HttpError::new(format!(
+                "session check exceeded request budget ({})",
+                self.max_requests
+            )));
+        }
+        self.inner.post(url, headers, body)
+    }
+}
+
+impl HttpStream for BudgetHttp {
+    fn stream_from(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+    ) -> std::result::Result<u64, HttpError> {
+        if !self.try_take() {
+            return Err(HttpError::new(format!(
+                "session check exceeded request budget ({})",
+                self.max_requests
+            )));
+        }
+        self.inner.stream_from(url, headers, start, writer)
+    }
+}
+
+/// 将商店探测响应解码为 JSON 或 XML plist（hiro `_decode_probe_body`）。
+fn decode_probe_body(body: &[u8]) -> Result<Value> {
+    let first = body.iter().copied().find(|byte| !byte.is_ascii_whitespace());
+    match first {
+        Some(b'{') | Some(b'[') => serde_json::from_slice(body)
+            .map_err(|error| Error::new(format!("invalid probe JSON: {error}"))),
+        Some(b'<') => {
+            let document = plist::Value::from_reader(std::io::Cursor::new(body))
+                .map_err(|error| Error::new(format!("invalid probe plist: {error}")))?;
+            Ok(reprise_net::dispatch::plist_to_json(&document))
+        }
+        _ => Err(Error::new("unrecognized store probe response")),
+    }
+}
+
+/// 探测响应的文档状态码字符串（供 hint 候选）。
+fn probe_status_code_string(value: &Value) -> Option<String> {
+    if value.is_null() || value.is_boolean() {
+        return None;
+    }
+    if let Some(number) = value.as_i64() {
+        return Some(number.to_string());
+    }
+    if let Some(number) = value.as_f64() {
+        return Some(number.to_string());
+    }
+    let text = json_to_string(value).trim().to_owned();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// 评估探测响应为 `(valid, status_label, reason)`（hiro `_evaluate_probe_response`）。
+fn evaluate_probe_response(status: u16, body: &[u8]) -> (bool, String, Option<String>) {
+    if status == 401 || status == 403 {
+        return (false, "expired".to_owned(), Some(format!("HTTP {status}")));
+    }
+    if status != 200 {
+        return (false, "invalid".to_owned(), Some(format!("HTTP {status}")));
+    }
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return (true, "valid".to_owned(), None);
+    }
+    let doc = match decode_probe_body(body) {
+        Ok(doc) => doc,
+        Err(_) => {
+            return (
+                false,
+                "invalid".to_owned(),
+                Some("unrecognized store probe response".to_owned()),
+            )
+        }
+    };
+    let Some(map) = doc.as_object() else {
+        return (
+            false,
+            "invalid".to_owned(),
+            Some("unexpected non-dictionary store probe response".to_owned()),
+        );
+    };
+    let failure = clean_code(map.get("failureType").unwrap_or(&Value::Null));
+    let error_code = clean_code(map.get("errorCode").unwrap_or(&Value::Null));
+    let doc_status = map.get("status").unwrap_or(&Value::Null);
+    if !failure.is_empty() || (!error_code.is_empty() && error_code != "0") {
+        let f_disp = if failure.is_empty() { "-" } else { &failure };
+        let e_disp = if error_code.is_empty() { "-" } else { &error_code };
+        let mut reason = format!("store rejected session (failure={f_disp}, errorCode={e_disp})");
+        let mut candidates: Vec<String> = Vec::new();
+        if !error_code.is_empty() {
+            candidates.push(error_code.clone());
+        }
+        if !failure.is_empty() {
+            candidates.push(failure.clone());
+        }
+        if let Some(status_text) = probe_status_code_string(doc_status) {
+            candidates.push(status_text);
+        }
+        let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        let hint = service_error_hint(&refs);
+        if !hint.is_empty() {
+            reason = format!("{reason} — {hint}");
+        }
+        return (false, "expired".to_owned(), Some(reason));
+    }
+    let status_rejected = match probe_status_code_string(doc_status) {
+        None => false,
+        Some(text) => text != "0",
+    };
+    if status_rejected {
+        let mut reason = format!("store rejected session (status={})", doc_status);
+        if let Some(status_text) = probe_status_code_string(doc_status) {
+            let hint = service_error_hint(&[&status_text]);
+            if !hint.is_empty() {
+                reason = format!("{reason} — {hint}");
+            }
+        }
+        return (false, "expired".to_owned(), Some(reason));
+    }
+    (true, "valid".to_owned(), None)
+}
+
+/// 轻量（≤max_requests 个请求）在线校验会话有效性（hiro `check_session_online`）。
+///
+/// 与 hiro 的差异：hiro 对商店请求的 `HiroError` 原样上抛、其余异常转为
+/// `error` dict；reprise 的 `Error` 只有字符串，故所有请求失败（含预算耗尽）
+/// 都转为 `error` 状态 dict。
+pub fn check_session_online(
+    path: &str,
+    http: Arc<dyn HttpAll>,
+    clock: Arc<Clock>,
+    options: &SessionCheckOptions<'_>,
+) -> Result<Value> {
+    let target = expanduser(path);
+    let summary = summarize_session_file(&target.to_string_lossy(), None)?;
+    let has_dsid = summary
+        .get("has_dsid")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_password_token = summary
+        .get("has_password_token")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let guid_shape = summary
+        .get("guid")
+        .and_then(|guid| guid.get("shape"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if !has_dsid || !has_password_token {
+        return Ok(json!({
+            "path": target.to_string_lossy(),
+            "valid": false,
+            "status": "incomplete",
+            "endpoint": options.endpoint,
+            "requests": 0,
+            "http_status": Value::Null,
+            "storefront": summary.get("storefront").cloned().unwrap_or(Value::Null),
+            "guid_shape": guid_shape,
+            "used_device_profile": false,
+            "reason": "missing dsid or passwordToken in session",
+            "guidance": INCOMPLETE_SESSION_GUIDANCE,
+        }));
+    }
+
+    let raw_dict =
+        read_run_session_dict(&target.to_string_lossy(), DEFAULT_AGENT, DEFAULT_STOREFRONT)?;
+    let mut store_session = StoreSession::from_dict(&raw_dict)?;
+    let profile = crate::resilience::resolve_optional_store_profile(
+        &target,
+        options.store_state,
+        options.state,
+    )?;
+    let used_device_profile = profile.is_some();
+
+    let (budget, budget_remaining) = BudgetHttp::new(http, options.max_requests);
+    let user_agent = if store_session.user_agent.is_empty() {
+        DEFAULT_AGENT.to_owned()
+    } else {
+        store_session.user_agent.clone()
+    };
+    let clock_for_client = Arc::clone(&clock);
+    let mut client = match profile {
+        Some(profile) => StoreClient::from_profile(
+            budget,
+            profile,
+            None,
+            Some(Box::new(move || clock_for_client.now())),
+        )?,
+        None => {
+            let session_profile = SessionProfile {
+                guid: if store_session.guid.is_empty() {
+                    "0".to_owned()
+                } else {
+                    store_session.guid.clone()
+                },
+                machine_id: store_session.machine_id.clone(),
+                storefront: store_session.storefront.clone(),
+                user_agent: user_agent.clone(),
+            };
+            let store_id = session_profile.store_id();
+            let guid = if store_id.is_empty() { "0".to_owned() } else { store_id };
+            let otp_profile = session_profile.clone();
+            StoreClient::new(budget)
+                .with_guid(guid)
+                .with_machine_id_header(session_profile.machine_id_header())
+                .with_otp_header(move || otp_profile.otp_header(None))
+                .with_user_agent(user_agent)
+                .with_clock(move || clock_for_client.now())
+        }
+    };
+
+    let mut headers = BTreeMap::new();
+    headers.insert("Accept".to_owned(), "application/json, text/xml, */*".to_owned());
+    match client.request(
+        &mut store_session,
+        options.endpoint,
+        b"",
+        "GET",
+        Some(&headers),
+        None,
+        false,
+    ) {
+        Ok(response) => {
+            let (valid, status_label, reason) =
+                evaluate_probe_response(response.status, &response.body);
+            let requests = options.max_requests - budget_remaining.load(Ordering::SeqCst);
+            Ok(json!({
+                "path": target.to_string_lossy(),
+                "valid": valid,
+                "status": status_label,
+                "endpoint": options.endpoint,
+                "requests": requests,
+                "http_status": response.status,
+                "storefront": store_session.storefront,
+                "guid_shape": guid_shape,
+                "used_device_profile": used_device_profile,
+                "reason": reason,
+                "guidance": if valid {
+                    Value::Null
+                } else {
+                    Value::String(RELOGIN_GUIDANCE.to_owned())
+                },
+            }))
+        }
+        Err(error) => {
+            let requests = options.max_requests - budget_remaining.load(Ordering::SeqCst);
+            Ok(json!({
+                "path": target.to_string_lossy(),
+                "valid": false,
+                "status": "error",
+                "endpoint": options.endpoint,
+                "requests": requests,
+            "http_status": Value::Null,
+            "storefront": store_session.storefront,
+            "guid_shape": guid_shape,
+            "used_device_profile": used_device_profile,
+                "reason": error.to_string(),
+                "guidance": RELOGIN_GUIDANCE,
+            }))
+        }
+    }
+}
+
+/// [`precheck_subscription`] 的选项（hiro 的关键字参数）。
+#[derive(Clone)]
+pub struct PrecheckOptions {
+    /// 当前 Unix 时间（hiro `now`；None → 系统时钟）。
+    pub now: Option<f64>,
+    /// 本地状态未知/过期缓存时是否在线探测。
+    pub allow_online: bool,
+    /// 探测请求预算上限（hiro 默认 2）。
+    pub max_requests: usize,
+}
+
+impl Default for PrecheckOptions {
+    fn default() -> Self {
+        Self {
+            now: None,
+            allow_online: true,
+            max_requests: 2,
+        }
+    }
+}
+
+/// 在 subPlaybackDispatch 前运行轻量订阅预检（hiro `precheck_subscription`）。
+///
+/// 第 1 步检查会话缓存的 subscriptionStatus/accountFlags（0 请求）；第 2 步在
+/// 本地状态未知或缓存过期且 `allow_online` 时探测 account-flags 端点（受
+/// `max_requests` 限制）。会话过期仅从 SESSION_EXPIRED_CODES/401/403 判定；
+/// 播放拒绝（5113/3077/3046/3006）作为明确的授权错误上报，而非过期登录。
+pub fn precheck_subscription<H: HttpGet + HttpPost>(
+    client: &mut StoreClient<H>,
+    session: &mut StoreSession,
+    options: &PrecheckOptions,
+) -> Value {
+    let current_time = options.now.unwrap_or_else(now_secs);
+    let mut stale_local: Option<Value> = None;
+
+    // 第 1 步：会话缓存状态。
+    let local_eval =
+        evaluate_subscription_status(Some(&session.account), Some(current_time), Some("session"));
+    match local_eval.get("active").and_then(Value::as_bool) {
+        Some(true) => return with_flags(&local_eval, true, 0),
+        Some(false) => {
+            let state = local_eval
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if state != "expired" {
+                return with_flags(&local_eval, false, 0);
+            }
+            // 缓存的过期时间可能在续订后变旧；在线核实。
+            stale_local = Some(local_eval);
+        }
+        None => {}
+    }
+
+    if !options.allow_online || options.max_requests == 0 {
+        if let Some(stale) = stale_local {
+            return with_flags(&stale, false, 0);
+        }
+        return json!({
+            "ok": true,
+            "state": "unknown",
+            "active": Value::Null,
+            "raw_status": Value::Null,
+            "expires_at": Value::Null,
+            "reason": Value::Null,
+            "source": "session",
+            "requests": 0,
+            "skipped": false,
+        });
+    }
+
+    let mut requests_used = 0usize;
+    if requests_used < options.max_requests {
+        let mut headers = BTreeMap::new();
+        headers.insert("Accept".to_owned(), "application/json, text/xml, */*".to_owned());
+        if let Ok(response) = client.request(
+            session,
+            ACCOUNT_FLAGS_ENDPOINT,
+            b"",
+            "GET",
+            Some(&headers),
+            None,
+            false,
+        ) {
+            requests_used += 1;
+            let status = response.status;
+            if status == 401 || status == 403 {
+                let failure_info = classify_session_failure(None, Some(status as i64), None);
+                let reason = failure_info
+                    .as_ref()
+                    .and_then(|info| info.get("reason"))
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("HTTP {status}"));
+                return session_expired_result(
+                    failure_info.as_ref(),
+                    Some(json!(format!("HTTP {status}"))),
+                    Some(&reason),
+                    ACCOUNT_FLAGS_ENDPOINT,
+                    requests_used,
+                );
+            }
+            if status == 200 && !response.body.iter().all(u8::is_ascii_whitespace) {
+                if let Ok(doc) = decode_probe_body(&response.body) {
+                    if doc.as_object().is_some() {
+                        if let Some(failure_info) =
+                            classify_session_failure(Some(&doc), Some(status as i64), None)
+                        {
+                            let raw_status = failure_info
+                                .get("failure_type")
+                                .and_then(Value::as_str)
+                                .filter(|text| !text.is_empty())
+                                .or_else(|| {
+                                    failure_info
+                                        .get("error_code")
+                                        .and_then(Value::as_str)
+                                        .filter(|text| !text.is_empty())
+                                })
+                                .map(|text| json!(text))
+                                .unwrap_or(Value::Null);
+                            let reason = failure_info
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            return session_expired_result(
+                                Some(&failure_info),
+                                Some(raw_status),
+                                reason.as_deref(),
+                                ACCOUNT_FLAGS_ENDPOINT,
+                                requests_used,
+                            );
+                        }
+                        let signals = doc_service_codes(&doc);
+                        let mut playback: Vec<&str> = signals
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|code| PLAYBACK_AUTH_CODES.contains(code))
+                            .collect();
+                        if !playback.is_empty() {
+                            playback.sort_unstable();
+                            let reason =
+                                playback_authorization_reason(playback[0], Some(ACCOUNT_FLAGS_ENDPOINT));
+                            return state_result(
+                                "authorization_refused",
+                                Some(json!(false)),
+                                Some(playback[0].to_owned()),
+                                Some(reason),
+                                ACCOUNT_FLAGS_ENDPOINT,
+                                requests_used,
+                            );
+                        }
+                        if !signals.is_empty() {
+                            let mut sorted = signals.clone();
+                            sorted.sort_unstable();
+                            let reason =
+                                playback_authorization_reason(&sorted[0], Some(ACCOUNT_FLAGS_ENDPOINT));
+                            return state_result(
+                                "service_error",
+                                Some(json!(false)),
+                                Some(sorted[0].clone()),
+                                Some(reason),
+                                ACCOUNT_FLAGS_ENDPOINT,
+                                requests_used,
+                            );
+                        }
+                        let evaluated = evaluate_subscription_status(
+                            Some(&doc),
+                            Some(current_time),
+                            Some(ACCOUNT_FLAGS_ENDPOINT),
+                        );
+                        match evaluated.get("active").and_then(Value::as_bool) {
+                            Some(true) => {
+                                let sanitized = match doc.get("subscriptionStatus") {
+                                    Some(sub) => sanitize_subscription_status(sub),
+                                    None => Value::Object(Map::new()),
+                                };
+                                if sanitize_nonempty(&sanitized) {
+                                    if let Some(account) = session.account.as_object_mut() {
+                                        account.insert("subscriptionStatus".to_owned(), sanitized);
+                                    }
+                                }
+                                return with_flags(&evaluated, true, requests_used);
+                            }
+                            Some(false) => return with_flags(&evaluated, false, requests_used),
+                            None => {
+                                if let Some(flags) =
+                                    doc.get("accountFlags").filter(|value| value.is_object())
+                                {
+                                    let sanitized_flags = sanitize_account_flags(flags);
+                                    if sanitize_nonempty(&sanitized_flags) {
+                                        if let Some(account) = session.account.as_object_mut() {
+                                            account.insert("accountFlags".to_owned(), sanitized_flags);
+                                        }
+                                    }
+                                    if let Some(stale) = stale_local {
+                                        return with_flags(&stale, false, requests_used);
+                                    }
+                                    let mut out = evaluated;
+                                    if let Some(map) = out.as_object_mut() {
+                                        map.insert("ok".into(), json!(true));
+                                        map.insert("state".into(), json!("account_ok"));
+                                        map.insert("requests".into(), json!(requests_used));
+                                        map.insert("skipped".into(), json!(false));
+                                    }
+                                    return out;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(stale) = stale_local {
+        return with_flags(&stale, false, requests_used);
+    }
+    json!({
+        "ok": true,
+        "state": "unavailable",
+        "active": Value::Null,
+        "raw_status": Value::Null,
+        "expires_at": Value::Null,
+        "reason": "subscription precheck endpoint unavailable",
+        "source": "none",
+        "requests": requests_used,
+        "skipped": false,
+    })
+}
+
+/// 在评估结果上追加 `ok`/`requests`/`skipped`（hiro `{**eval, ...}`）。
+fn with_flags(eval: &Value, ok: bool, requests: usize) -> Value {
+    let mut out = eval.clone();
+    if let Some(map) = out.as_object_mut() {
+        map.insert("ok".into(), json!(ok));
+        map.insert("requests".into(), json!(requests));
+        map.insert("skipped".into(), json!(false));
+    }
+    out
+}
+
+/// 非会话过期的失败状态 dict（authorization_refused / service_error）。
+fn state_result(
+    state: &str,
+    active: Option<Value>,
+    raw_status: Option<String>,
+    reason: Option<String>,
+    source: &str,
+    requests: usize,
+) -> Value {
+    json!({
+        "ok": false,
+        "state": state,
+        "active": active,
+        "raw_status": raw_status,
+        "expires_at": Value::Null,
+        "reason": reason,
+        "source": source,
+        "requests": requests,
+        "skipped": false,
+    })
+}
+
+/// 会话过期结果 dict（hiro 的 `session_expired` 分支）。
+fn session_expired_result(
+    failure_info: Option<&Value>,
+    raw_status: Option<Value>,
+    reason: Option<&str>,
+    source: &str,
+    requests: usize,
+) -> Value {
+    json!({
+        "ok": false,
+        "state": "session_expired",
+        "active": Value::Null,
+        "raw_status": raw_status,
+        "expires_at": Value::Null,
+        "reason": reason,
+        "source": source,
+        "requests": requests,
+        "skipped": false,
+        "session_expired": true,
+        "failure_info": failure_info.cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// 非空对象判定（hiro 的 `if sanitized:` 真值判断）。
+fn sanitize_nonempty(value: &Value) -> bool {
+    value.as_object().map(|map| !map.is_empty()).unwrap_or(false)
 }
 
 #[cfg(test)]

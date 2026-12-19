@@ -27,7 +27,8 @@ use reprise_net::net::Clock;
 
 use crate::port;
 use crate::run_context::RunContext;
-use crate::session::expanduser;
+use crate::session::{expanduser, format_subscription_error, precheck_subscription, PrecheckOptions};
+use crate::single_track::TrackError;
 
 /// hiro `net.DEFAULT_RETRIES`.
 pub const DEFAULT_RETRIES: u32 = 8;
@@ -258,6 +259,139 @@ impl Runtime {
             ctx.cert_info = Some(cert_info);
         }
         Ok(())
+    }
+
+    /// 运行订阅预检（hiro `runtime.py` `_run_subscription_precheck`）。
+    ///
+    /// 缓存的 `ctx.precheck` 直接返回；`skip_precheck` 时写入
+    /// `state=skipped` 摘要；否则跑 `precheck_subscription`：会话过期 →
+    /// `handle_session_expired` 重试；`authorization_refused`/`service_error`
+    /// → 逐曲继续（不缓存、不 relogin）；其余失败 → `format_subscription_error`
+    /// 消息报错（hiro 抛 ConfigError，reprise 的 Error 只有字符串，结构化
+    /// 字段见消息文本）；成功 → 摘要缓存进 `ctx.precheck`。
+    pub fn run_subscription_precheck(
+        &mut self,
+        ctx: &mut RunContext,
+    ) -> std::result::Result<Value, TrackError> {
+        let log = get_logger("runtime");
+        if let Some(cached) = ctx.precheck.clone() {
+            return Ok(cached);
+        }
+        if ctx.skip_precheck {
+            let summary = json!({
+                "skipped": true,
+                "ok": true,
+                "state": "skipped",
+                "source": "none",
+                "requests": 0,
+            });
+            ctx.precheck = Some(summary.clone());
+            log.info("precheck: skipped (--skip-precheck)");
+            return Ok(summary);
+        }
+        loop {
+            let options = PrecheckOptions {
+                now: Some(self.clock.now()),
+                allow_online: true,
+                max_requests: 2,
+            };
+            let result = {
+                let client = &mut ctx.client;
+                let session = &mut ctx.session;
+                precheck_subscription(client, session, &options)
+            };
+            if result
+                .get("session_expired")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let failure_info = result
+                    .get("failure_info")
+                    .filter(|value| !value.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        json!({
+                            "expired": true,
+                            "reason": result
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .filter(|text| !text.is_empty())
+                                .unwrap_or("session expired"),
+                        })
+                    });
+                if self.handle_session_expired(ctx, &failure_info, None, None)? {
+                    continue;
+                }
+            }
+            let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            if !ok {
+                let state = result
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if state == "authorization_refused" || state == "service_error" {
+                    // 播放/地区授权是内容相关的：保持批次存活，让每首曲
+                    // 子自己报清晰错误；不缓存失败、不触发 relogin。
+                    log.warning(&format!(
+                        "precheck: {state} (source={}, status={}); continuing per-track",
+                        result
+                            .get("source")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        result
+                            .get("raw_status")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    ));
+                    return Ok(json!({
+                        "skipped": false,
+                        "ok": false,
+                        "state": state,
+                        "source": result.get("source").cloned().unwrap_or(Value::Null),
+                        "raw_status": result.get("raw_status").cloned().unwrap_or(Value::Null),
+                        "expires_at": result.get("expires_at").cloned().unwrap_or(Value::Null),
+                        "requests": result.get("requests").and_then(Value::as_u64).unwrap_or(0),
+                    }));
+                }
+                let message = format_subscription_error(&result);
+                log.error(&message);
+                return Err(TrackError::Net(Error::new(message)));
+            }
+            let summary = json!({
+                "skipped": false,
+                "ok": true,
+                "state": result.get("state").cloned().unwrap_or(Value::Null),
+                "source": result.get("source").cloned().unwrap_or(Value::Null),
+                "raw_status": result.get("raw_status").cloned().unwrap_or(Value::Null),
+                "expires_at": result.get("expires_at").cloned().unwrap_or(Value::Null),
+                "requests": result.get("requests").and_then(Value::as_u64).unwrap_or(0),
+            });
+            ctx.precheck = Some(summary.clone());
+            let state = summary
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if state == "active" || state == "account_ok" {
+                log.info(&format!(
+                    "precheck: ok (state={state}, source={})",
+                    summary
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                ));
+            } else {
+                log.debug(&format!(
+                    "precheck: {state} (source={})",
+                    summary
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                ));
+            }
+            return Ok(summary);
+        }
     }
 }
 
