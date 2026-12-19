@@ -88,3 +88,50 @@
 2. **法律边界**？（是否接受解密/绕 DRM 的灰区）
 3. **分阶段**？（建议先阶段 0 本地解密 + 阶段 1 Qobuz/Deezer）
 4. **与 GPUI 的关系**？（多源聚合搜索展示是否作为 GUI 核心卖点）
+
+---
+
+## 6. Rust 现成实现与工作量评估（用户定向后补充）
+
+> 用户已定：功能补 ①③⑤⑥⑦；中文=网易云；hifi 从 Qobuz/TIDAL/Spotify 选；倾向 all-in-one 不重。本节盘点 Rust 现成实现 + 工作量。
+
+### 6.1 两个关键澄清
+- **Spotify 无无损**（最高 ~320kbps 有损）——**不算 hifi 源**，只能做「曲目匹配」（用 Spotify 识别 → 从 Qobuz/TIDAL 取无损，SpotiFLAC 模式）。hifi 应选 **Qobuz（hi-res FLAC，foobar2000 原生友好）** 或 TIDAL。
+- **「只解密不下载」的真相**：中国平台解锁器只解密「已有缓存文件」；从平台取流需下载器（API 搜索+取流）。**网易云在 Rust 侧下载器已存在**（见下），**无需降级为只解密**。
+
+### 6.2 网易云（中文）——Rust 生态成熟，工作量低
+| 用途 | 现成 Rust 实现 | 说明 |
+| --- | --- | --- |
+| API SDK | **ncm-api-rs**（74★，crates.io） | 从 NeteaseCloudMusicApi Enhanced 移植，Tokio，无 Node 依赖；登录/搜索/歌曲/歌单/歌词全 |
+| API SDK（备选） | ddy314/netease-music、two-mountains/ncmapi-rs（MIT，纯 Rust crypto） | weapi/eapi/linuxapi |
+| 下载器 | **XDflight/NeteaseMusicDownloader**（云音下载姬，AGPL） | 歌单/专辑/单曲，自选音质，自动封面+歌词，自适应并发 |
+| 下载器（QQ+网易） | **lv-wenqiang/uta**（单静态二进制，PolyForm Noncommercial） | 从 musicdl 移植「快速无损」路径 |
+| 解密 | **KGG-Decryptor**（Rust） | NCM 等格式解锁 |
+- **工作量：低**——SDK/下载/解密均有 Rust 现成实现，可复用 crate 或移植。
+- **风控**：ncm-api-rs 文档明确警告「勿频繁调登录接口，可能被风控」——需低请求量（与 Apple 同理）。无损/hi-res 需网易云 VIP（账号制）。
+
+### 6.3 Qobuz（hifi）——Rust 库存在，工作量中
+- **qobuz-api**（loxoron218，Rust，GPL-3.0，crates.io，~5K SLoC 轻量）：Qobuz API 客户端（认证/搜索/专辑/艺人/曲目），从 C# 移植。
+- 下载编排/mux/打标签需自建（或参照 streamrip Python）。Qobuz 相对开放（FLAC，无重 DRM）。
+- **工作量：中**——API 库已有，需补下载编排。hi-res FLAC 对 foobar2000 用户最友好。
+
+### 6.4 TIDAL（hifi）——Rust 下载器存在，工作量中-高
+- **tdl**（epicsagas/tdl，Rust）：OAuth device flow + 下载。但 TIDAL 无损/MQA 可能涉及 Widevine DRM + MQA 解码（争议/需特定组件），**活体支持度待验证**。
+- **工作量：中-高**——DRM/MQA 复杂度。对 foobar2000 用户，MQA 需额外组件，不如 Qobuz FLAC 干净。
+
+### 6.5 all-in-one 评估
+- **无完美「轻量 all-in-one Rust」覆盖 网易云+Qobuz+TIDAL**。
+- **Flacora**（Rust，141★）：all-in-one 但**重**（完整桌面 GUI app + 主题/库/播放器，provider 走扩展）——与 reprised 架构冲突，不建议整体采用。
+- **musid-dli**（Rust 库）：多源 provider 聚合（搜索/流解析/歌词/歌单），**轻量库**——可作 reprised 聚合层地基（返回流元数据，reprised 负责下载/解密/mux）。
+- **建议**：不采用重型 all-in-one app，而是**把 Rust crate（ncm-api-rs/qobuz-api/KGG-Decryptor/musid-dli）集成进 reprised 现有分层架构**，每源写「源适配器」。这比硬套 all-in-one 更符合 reprised「库优先、薄壳」设计。
+
+### 6.6 法律边界（重要）
+- Flacora/tdl 等宣称「no account required」= 从服务取流但不走官方授权 = **灰区/偏侵权**。
+- reprised 现有 Apple 路线是**账号制**（自己的 Apple ID + 订阅）。**建议 Qobuz/TIDAL/网易云也走账号制**（自己的订阅 + 官方 API），与 reprised 设计一致、法律更干净。Qobuz/TIDAL 无损本就需订阅。
+
+### 6.7 推荐（供拍板）
+1. **网易云先行**（工作量低、Rust 现成、中文曲库价值）——复用 ncm-api-rs + KGG-Decryptor + 下载逻辑。
+2. **Qobuz 次之**（hifi 价值最高、foobar2000 友好）——qobuz-api + 自建下载编排。
+3. **TIDAL 缓议**（DRM/MQA 复杂、对 foobar2000 不如 Qobuz 干净）——视 Qobuz 进展再定。
+4. **Spotify 不做 hifi 源**（无无损）；将来可做「匹配源」（可选）。
+5. **架构**：集成 Rust crate 进 reprised 分层，每源一个适配器；聚合搜索层可参照 musid-dli。
