@@ -1,11 +1,13 @@
 //! `reprise login`：hiro `cli.py` `_login`。
 //!
-//! 直接登录商店（Android native）并持久化可复用会话。要求已有合法 store
-//! profile（全新设备自举不在本层，见 `reprise-runtime` 模块注释）。
+//! 直接登录商店（Android native）并持久化可复用会话。首启（store 目录为空）
+//! 时由 runtime 现场自举供应 ADI（见 `reprise-runtime`）。
 //!
-//! 与 hiro 的差异：密码经 `--password-file` 或 stdin 提供（无 getpass 隐式
-//! 回显；agent 友好）；2FA `file:` 轮询消费文件、`cmd:` 经平台 shell 执行。
+//! 与 hiro 的差异：密码经 `--password-file`、TTY 隐藏输入（getpass 等价）或 stdin
+//! 提供（agent 友好）；2FA `file:` 轮询消费文件、`cmd:` 经平台 shell 执行、未指定
+//! 通道且 TTY 下交互式提示。
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -29,7 +31,20 @@ fn read_password(args: &LoginArgs) -> Result<String> {
         })?;
         return Ok(text.trim().to_owned());
     }
-    // 无 --password-file：从 stdin 读一行（非交互；hiro 在 TTY 下用 getpass）。
+    // 无 --password-file：交互 TTY 隐藏输入（hiro getpass 等价，提示走 stderr 保持 stdout 干净）；
+    // 非 TTY（agent/管道）读 stdin。
+    if std::io::stdin().is_terminal() {
+        eprint!("account password: ");
+        let password = rpassword::read_password()
+            .map_err(|e| Error::new(format!("failed to read password: {e}")))?;
+        eprintln!();
+        if password.is_empty() {
+            return Err(Error::new(
+                "password is required (use --password-file or pipe it to stdin)",
+            ));
+        }
+        return Ok(password);
+    }
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|e| {
         Error::new(format!("failed to read password from stdin: {e} (use --password-file)"))
@@ -46,14 +61,23 @@ fn read_password(args: &LoginArgs) -> Result<String> {
 /// 构造 2FA 提供器（hiro `_two_factor`）。
 fn make_two_factor(channel: Option<&str>) -> Result<Box<dyn FnMut() -> String>> {
     match channel {
-        None => Ok(Box::new(|| {
-            // hiro：input() 提示。非交互：读 stdin 一行。
-            let mut line = String::new();
-            match std::io::stdin().read_line(&mut line) {
-                Ok(_) => line.trim().to_owned(),
-                Err(_) => String::new(),
-            }
-        })),
+        None => {
+            // hiro `_two_factor(None)`：TTY 下交互式提示 6 位码；非 TTY 静默读 stdin。
+            let interactive = std::io::stdin().is_terminal();
+            Ok(Box::new(move || {
+                if interactive {
+                    eprintln!(
+                        "6-digit two-factor authentication (2FA) code required (check your trusted device)"
+                    );
+                    eprint!("verification code: ");
+                }
+                let mut line = String::new();
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(_) => line.trim().to_owned(),
+                    Err(_) => String::new(),
+                }
+            }))
+        }
         Some(channel) if channel.starts_with("file:") => {
             let target = PathBuf::from(&channel[5..]);
             Ok(Box::new(move || {
