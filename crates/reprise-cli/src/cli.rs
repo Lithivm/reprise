@@ -56,6 +56,8 @@ pub enum Command {
     Device(DeviceArgs),
     /// Qobuz 源：登录 / 搜索 / 专辑与单曲下载
     Qobuz(QobuzArgs),
+    /// 网易云源：登录（扫码/手机/cookie）/ 搜索 / 歌单·专辑·单曲下载
+    Netease(NeteaseArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -792,4 +794,107 @@ pub struct QobuzDownloadArgs {
     pub overwrite: bool,
     #[command(flatten)]
     pub common: QobuzCommon,
+}
+
+// ---------------------------------------------------------------------------
+// netease（M4：网易云源）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct NeteaseArgs {
+    #[command(subcommand)]
+    pub command: NeteaseCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum NeteaseCommand {
+    /// 登录：扫码（缺省）/ 手机（--cellphone）/ cookie 导入（--cookie-file）
+    Login(NeteaseLoginArgs),
+    /// 搜索曲目
+    Search(NeteaseSearchArgs),
+    /// 下载整张歌单（自适应并发 + 断点续传 + lofty 打标）
+    Playlist(NeteaseDownloadArgs),
+    /// 下载整张专辑
+    Album(NeteaseDownloadArgs),
+    /// 下载单曲
+    Song(NeteaseDownloadArgs),
+    /// 退出登录（清除本地会话）
+    Logout(NeteaseCommon),
+}
+
+/// 各 netease 子命令共享的连接参数。
+#[derive(Args, Debug)]
+pub struct NeteaseCommon {
+    /// 账号状态目录（默认 state；会话存 <state>/netease.json）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct NeteaseLoginArgs {
+    #[command(flatten)]
+    pub common: NeteaseCommon,
+    /// 手机号登录（配合 --captcha 或密码）
+    #[arg(long)]
+    pub cellphone: Option<String>,
+    /// 手机区号（默认 86）
+    #[arg(long, default_value = "86")]
+    pub country_code: String,
+    /// 短信验证码（先跑 --send-captcha 收取）
+    #[arg(long)]
+    pub captcha: Option<String>,
+    /// 只发送短信验证码，不登录
+    #[arg(long)]
+    pub send_captcha: bool,
+    /// 含密码的文件（缺省依次取环境变量 NETEASE_PASSWORD、stdin 一行）
+    #[arg(long)]
+    pub password_file: Option<String>,
+    /// 从文件导入 cookie 文本（浏览器复制的整串 cookie）
+    #[arg(long)]
+    pub cookie_file: Option<String>,
+    /// 扫码登录超时秒数（默认 120）
+    #[arg(long, default_value_t = 120)]
+    pub timeout: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct NeteaseSearchArgs {
+    /// 搜索词
+    #[arg(value_name = "QUERY")]
+    pub query: String,
+    /// 返回条数上限（默认 10）
+    #[arg(long, default_value_t = 10)]
+    pub limit: u32,
+    #[command(flatten)]
+    pub common: NeteaseCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct NeteaseDownloadArgs {
+    /// 歌单/专辑/单曲的 id 或 URL（163cn.tv 短链不支持，请先展开）
+    #[arg(value_name = "ID_OR_URL")]
+    pub target: String,
+    /// 输出目录（默认 downloads）
+    #[arg(long, default_value = "downloads")]
+    pub out: String,
+    /// 请求音质：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster（默认 lossless）
+    #[arg(long, default_value = "lossless")]
+    pub level: String,
+    /// 不嵌入封面
+    #[arg(long)]
+    pub no_cover: bool,
+    /// 不写 .lrc 歌词旁路
+    #[arg(long)]
+    pub no_lyrics: bool,
+    /// 覆盖已存在文件（缺省跳过）
+    #[arg(long)]
+    pub overwrite: bool,
+    /// 允许低于请求的音质落盘（缺省报错）
+    #[arg(long)]
+    pub allow_lower_quality: bool,
+    #[command(flatten)]
+    pub common: NeteaseCommon,
 }

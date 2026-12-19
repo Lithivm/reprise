@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+pub mod netease;
 pub mod qobuz;
 
 /// 支持的音乐源。

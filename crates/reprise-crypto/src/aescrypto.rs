@@ -1,4 +1,4 @@
-//! Standard AES-128 ECB/CBC (no padding) and AES-128-CMAC primitives.
+//! Standard AES-128 ECB/CBC (no padding), PKCS#7 填充包装与 AES-128-CMAC 基元。
 
 use aes::cipher::generic_array::GenericArray;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
@@ -51,6 +51,44 @@ pub fn aes128_ecb_decrypt(key: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
         out.extend_from_slice(&aes128_ecb_decrypt_block(key, &block));
     }
     Ok(out)
+}
+
+/// PKCS#7 填充（块长 16）：补 n = 16 - (len % 16) 个值为 n 的字节（网易云 eapi 等使用）。
+pub fn pkcs7_pad(data: &[u8]) -> Vec<u8> {
+    let n = BLOCK - (data.len() % BLOCK);
+    let mut out = Vec::with_capacity(data.len() + n);
+    out.extend_from_slice(data);
+    out.resize(data.len() + n, n as u8);
+    out
+}
+
+/// PKCS#7 去填充：校验填充字节合法，非法时干净报错（不 panic）。
+pub fn pkcs7_unpad(data: &[u8]) -> Result<Vec<u8>> {
+    if data.is_empty() || data.len() % BLOCK != 0 {
+        return Err(Error::new(format!(
+            "PKCS#7 data length must be a positive multiple of 16, got {}",
+            data.len()
+        )));
+    }
+    let n = *data.last().expect("non-empty") as usize;
+    if n == 0 || n > BLOCK || n > data.len() {
+        return Err(Error::new(format!("invalid PKCS#7 padding byte {n}")));
+    }
+    let pad = &data[data.len() - n..];
+    if !pad.iter().all(|&b| b as usize == n) {
+        return Err(Error::new("invalid PKCS#7 padding bytes"));
+    }
+    Ok(data[..data.len() - n].to_vec())
+}
+
+/// AES-128-ECB + PKCS#7 填充加密。
+pub fn aes128_ecb_encrypt_pkcs7(key: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
+    aes128_ecb_encrypt(key, &pkcs7_pad(data))
+}
+
+/// AES-128-ECB + PKCS#7 填充解密（填充非法 → 干净报错）。
+pub fn aes128_ecb_decrypt_pkcs7(key: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
+    pkcs7_unpad(&aes128_ecb_decrypt(key, data)?)
 }
 
 fn check_cbc(key_len: usize, iv_len: usize, data: &[u8]) -> Result<()> {
@@ -242,4 +280,52 @@ pub fn aes256_cbc_encrypt_nopad(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Ve
         out.extend_from_slice(&prev);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkcs7_pad_known_vectors() {
+        // 空输入补满一个块（16 × 0x10）。
+        assert_eq!(pkcs7_pad(b""), vec![0x10; 16]);
+        // 整块输入（16 字节）也补一个完整块：经典 PKCS#7 向量。
+        let padded = pkcs7_pad(b"YELLOW SUBMARINE");
+        assert_eq!(padded.len(), 32);
+        assert_eq!(&padded[16..], &[0x10; 16]);
+        // 12 字节输入补 4 × 0x04；20 字节输入补 12 × 0x0c（填充值 = 填充长度 n）。
+        let padded = pkcs7_pad(b"0123456789ab");
+        assert_eq!(padded.len(), 16);
+        assert_eq!(&padded[12..], &[0x04; 4]);
+        let padded = pkcs7_pad(b"0123456789abcdefghij");
+        assert_eq!(padded.len(), 32);
+        assert_eq!(&padded[20..], &[0x0c; 12]);
+    }
+
+    #[test]
+    fn pkcs7_roundtrip_and_unpad_errors() {
+        for len in [0usize, 1, 15, 16, 17, 31, 32, 100] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            assert_eq!(pkcs7_unpad(&pkcs7_pad(&data)).unwrap(), data);
+        }
+        // 非法填充：末字节越界 / 填充字节不一致 / 空输入 / 非整块。
+        assert!(pkcs7_unpad(&[0u8; 16]).is_err());
+        let mut bad = pkcs7_pad(b"hello");
+        bad[15] = 0x05;
+        assert!(pkcs7_unpad(&bad).is_err());
+        assert!(pkcs7_unpad(&[]).is_err());
+        assert!(pkcs7_unpad(&[1u8; 15]).is_err());
+    }
+
+    #[test]
+    fn ecb_pkcs7_roundtrip() {
+        let key = [7u8; 16];
+        let plain = b"netease eapi params payload";
+        let cipher = aes128_ecb_encrypt_pkcs7(&key, plain).unwrap();
+        assert_eq!(cipher.len() % 16, 0);
+        assert_eq!(aes128_ecb_decrypt_pkcs7(&key, &cipher).unwrap(), plain);
+        // 错误密钥解密 → 填充校验干净报错（不 panic）。
+        assert!(aes128_ecb_decrypt_pkcs7(&[8u8; 16], &cipher).is_err());
+    }
 }

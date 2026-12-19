@@ -134,6 +134,9 @@ fn run(argv: Vec<String>) -> i32 {
         Command::Qobuz(args) => {
             reprise_cli::commands::qobuz::execute(args, &config, cli.json, quiet)
         }
+        Command::Netease(args) => {
+            reprise_cli::commands::netease::execute(args, &config, cli.json, quiet)
+        }
     };
     match result {
         Ok(code) => code,
