@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use reprise_auth::live::catalog::CatalogTrack;
 use serde_json::Value;
 
 use reprise_auth::live::token::{is_api_token_fresh, DEFAULT_TOKEN_EXPIRY_SKEW};
@@ -127,7 +128,23 @@ pub struct RunContext {
     /// concurrent prefetch; reprise runs tracks sequentially for now, so plain
     /// maps suffice (locking lands with concurrent metadata fetching).
     pub artwork_cache: HashMap<String, Vec<u8>>,
-    pub meta_cache: HashMap<String, Value>,
+    /// Resolved song metadata per `(storefront, adam_id)` (hiro `meta_cache`,
+    /// keyed by the same tuple; sequential runs need no in-flight coalescing).
+    pub meta_cache: HashMap<String, Option<CatalogTrack>>,
+
+    /// Lyrics sidecar/embed format (hiro `ctx['lyrics_format']`).
+    pub lyrics_format: String,
+    /// Scan/repair damaged ALAC escape frames after write (hiro `ctx['alac_repair']`).
+    pub alac_repair: bool,
+    /// Decode-verify the output with ffmpeg after write (hiro `ctx['ffmpeg_verify']`).
+    pub ffmpeg_verify: bool,
+    /// Legacy switch feeding [`crate::media_outputs::media_outputs_from_flags`].
+    pub save_sidecars: bool,
+    /// Input-order position per track output path (hiro `cover_positions`),
+    /// used by the cover sidecar overwrite rules in batch runs.
+    pub cover_positions: HashMap<PathBuf, i64>,
+    /// Last written cover position per sidecar path (hiro `written_cover_positions`).
+    pub written_cover_positions: HashMap<PathBuf, i64>,
 
     pub quality_priority: Vec<String>,
     pub save_playlist: bool,
@@ -217,7 +234,7 @@ impl Runtime {
         // traced_http`).
         let inner: Arc<dyn HttpAll> = self.http.clone();
         let traced_http = TracedHttp::new(inner, Arc::clone(&self.clock), true);
-        let client = port::make_store_client(
+        let mut client = port::make_store_client(
             traced_http.clone(),
             &store_profile,
             None,
@@ -226,11 +243,9 @@ impl Runtime {
         )?;
 
         if normalized_source == RunSource::EnhancedHls {
-            // hiro opens a SAP session here (`client.sap = self.open_sap(client)`);
-            // open_sap is deferred with the store-signer work.
-            return Err(Error::new(
-                "enhanced-hls source requires open_sap, which is not ported yet; use source=subplayback",
-            ));
+            // hiro opens a SAP session here (`client.sap = self.open_sap(client)`).
+            let sap = port::open_sap_via_port(&self.http, &mut client, "android")?;
+            client.sap = Some(Box::new(sap));
         }
 
         // Session load. Hiro falls back to `_handle_session_expired` (relogin)
@@ -261,6 +276,12 @@ impl Runtime {
             amp_token_error: None,
             artwork_cache: HashMap::new(),
             meta_cache: HashMap::new(),
+            lyrics_format: "plain".to_owned(),
+            alac_repair: true,
+            ffmpeg_verify: false,
+            save_sidecars: false,
+            cover_positions: HashMap::new(),
+            written_cover_positions: HashMap::new(),
             quality_priority: Vec::new(),
             save_playlist: false,
             muxer: "none".to_owned(),

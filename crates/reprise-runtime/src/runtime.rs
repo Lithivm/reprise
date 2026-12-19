@@ -21,7 +21,7 @@ use reprise_auth::profile::DeviceProfile;
 use reprise_auth::store::{StoreClient, StoreSession, StoreSigner, DEFAULT_AGENT};
 use reprise_crypto::classic_seed::{validate_account_material, ClassicSeedContext};
 use reprise_net::error::{Error, Result};
-use reprise_net::http::{HttpGet, UreqClient};
+use reprise_net::http::{HttpAll, HttpGet, UreqClient};
 use reprise_net::log::get_logger;
 use reprise_net::net::Clock;
 
@@ -35,7 +35,7 @@ pub const DEFAULT_RETRIES: u32 = 8;
 /// Optional overrides for [`Runtime::create_with`].
 pub struct CreateOptions<'a> {
     /// Inject a shared HTTP client (tests use a mock); defaults to [`UreqClient`].
-    pub http: Option<Arc<UreqClient>>,
+    pub http: Option<Arc<dyn HttpAll>>,
     pub clock: Option<Arc<Clock>>,
     pub user_agent: Option<&'a str>,
     /// A second state directory used by the store leg only.
@@ -59,7 +59,7 @@ impl Default for CreateOptions<'_> {
 /// Stateful facade for provisioning devices, signing in, and downloading media.
 pub struct Runtime {
     pub state_dir: PathBuf,
-    pub http: Arc<UreqClient>,
+    pub http: Arc<dyn HttpAll>,
     pub clock: Arc<Clock>,
     pub user_agent: String,
     pub store_state_dir: Option<PathBuf>,
@@ -226,7 +226,7 @@ impl Runtime {
         &self,
         profile: &DeviceProfile,
         sap: Option<Box<dyn StoreSigner>>,
-    ) -> Result<StoreClient<Arc<UreqClient>>> {
+    ) -> Result<StoreClient<Arc<dyn HttpAll>>> {
         port::make_store_client(
             Arc::clone(&self.http),
             profile,

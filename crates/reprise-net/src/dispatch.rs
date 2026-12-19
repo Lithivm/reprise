@@ -132,6 +132,43 @@ fn json_to_plist(value: &serde_json::Value) -> Option<Value> {
     }
 }
 
+/// Convert a parsed plist dispatch document into a serde_json value so the
+/// reprise-auth metadata/verification helpers can consume it (hiro keeps a
+/// single dict; binary plist data becomes a base64 string, matching hiro's
+/// `key_bag`-style str branch).
+pub fn plist_to_json(document: &Value) -> serde_json::Value {
+    match document {
+        Value::Dictionary(dict) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in dict {
+                map.insert(key.clone(), plist_to_json(item));
+            }
+            serde_json::Value::Object(map)
+        }
+        Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(plist_to_json).collect())
+        }
+        Value::String(text) => serde_json::Value::String(text.clone()),
+        Value::Integer(number) => {
+            if let Some(number) = number.as_signed() {
+                serde_json::Value::from(number)
+            } else if let Some(number) = number.as_unsigned() {
+                serde_json::Value::from(number)
+            } else {
+                serde_json::Value::Null
+            }
+        }
+        Value::Real(number) => serde_json::Number::from_f64(*number)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        Value::Boolean(flag) => serde_json::Value::Bool(*flag),
+        Value::Data(bytes) => serde_json::Value::String(BASE64_STANDARD.encode(bytes)),
+        Value::Date(date) => serde_json::Value::String(date.to_xml_format()),
+        Value::Uid(uid) => serde_json::Value::from(uid.get()),
+        _ => serde_json::Value::Null,
+    }
+}
+
 fn parse_lease_document(body: &[u8]) -> Result<Value> {
     let stripped = body
         .iter()

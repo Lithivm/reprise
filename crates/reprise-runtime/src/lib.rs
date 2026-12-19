@@ -9,4 +9,5 @@ pub mod port;
 pub mod run_context;
 pub mod runtime;
 pub mod session;
+pub mod song_meta;
 pub mod traced_http;

@@ -9,6 +9,7 @@
 //! `provision_store_from_challenge`, which is not yet ported into `reprise-auth`.
 //! Those land once that adaptation is settled (see TODO).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -16,16 +17,19 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use reprise_auth::profile::DeviceProfile;
+use reprise_auth::sap::SapSession;
+use reprise_auth::sap_driver::open_sap_session;
 use reprise_auth::state_import::{load_state_directory, profile_from, StoreIdentity};
 use reprise_auth::store::{
     validate_store_profile, StoreClient, StoreSession, StoreSigner, DEFAULT_AGENT,
     DEFAULT_STOREFRONT,
 };
 use reprise_net::error::{Error, Result};
-use reprise_net::http::{HttpGet, HttpPost};
+use reprise_net::http::{HttpAll, HttpGet, HttpPost};
 use reprise_net::net::Clock;
 
 use crate::session::expanduser;
+use crate::traced_http::TracedHttp;
 
 /// Load a `DeviceProfile` from a JSON state file, erroring if it is missing.
 pub fn load_profile(path: &str) -> Result<DeviceProfile> {
@@ -88,4 +92,51 @@ where
         client.user_agent = user_agent.to_owned();
     }
     Ok(client)
+}
+
+/// Open an authenticated SAP signing session (hiro `backends/port.py`
+/// `open_sap`): the store bag plus the client's base headers (minus the AMD
+/// proofs and storefront), requested over the raw HTTP layer.
+pub fn open_sap_via_port(
+    http: &dyn HttpAll,
+    client: &mut StoreClient<TracedHttp>,
+    platform: &str,
+) -> Result<SapSession> {
+    let bag = client.load_bag(None)?;
+    let mut headers = client.base_headers()?;
+    headers.retain(|key, _| {
+        ![
+            "X-Apple-AMD",
+            "X-Apple-AMD-M",
+            "X-Apple-Store-Front",
+        ]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name))
+    });
+    let mut bag_map: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(map) = bag.as_object() {
+        for (key, value) in map {
+            if let Some(text) = value.as_str() {
+                bag_map.insert(key.clone(), text.to_owned());
+            }
+        }
+    }
+    open_sap_session(
+        |method, url, body, hdrs| {
+            let response = if method.eq_ignore_ascii_case("GET") {
+                http.get(url, hdrs, None)
+            } else {
+                http.post(url, hdrs, body)
+            };
+            response
+                .map(|resp| (resp.status, resp.body))
+                .map_err(|e| reprise_crypto::Error::new(e.to_string()))
+        },
+        &bag_map,
+        &headers,
+        66,
+        None,
+        platform,
+    )
+    .map_err(Error::from)
 }

@@ -1,21 +1,71 @@
 //! Tests for [`Runtime::prepare_run_context`] and the [`RunContext`] bag
 //! (hiro `runtime.py` `_prepare_run_context`): source normalization, store
 //! profile requirement, session load + guid fallback, cached AMP token seeding,
-//! and the deferred enhanced-hls / unknown-source error paths.
+//! the enhanced-hls open_sap wiring, and the unknown-source error path.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
 use reprise_auth::store::{CookieJar, StoreSession};
+use reprise_net::http::{HttpError, HttpResponse};
 use reprise_runtime::run_context::{
     normalize_run_source, sbsync_identity, PrepareRunContextOptions, RunSource,
 };
 use reprise_runtime::runtime::Runtime;
 use serde_json::{json, Value};
+
+/// Minimal mock HTTP: every request answers with a fixed status.
+struct MockHttp {
+    status: u16,
+}
+
+impl reprise_net::http::HttpGet for MockHttp {
+    fn get(
+        &self,
+        _url: &str,
+        _headers: &BTreeMap<String, String>,
+        _range: Option<(u64, u64)>,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        Ok(HttpResponse {
+            status: self.status,
+            body: Vec::new(),
+            headers: Vec::new(),
+        })
+    }
+}
+
+impl reprise_net::http::HttpPost for MockHttp {
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &BTreeMap<String, String>,
+        _body: &[u8],
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        Ok(HttpResponse {
+            status: self.status,
+            body: Vec::new(),
+            headers: Vec::new(),
+        })
+    }
+}
+
+impl reprise_net::http::HttpStream for MockHttp {
+    fn stream_from(
+        &self,
+        _url: &str,
+        _headers: &BTreeMap<String, String>,
+        _start: u64,
+        _writer: &mut dyn std::io::Write,
+    ) -> std::result::Result<u64, HttpError> {
+        Err(HttpError::new("mock does not support streaming"))
+    }
+}
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -224,9 +274,19 @@ fn prepare_explicit_session_path_overrides() {
 }
 
 #[test]
-fn prepare_rejects_enhanced_hls_until_open_sap() {
+fn prepare_enhanced_hls_opens_sap_via_port() {
     let dir = provisioned_dir("enhanced", "session-guid");
-    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    // A mock that fails every request: the enhanced-hls branch now gets past
+    // the old "open_sap not ported" gate and fails at the store bag request
+    // inside open_sap_via_port instead.
+    let rt = Runtime::create_with(
+        dir.to_str().unwrap(),
+        &reprise_runtime::runtime::CreateOptions {
+            http: Some(Arc::new(MockHttp { status: 404 })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let err = rt
         .prepare_run_context(&PrepareRunContextOptions {
             store_state: Some(dir.to_str().unwrap()),
@@ -236,7 +296,7 @@ fn prepare_rejects_enhanced_hls_until_open_sap() {
         .err()
         .expect("expected an error")
         .to_string();
-    assert!(err.contains("open_sap"), "got: {err}");
+    assert!(err.contains("bag request failed"), "got: {err}");
 }
 
 #[test]
