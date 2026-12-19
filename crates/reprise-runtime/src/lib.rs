@@ -19,4 +19,5 @@ pub mod runtime;
 pub mod session;
 pub mod single_track;
 pub mod song_meta;
+pub mod sources;
 pub mod traced_http;
