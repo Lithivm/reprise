@@ -3,8 +3,8 @@
 //!
 //! Ports hiro `runtime.py`'s `run` (AGPL-3.0-only). B1 阶段：目标规划（目录/
 //! 文件名模板）、`_resolve_catalog`、lease 三件套、质量优先级回退与**顺序**
-//! 曲目循环。预取编排（B2）与集合封面/playlist 写出（B3a）已落地；
-//! 并发（`_run_song_jobs` 的 scoped 线程版）与 `run_batch` 在后续增量落地。
+//! 曲目循环。预取编排（B2）、集合封面/playlist 写出（B3a）与 `run_batch`
+//! 顺序版（B3c）已落地；并发（`_run_song_jobs` 的 scoped 线程版）在 B3b 落地。
 //!
 //! hiro 的 `run_radio`（电台录制）已降级为后续可选项，不在本模块。
 
@@ -27,7 +27,7 @@ use reprise_net::dispatch::{
     lease_renew, lease_start, lease_stop, LeaseRequestOptions, LeaseSummary, SYNC_TYPE_LEASE,
 };
 use reprise_net::error::{Error, Result};
-use reprise_net::log::get_logger;
+use reprise_net::log::{get_logger, sanitize_url};
 use reprise_net::pipeline::validate_concurrency;
 use reprise_net::track::quality_candidates;
 use reprise_net::urls::{
@@ -1599,6 +1599,845 @@ impl Runtime {
         let mut result = outcome?;
         result["lease"] = lease_summary.unwrap_or(Value::Null);
         Ok(result)
+    }
+
+    /// hiro `run_batch`：在共享会话/lease 状态下处理多个媒体 URL。
+    ///
+    /// B3c 顺序版：队列循环顺序执行（hiro `_run_song_jobs` 并发版在 B3b
+    /// 落地）；station/radio 链接记为失败（radio 已降级为后续可选项，hiro
+    /// 走 `run_radio`）；hiro 的 `prefetch_song_metadata` 批量预取未引入
+    /// （`single_track` 在 `track_meta` 缺失时惰性解析，行为等价）。
+    pub fn run_batch(&mut self, urls: &[String], options: &RunOptions) -> Result<Value> {
+        let log = get_logger("runtime");
+        // 校验：与 `run` 同款（hiro 3720-3741；radio 专属的 duration/
+        // track_limit/subtitles 参数随 radio 降级跳过）。
+        let quality = validate_quality(&options.quality)?;
+        let video_quality = validate_video_quality(&options.video_quality)?;
+        let concurrency = validate_concurrency(options.concurrency as usize)? as u32;
+        let artwork_format = validate_artwork_format(&options.artwork_format)?;
+        if let Some(template) = &options.name_template {
+            validate_name_template(template)?;
+        }
+        if let Some(template) = &options.playlist_name_template {
+            validate_name_template(template)?;
+        }
+        if let Some(template) = &options.dir_template {
+            validate_dir_template(template)?;
+        }
+        if let Some(template) = &options.playlist_dir_template {
+            validate_dir_template(template)?;
+        }
+        let disc_dir_template = match options.disc_dir_template.as_deref() {
+            Some(raw) => Some(validate_disc_dir_template(raw)?),
+            None => None,
+        };
+        let explicit_tag = validate_template_tag(&options.explicit_tag, "explicit_tag")?;
+        let clean_tag = validate_template_tag(&options.clean_tag, "clean_tag")?;
+        let apple_master_tag =
+            validate_template_tag(&options.apple_master_tag, "apple_master_tag")?;
+        let effective_template = options
+            .name_template
+            .as_deref()
+            .unwrap_or(DEFAULT_NAME_TEMPLATE)
+            .to_owned();
+        let quality_priority = match options.quality_priority.as_deref() {
+            Some(spec) => validate_quality_priority(spec)?,
+            None => Vec::new(),
+        };
+        let url_list: Vec<&str> = urls
+            .iter()
+            .map(|url| url.trim())
+            .filter(|url| !url.is_empty())
+            .collect();
+        if url_list.is_empty() {
+            return Err(Error::new(
+                "at least one URL is required for batch run",
+            ));
+        }
+        if let Some(tracks) = options.tracks.as_deref() {
+            parse_track_selection(tracks)?;
+        }
+        let out_dir = resolve_batch_output_dir(options.out.as_deref())?;
+        let is_default_layout = options.default_dir_layout.unwrap_or(options.out.is_none());
+
+        // 共享 ctx（hiro `_prepare_run_context` + 字段写入，与 `run` 同款）。
+        let mut ctx = self.prepare_run_context(&PrepareRunContextOptions {
+            store_state: options.store_state.as_deref(),
+            source: &options.source,
+            session_path: options.session_path.as_deref(),
+            cert_path: options.cert_path.as_deref(),
+            relogin: options.relogin,
+            email: options.email.as_deref(),
+            password_file: options.password_file.as_deref(),
+            password_provider: None,
+            two_factor: options.two_factor.as_deref(),
+            skip_precheck: options.skip_precheck,
+            lease: options.lease,
+        })?;
+        ctx.lyrics_format = options.lyrics_format.clone();
+        let media_outputs = options
+            .media_outputs
+            .enabled(options.fetch_lyrics, options.embed_artwork, options.save_sidecars);
+        ctx.alac_repair = options.alac_repair;
+        ctx.ffmpeg_verify = options.ffmpeg_verify;
+        ctx.quality_priority = quality_priority.clone();
+        ctx.save_playlist = options.save_playlist;
+        ctx.muxer = options.muxer.trim().to_lowercase();
+        ctx.progressive = options.progressive;
+        ctx.resume = options.resume;
+        ctx.fsync = options.fsync;
+        if let Some(token) = &options.media_user_token {
+            ctx.media_user_token = Some(token.clone());
+            ctx.media_user_token_source = Some("explicit".to_owned());
+        }
+
+        // URL 解析：解析失败直接进 failed（hiro 3776-3802）。
+        let mut parsed_links: Vec<StoreLink> = Vec::new();
+        let mut succeeded: Vec<Value> = Vec::new();
+        let mut failed: Vec<Value> = Vec::new();
+        for raw_url in &url_list {
+            match parse_link(raw_url) {
+                Ok(link) => parsed_links.push(link),
+                Err(error) => {
+                    log.error(&format!(
+                        "batch input invalid ({}): {}",
+                        sanitize_url(raw_url),
+                        error
+                    ));
+                    failed.push(json!({
+                        "url": raw_url,
+                        "adam_id": null,
+                        "title": "",
+                        "error_type": "Error",
+                        "error": error.to_string(),
+                    }));
+                }
+            }
+        }
+
+        // 全 station 批次：跳过预检/证书（hiro `all_stations`；各 station 的
+        // run_radio 自带预检）。reprised：station 一律记失败，预检照跑无碍。
+        let all_stations = !parsed_links.is_empty()
+            && parsed_links.iter().all(|link| link.kind == "station")
+            && failed.is_empty();
+        if !all_stations {
+            self.run_subscription_precheck(&mut ctx)
+                .map_err(|error| Error::new(error.to_string()))?;
+            self.ensure_run_certificate(&mut ctx)?;
+        }
+
+        let validated = ValidatedRun {
+            quality: &quality,
+            video_quality: &video_quality,
+            concurrency,
+            artwork_format: &artwork_format,
+            name_template: &effective_template,
+            dir_template: options.dir_template.as_deref(),
+            playlist_dir_template: options.playlist_dir_template.as_deref(),
+            disc_dir_template: disc_dir_template.as_deref(),
+            explicit_tag: &explicit_tag,
+            clean_tag: &clean_tag,
+            apple_master_tag: &apple_master_tag,
+            default_dir_layout: options.default_dir_layout,
+            media_outputs,
+            quality_priority: &quality_priority,
+        };
+        let batch_needs_stream_tags = [
+            options.dir_template.as_deref(),
+            options.playlist_dir_template.as_deref(),
+            Some(effective_template.as_str()),
+            options.playlist_name_template.as_deref(),
+        ]
+        .iter()
+        .any(|template| template_uses_deferred_fields(*template));
+
+        // 分类：station / 集合 / 单曲（hiro 3809-3910）。
+        let mut station_links: Vec<StoreLink> = Vec::new();
+        let mut collections: Vec<Value> = Vec::new();
+        let mut playlist_collections: HashMap<usize, CatalogCollection> = HashMap::new();
+        let mut queue: Vec<BatchQueueItem> = Vec::new();
+        let mut queue_dirs: Vec<PathBuf> = Vec::new();
+        for link in &parsed_links {
+            if link.kind == "station" {
+                station_links.push(link.clone());
+                continue;
+            }
+            if is_collection_link(link) {
+                let collection = match self.resolve_catalog(&mut ctx, link) {
+                    Ok(collection) => collection,
+                    Err(error) => {
+                        log.error(&format!(
+                            "catalog resolution failed ({} {}): {}",
+                            link.kind, link.resource_id, error
+                        ));
+                        failed.push(json!({
+                            "url": link.url,
+                            "adam_id": link.resource_id,
+                            "title": "",
+                            "error_type": "Error",
+                            "error": error.to_string(),
+                        }));
+                        continue;
+                    }
+                };
+                let selected =
+                    match select_tracks(&collection.tracks, options.tracks.as_deref()) {
+                        Ok(selected) => selected,
+                        Err(error) => {
+                            log.error(&format!(
+                                "catalog resolution failed ({} {}): {}",
+                                link.kind, link.resource_id, error
+                            ));
+                            failed.push(json!({
+                                "url": link.url,
+                                "adam_id": link.resource_id,
+                                "title": "",
+                                "error_type": "Error",
+                                "error": error.to_string(),
+                            }));
+                            continue;
+                        }
+                    };
+                let mut collection_dict = collection.to_dict();
+                collection_dict.insert("selected_tracks".to_owned(), json!(selected.len()));
+                collections.push(Value::Object(collection_dict));
+                let col_idx = collections.len() - 1;
+                if collection.kind == "playlist" && !selected.is_empty() {
+                    playlist_collections.insert(col_idx, collection.clone());
+                }
+                log.info(&format!(
+                    "catalog: {} {} ({}) -> {}/{} tracks via {}",
+                    collection.kind,
+                    collection.resource_id,
+                    if collection.title.is_empty() { "untitled" } else { &collection.title },
+                    selected.len(),
+                    collection.tracks.len(),
+                    collection.source,
+                ));
+                for (col_pos, track) in selected.iter().enumerate() {
+                    let track_link = StoreLink {
+                        kind: if matches!(track.kind.as_str(), "music-video" | "music-videos") {
+                            "music-video".to_owned()
+                        } else {
+                            "song".to_owned()
+                        },
+                        resource_id: track.adam_id.clone(),
+                        storefront: Some(collection.storefront.clone()),
+                        url: link.url.clone(),
+                        track_id: Some(track.adam_id.clone()),
+                    };
+                    if !batch_needs_stream_tags {
+                        queue_dirs.push(track_output_dir(
+                            &out_dir,
+                            track,
+                            &collection.kind,
+                            &TrackDirOptions {
+                                is_default: is_default_layout,
+                                dir_template: validated.dir_template,
+                                playlist_dir_template: validated.playlist_dir_template,
+                                disc_dir_template: validated.disc_dir_template,
+                                playlist_name: if collection.kind == "playlist" {
+                                    Some(collection.title.as_str())
+                                } else {
+                                    None
+                                },
+                                playlist_artist: None,
+                                codec: None,
+                                quality: None,
+                                explicit_tag: validated.explicit_tag,
+                                clean_tag: validated.clean_tag,
+                                apple_master_tag: validated.apple_master_tag,
+                            },
+                        )?);
+                    }
+                    queue.push(BatchQueueItem {
+                        link: track_link,
+                        adam_id: track.adam_id.clone(),
+                        track_meta: Some(track.clone()),
+                        track_kind: track.kind.clone(),
+                        item_kind: collection.kind.clone(),
+                        playlist_title: if collection.kind == "playlist" {
+                            collection.title.clone()
+                        } else {
+                            String::new()
+                        },
+                        playlist_index: if collection.kind == "playlist" {
+                            Some((col_pos + 1) as i64)
+                        } else {
+                            None
+                        },
+                        collection_index: Some(col_idx),
+                    });
+                }
+                // 非流标签播放列表：队列构造时即写集合封面（hiro 3871-3888）。
+                if collection.kind == "playlist"
+                    && !selected.is_empty()
+                    && !batch_needs_stream_tags
+                {
+                    let cover_dir = track_output_dir(
+                        &out_dir,
+                        &selected[0],
+                        &collection.kind,
+                        &TrackDirOptions {
+                            is_default: is_default_layout,
+                            dir_template: validated.dir_template,
+                            playlist_dir_template: validated.playlist_dir_template,
+                            disc_dir_template: validated.disc_dir_template,
+                            playlist_name: Some(collection.title.as_str()),
+                            playlist_artist: None,
+                            codec: None,
+                            quality: None,
+                            explicit_tag: validated.explicit_tag,
+                            clean_tag: validated.clean_tag,
+                            apple_master_tag: validated.apple_master_tag,
+                        },
+                    )?;
+                    if let Some(cover) = write_collection_cover(
+                        &cover_dir,
+                        &collection,
+                        &ctx,
+                        validated.media_outputs,
+                        options.artwork_size,
+                        validated.artwork_format,
+                        options.overwrite,
+                    ) {
+                        assign_playlist_cover(
+                            &mut collections,
+                            col_idx,
+                            &cover.to_string_lossy(),
+                        );
+                    }
+                }
+            } else {
+                // 单曲（hiro 3889-3910）。
+                let adam_id = link
+                    .track_id
+                    .clone()
+                    .unwrap_or_else(|| link.resource_id.clone());
+                let single_kind =
+                    if matches!(link.kind.as_str(), "music-video" | "music-videos") {
+                        "music-video"
+                    } else {
+                        "song"
+                    }
+                    .to_owned();
+                let single_meta = self.resolve_song_meta(&mut ctx, link, &adam_id);
+                if !batch_needs_stream_tags {
+                    let naming = single_meta.clone().unwrap_or(CatalogTrack {
+                        adam_id: adam_id.clone(),
+                        kind: single_kind.clone(),
+                        ..Default::default()
+                    });
+                    queue_dirs.push(track_output_dir(
+                        &out_dir,
+                        &naming,
+                        &single_kind,
+                        &TrackDirOptions {
+                            is_default: is_default_layout,
+                            dir_template: validated.dir_template,
+                            playlist_dir_template: validated.playlist_dir_template,
+                            disc_dir_template: validated.disc_dir_template,
+                            playlist_name: None,
+                            playlist_artist: None,
+                            codec: None,
+                            quality: None,
+                            explicit_tag: validated.explicit_tag,
+                            clean_tag: validated.clean_tag,
+                            apple_master_tag: validated.apple_master_tag,
+                        },
+                    )?);
+                }
+                queue.push(BatchQueueItem {
+                    link: link.clone(),
+                    adam_id,
+                    track_meta: single_meta,
+                    track_kind: link.kind.clone(),
+                    item_kind: single_kind,
+                    playlist_title: String::new(),
+                    playlist_index: None,
+                    collection_index: None,
+                });
+            }
+        }
+
+        // hiro：`used_names` 在 lease/try 之前声明（文件名预留跨队列共享）。
+        let used_names = RefCell::new(HashSet::new());
+        if !queue.is_empty() {
+            self.start_lease(&mut ctx)?;
+        }
+        let loop_result = (|| -> Result<()> {
+            // 目录组键 + 探测 + 预取（hiro 3924-3971）。
+            let mut batch_group_keys: Vec<Option<String>> = Vec::with_capacity(queue.len());
+            for item in &queue {
+                let item_playlist = item.item_kind == "playlist";
+                let item_playlist_name = if item_playlist && !item.playlist_title.is_empty() {
+                    Some(item.playlist_title.as_str())
+                } else {
+                    None
+                };
+                batch_group_keys.push(dir_group_key(
+                    item.track_meta.as_ref(),
+                    &item.item_kind,
+                    item.collection_index.map(|index| index as i64),
+                    "",
+                    item_playlist_name,
+                ));
+            }
+            let mut batch_dir_group_tags: HashMap<String, (String, String)> = HashMap::new();
+            let mut batch_prefetched: HashMap<usize, PrefetchedTrack> = HashMap::new();
+            if batch_needs_stream_tags && queue.len() > 1 {
+                let probe_items: Vec<PrefetchGroupItem<'_>> = queue
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let item_playlist = item.item_kind == "playlist";
+                        let item_playlist_name =
+                            if item_playlist && !item.playlist_title.is_empty() {
+                                Some(item.playlist_title.as_str())
+                            } else {
+                                None
+                            };
+                        let item_dir_tmpl = effective_dir_template(
+                            &item.item_kind,
+                            is_default_layout,
+                            validated.dir_template,
+                            validated.playlist_dir_template,
+                            item_playlist_name,
+                        );
+                        PrefetchGroupItem {
+                            pos: index,
+                            link: &item.link,
+                            adam_id: &item.adam_id,
+                            group_key: batch_group_keys[index].clone(),
+                            needs_dir_stream:
+                                template_uses_stream_fields(item_dir_tmpl.as_deref()),
+                        }
+                    })
+                    .collect();
+                let (tags, streams) = self.prefetch_dir_group_tags(
+                    &mut ctx,
+                    &probe_items,
+                    validated.quality,
+                    validated.quality_priority,
+                    validated.video_quality,
+                );
+                batch_dir_group_tags = tags;
+                batch_prefetched = streams;
+            }
+
+            // 文件名预留（hiro 3973-3993）：重复名在 dispatch 前分配。
+            let mut targets: Vec<PathBuf> = Vec::with_capacity(queue.len());
+            if batch_needs_stream_tags {
+                targets = vec![out_dir.clone(); queue.len()];
+            } else {
+                for (index, item) in queue.iter().enumerate() {
+                    let naming_track = batch_naming_track(
+                        item.track_meta.as_ref(),
+                        &item.adam_id,
+                        &item.track_kind,
+                    );
+                    let item_playlist = item.item_kind == "playlist";
+                    let item_template = if item_playlist && options.name_template.is_none() {
+                        options
+                            .playlist_name_template
+                            .as_deref()
+                            .unwrap_or(DEFAULT_PLAYLIST_NAME_TEMPLATE)
+                    } else {
+                        validated.name_template
+                    };
+                    targets.push(unique_batch_target(
+                        &queue_dirs[index],
+                        &naming_track,
+                        item_template,
+                        &mut used_names.borrow_mut(),
+                        &BatchTargetOptions {
+                            playlist_index: item.playlist_index,
+                            playlist_name: if item_playlist && !item.playlist_title.is_empty() {
+                                Some(item.playlist_title.as_str())
+                            } else {
+                                None
+                            },
+                            playlist_artist: None,
+                            codec: None,
+                            quality: None,
+                            explicit_tag: validated.explicit_tag,
+                            clean_tag: validated.clean_tag,
+                            apple_master_tag: validated.apple_master_tag,
+                        },
+                    )?);
+                }
+            }
+            if options.overwrite && !batch_needs_stream_tags {
+                ctx.cover_positions = targets
+                    .iter()
+                    .enumerate()
+                    .map(|(pos, path)| (path.clone(), pos as i64))
+                    .collect::<HashMap<_, _>>();
+            }
+
+            // 顺序队列循环（hiro `_run_song_jobs` 顺序路径 + `_run_queue_item`）。
+            for (index, item) in queue.iter().enumerate() {
+                self.renew_lease_if_needed(&mut ctx, Some(&item.adam_id))?;
+                let pos = index + 1;
+                let title = item
+                    .track_meta
+                    .as_ref()
+                    .map(|track| track.title.clone())
+                    .unwrap_or_default();
+                let item_playlist = item.item_kind == "playlist";
+                // 解析器闭包在 if/else 块外仍被使用（base_options.target_resolver），
+                // 模板相关局部量必须先于块声明。
+                let item_template = if item_playlist && options.name_template.is_none() {
+                    options
+                        .playlist_name_template
+                        .as_deref()
+                        .unwrap_or(DEFAULT_PLAYLIST_NAME_TEMPLATE)
+                } else {
+                    validated.name_template
+                };
+                let item_playlist_name = if item_playlist && !item.playlist_title.is_empty() {
+                    Some(item.playlist_title.as_str())
+                } else {
+                    None
+                };
+                let item_playlist_index = item.playlist_index;
+                let resolved_holder = RefCell::new(Vec::new());
+                let mut resolver: Option<Box<TargetResolver<'_>>> = None;
+                let target_path: &Path = if batch_needs_stream_tags {
+                    log.info(&format!(
+                        "track {}/{}: id={}{}",
+                        pos,
+                        queue.len(),
+                        item.adam_id,
+                        if title.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" title={title:?}")
+                        },
+                    ));
+                    // 非 move 闭包：共享借用（RefCell 内部可变性保证 Fn）。
+                    let closure = |codec_tag: &str,
+                                    quality_tag: &str,
+                                    resolved_track: Option<&CatalogTrack>| 
+                        -> Result<PathBuf> {
+                        let naming_track = batch_naming_track(
+                            resolved_track.or(item.track_meta.as_ref()),
+                            &item.adam_id,
+                            &item.track_kind,
+                        );
+                        let (dir_codec, dir_quality) = batch_group_keys[index]
+                            .as_deref()
+                            .and_then(|key| batch_dir_group_tags.get(key))
+                            .map(|(codec, quality)| (codec.as_str(), quality.as_str()))
+                            .unwrap_or((codec_tag, quality_tag));
+                        let track_dir = track_output_dir(
+                            &out_dir,
+                            &naming_track,
+                            &item.item_kind,
+                            &TrackDirOptions {
+                                is_default: is_default_layout,
+                                dir_template: validated.dir_template,
+                                playlist_dir_template: validated.playlist_dir_template,
+                                disc_dir_template: validated.disc_dir_template,
+                                playlist_name: item_playlist_name,
+                                playlist_artist: None,
+                                codec: Some(dir_codec),
+                                quality: Some(dir_quality),
+                                explicit_tag: validated.explicit_tag,
+                                clean_tag: validated.clean_tag,
+                                apple_master_tag: validated.apple_master_tag,
+                            },
+                        )?;
+                        let resolved = unique_batch_target(
+                            &track_dir,
+                            &naming_track,
+                            item_template,
+                            &mut used_names.borrow_mut(),
+                            &BatchTargetOptions {
+                                playlist_index: item_playlist_index,
+                                playlist_name: item_playlist_name,
+                                playlist_artist: None,
+                                codec: Some(codec_tag),
+                                quality: Some(quality_tag),
+                                explicit_tag: validated.explicit_tag,
+                                clean_tag: validated.clean_tag,
+                                apple_master_tag: validated.apple_master_tag,
+                            },
+                        )?;
+                        resolved_holder.borrow_mut().push(resolved.clone());
+                        Ok(resolved)
+                    };
+                    resolver = Some(Box::new(closure));
+                    out_dir.as_path()
+                } else {
+                    log.info(&format!(
+                        "track {}/{}: id={}{} -> {}",
+                        pos,
+                        queue.len(),
+                        item.adam_id,
+                        if title.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" title={title:?}")
+                        },
+                        targets[index].display(),
+                    ));
+                    targets[index].as_path()
+                };
+                let cover_position = if options.overwrite && batch_needs_stream_tags {
+                    Some(index as i64)
+                } else {
+                    None
+                };
+                let base_options = ExecuteTrackOptions {
+                    link: &item.link,
+                    adam_id: &item.adam_id,
+                    target: target_path,
+                    quality: validated.quality,
+                    overwrite: options.overwrite,
+                    track_meta: item.track_meta.clone(),
+                    embed_metadata: options.embed_metadata,
+                    outputs: Some(validated.media_outputs),
+                    artwork_size: options.artwork_size,
+                    artwork_format: validated.artwork_format,
+                    faststart: options.faststart,
+                    concurrency: validated.concurrency,
+                    video_quality: Some(validated.video_quality),
+                    write_track_cover: !item_playlist,
+                    target_resolver: resolver.as_ref().map(|boxed| &**boxed),
+                    prefetched: batch_prefetched.get(&index),
+                    cover_position,
+                };
+                match self.execute_with_fallback(&mut ctx, base_options, validated.quality_priority) {
+                    Ok(result) => succeeded.push(batch_success_payload(
+                        pos,
+                        &item.link.url,
+                        &item.adam_id,
+                        &title,
+                        &result,
+                    )),
+                    Err(error) => {
+                        log.error(&format!(
+                            "track {}/{} failed (id={}): {}",
+                            pos,
+                            queue.len(),
+                            item.adam_id,
+                            error,
+                        ));
+                        let output = resolved_holder
+                            .borrow()
+                            .last()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| target_path.to_string_lossy().into_owned());
+                        failed.push(json!({
+                            "index": pos,
+                            "url": item.link.url,
+                            "adam_id": item.adam_id,
+                            "title": title,
+                            "output": output,
+                            "error_type": match error {
+                                TrackError::Net(_) => "Error",
+                                TrackError::Session(_) => "SessionExpired",
+                            },
+                            "error": error.to_string(),
+                        }));
+                    }
+                }
+            }
+
+            // 流标签批次：逐播放列表集合写封面（hiro 4104-4124）。
+            if batch_needs_stream_tags && !playlist_collections.is_empty() {
+                let mut col_indices: Vec<usize> = playlist_collections.keys().copied().collect();
+                col_indices.sort_unstable();
+                for col_idx in col_indices {
+                    let Some(col_obj) = playlist_collections.get(&col_idx) else {
+                        continue;
+                    };
+                    let mut col_dirs: Vec<PathBuf> = Vec::new();
+                    for item in &succeeded {
+                        let output = item
+                            .get("output")
+                            .and_then(Value::as_str)
+                            .filter(|output| !output.is_empty());
+                        let index = item.get("index").and_then(Value::as_i64);
+                        let (Some(output), Some(index)) = (output, index) else {
+                            continue;
+                        };
+                        if index < 1 || index as usize > queue.len() {
+                            continue;
+                        }
+                        // hiro：`queue_collection_indices[index - 1] == col_idx`。
+                        if queue[(index - 1) as usize].collection_index != Some(col_idx) {
+                            continue;
+                        }
+                        if let Some(parent) = Path::new(output).parent() {
+                            let parent = parent.to_path_buf();
+                            if !col_dirs.contains(&parent) {
+                                col_dirs.push(parent);
+                            }
+                        }
+                    }
+                    let mut playlist_cover: Option<String> = None;
+                    for col_dir in &col_dirs {
+                        if let Some(cover) = write_collection_cover(
+                            col_dir,
+                            col_obj,
+                            &ctx,
+                            validated.media_outputs,
+                            options.artwork_size,
+                            validated.artwork_format,
+                            options.overwrite,
+                        ) {
+                            if playlist_cover.is_none() {
+                                playlist_cover = Some(cover.to_string_lossy().into_owned());
+                            }
+                        }
+                    }
+                    if let Some(cover) = &playlist_cover {
+                        assign_playlist_cover(&mut collections, col_idx, cover);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        let lease_summary = self.stop_lease(&mut ctx)?;
+        loop_result?;
+
+        // station/radio：radio 已降级为后续可选项 → 记失败（hiro 走 run_radio）。
+        for station_link in &station_links {
+            log.error(&format!(
+                "station failed (id={}): radio/station playback is not implemented yet",
+                station_link.resource_id
+            ));
+            failed.push(json!({
+                "url": station_link.url,
+                "adam_id": station_link.resource_id,
+                "title": "",
+                "error_type": "NotImplemented",
+                "error": "radio/station playback is not implemented yet (deferred as optional work)",
+            }));
+        }
+
+        let total_items = succeeded.len() + failed.len();
+        let playlist_path = write_batch_playlist(&out_dir, &succeeded, &ctx);
+        log.info(&format!(
+            "batch done: {}/{} succeeded, {} failed (dir={})",
+            succeeded.len(),
+            total_items,
+            failed.len(),
+            out_dir.display(),
+        ));
+        Ok(json!({
+            "mode": "batch",
+            "source": ctx.normalized_source.as_str(),
+            "inputs": url_list,
+            "collections": collections,
+            "quality": validated.quality,
+            "name_template": validated.name_template,
+            "output_dir": out_dir.to_string_lossy(),
+            "total": total_items,
+            "succeeded_count": succeeded.len(),
+            "failed_count": failed.len(),
+            "succeeded": succeeded,
+            "failed": failed,
+            "concurrency": validated.concurrency,
+            // B3c 顺序执行；B3b 接入 scoped 线程后报真实值。
+            "song_concurrency": 1,
+            "relogged_in": ctx.relogged_in,
+            "precheck": ctx.precheck,
+            "lease": lease_summary.unwrap_or(Value::Null),
+            "playlist": playlist_path,
+            "control_requests": ctx.traced_http.control_requests().iter().map(|request| json!({
+                "method": request.method,
+                "host": request.host,
+                "path": request.path,
+                "status": request.status,
+            })).collect::<Vec<_>>(),
+            "media_request_count": ctx.traced_http.media_request_count(),
+            "fps_cert": ctx.cert_info,
+        }))
+    }
+}
+
+/// 批量队列单项（hiro `queue` 元组 + 并行数组合并为结构体）。
+struct BatchQueueItem {
+    link: StoreLink,
+    adam_id: String,
+    track_meta: Option<CatalogTrack>,
+    /// hiro queue 第 4 元：集合项 = track.kind，单曲 = link.kind（命名用）。
+    track_kind: String,
+    /// hiro `queue_kinds`：集合项 = collection.kind，单曲 = single_kind
+    /// （目录/分组用）。
+    item_kind: String,
+    /// hiro `queue_playlists`（'' = 非播放列表）。
+    playlist_title: String,
+    /// hiro `queue_playlist_indices`。
+    playlist_index: Option<i64>,
+    /// hiro `queue_collection_indices`。
+    collection_index: Option<usize>,
+}
+
+/// hiro `_batch_naming_track`：dispatch-only 元数据即使对 music-video 链接
+/// 也默认按 songs 处理。
+pub fn batch_naming_track(track: Option<&CatalogTrack>, adam_id: &str, kind: &str) -> CatalogTrack {
+    let Some(track) = track else {
+        return CatalogTrack {
+            adam_id: adam_id.to_owned(),
+            kind: kind.to_owned(),
+            ..Default::default()
+        };
+    };
+    if matches!(kind, "music-video" | "music-videos") && track.kind != kind {
+        let mut renamed = track.clone();
+        renamed.kind = kind.to_owned();
+        return renamed;
+    }
+    track.clone()
+}
+
+/// run_batch 的 `'ok'` 载荷（hiro `_run_queue_item` 的 `'ok'`，比单集合
+/// 载荷多 `url`）。
+pub fn batch_success_payload(
+    pos: usize,
+    url: &str,
+    adam_id: &str,
+    title: &str,
+    result: &Value,
+) -> Value {
+    json!({
+        "index": pos,
+        "url": url,
+        "adam_id": adam_id,
+        "title": title,
+        "output": result.get("output"),
+        "bytes": result.get("bytes"),
+        "variant": result.get("variant"),
+        "key_uri": result.get("key_uri"),
+        "metadata_applied": result.get("metadata_applied"),
+        "artwork_embedded": result.get("artwork_embedded"),
+        "artwork_sidecar": result.get("artwork_sidecar"),
+        "lyrics_sidecar": result.get("lyrics_sidecar"),
+        "lyrics_status": result.get("lyrics_status"),
+        "faststart": result.get("faststart"),
+    })
+}
+
+/// hiro：播放列表封面写出后，从更早的集合里移除同一封面（去重），并记到
+/// 当前集合上。
+pub fn assign_playlist_cover(collections: &mut [Value], col_idx: usize, cover: &str) {
+    for previous in collections.iter_mut().take(col_idx) {
+        if previous
+            .get("artwork_sidecar")
+            .and_then(Value::as_str)
+            == Some(cover)
+        {
+            if let Some(map) = previous.as_object_mut() {
+                map.remove("artwork_sidecar");
+            }
+        }
+    }
+    if let Some(map) = collections.get_mut(col_idx).and_then(Value::as_object_mut) {
+        map.insert("artwork_sidecar".to_owned(), json!(cover));
     }
 }
 

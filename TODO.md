@@ -74,7 +74,7 @@
   - [x] `run` 编排 B2（预取）：`prefetch.rs`（`Runtime::prefetch_track_stream` 对照 `_prefetch_track_stream`：subplayback dispatch→master/variant、AMD clock 重试、classic 早退、enhanced-hls token 链；`dir_group_key`/`prefetch_dir_group_tags` 目录组共享 (codec, quality) 标签；接入 `run_collection`（预取流复用 + 目录组标签优先）；7 项对照测试）
   - [x] `run` 编排 B3a（集合封面/playlist 写出）：`write_collection_cover` 对照 `_write_collection_cover`（集合自身 artwork 写 `cover.<ext>` sidecar，无 artwork 不写、xb 保留旧文件、全部失败降级日志）；`write_batch_playlist` 对照 `_write_batch_playlist`（save_playlist 时导出 `playlist.m3u8`，相对路径/文件名回退、title→stem 回退）；接入 `run_collection`（非流标签播放列表循环前写封面、流标签集合聚合 written_dirs 覆盖 summary_dir + 写封面、summary 报 playlist）；9 项对照测试
   - [ ] `run` 编排 B3b（scoped 线程并发 `_run_song_jobs`：需先把 `RunContext` 可变字段内部可变化以跨线程共享，单独评估后落地）
-  - [ ] `run` 编排 B3c（`run_batch` 多 URL 队列 + 逐集合封面）
+  - [x] `run` 编排 B3c（`run_batch` 多 URL 队列，顺序版）：`Runtime::run_batch` 对照 hiro `run_batch`（URL 解析失败/目录解析失败进 failed、全 station 批次跳过预检、station 降级记 NotImplemented、队列分类 station/集合/单曲、目录组预取接入、文件名预留 + 重复名分配、非流标签播放列表队列构造时写封面、流标签批次逐集合封面 + 去重、playlist 导出、summary 报 inputs/collections/playlist）；hiro `prefetch_song_metadata` 未引入（single_track 惰性解析等价）；7 项对照测试
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
 
