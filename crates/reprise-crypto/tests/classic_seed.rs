@@ -231,3 +231,121 @@ fn process_global_account_material_and_cache() {
     assert!(!account_material_bound());
     assert_eq!(resolve_seed_for_sinf2(&sinf2).unwrap(), None);
 }
+
+/// hiro `_make_fake_sinf2` equivalent: a sinf2 with a proper `04 10` IV marker
+/// and a `04 82 01 5c` track block, valid enough for the VM to run on the
+/// synthetic vectors pinned by the crate's unit tests.
+fn fake_sinf2(track_type: u32, header_iv: [u8; 16], sinf_iv: [u8; 16], sinf_body: &[u8]) -> Vec<u8> {
+    assert_eq!(sinf_body.len(), 320);
+    let mut out = vec![0u8; 64];
+    out.extend_from_slice(&[0x04, 0x10]);
+    out.extend_from_slice(&header_iv);
+    out.extend_from_slice(&[0u8; 16]);
+    out.extend_from_slice(&[0x04, 0x82, 0x01, 0x5c]);
+    out.extend_from_slice(&track_type.to_be_bytes());
+    out.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+    out.extend_from_slice(&[0x05, 0x00, 0x00, 0x02]);
+    out.extend_from_slice(&sinf_iv);
+    out.extend_from_slice(sinf_body);
+    out.extend_from_slice(&[0u8; 64]);
+    out
+}
+
+fn pattern(mul: usize, add: usize, len: usize) -> Vec<u8> {
+    (0..len).map(|i| ((i * mul + add) & 0xff) as u8).collect()
+}
+
+#[test]
+fn derive_asset_keys_resolved_plumbing() {
+    use std::cell::RefCell;
+
+    use reprise_crypto::classic::{derive_asset_keys_resolved, SEED_NOT_CONFIGURED};
+
+    // Track routing in resolve_sinf_tracks is driven purely by the sinf track
+    // id, so the sinf2 payload only needs to be non-empty here: the resolver
+    // returns before the VM runs. fake_sinf2 gives a well-formed blob anyway.
+    let video_sinf = fake_sinf2(0x25, [1u8; 16], [2u8; 16], &vec![7u8; 320]);
+    let audio_sinf = fake_sinf2(0x24, [3u8; 16], [4u8; 16], &vec![9u8; 320]);
+    let subtitle_sinf = fake_sinf2(0x23, [5u8; 16], [6u8; 16], &vec![11u8; 320]);
+
+    // Empty entries error before the resolver is ever consulted.
+    let seen = RefCell::new(0usize);
+    let err = derive_asset_keys_resolved(&[], true, true, &|_| {
+        *seen.borrow_mut() += 1;
+        Ok(None)
+    })
+    .unwrap_err();
+    assert_eq!(err.to_string(), "Classic asset contains no sinf2 entries");
+    assert_eq!(*seen.borrow(), 0);
+
+    // The resolver receives each sinf2 blob; None -> hiro's "not configured".
+    let seen_blobs = RefCell::new(Vec::new());
+    let err = derive_asset_keys_resolved(
+        &[(1i32, video_sinf.clone())],
+        true,
+        true,
+        &|bytes| {
+            seen_blobs
+                .borrow_mut()
+                .push(u32::from_be_bytes(bytes[102..106].try_into().unwrap()));
+            Ok(None)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), SEED_NOT_CONFIGURED);
+    assert_eq!(*seen_blobs.borrow(), vec![0x25]);
+
+    // Resolver failures propagate verbatim.
+    let err = derive_asset_keys_resolved(&[(1i32, video_sinf.clone())], true, true, &|_| {
+        Err(reprise_crypto::Error::new("boom"))
+    })
+    .unwrap_err();
+    assert_eq!(err.to_string(), "boom");
+
+    // Subtitle filtering: a subtitle-only asset is resolved when subtitles are
+    // included, and skipped entirely (resolver never consulted) when not.
+    let seen_sub = RefCell::new(Vec::new());
+    let err = derive_asset_keys_resolved(
+        &[(3i32, subtitle_sinf.clone())],
+        true,
+        true,
+        &|bytes| {
+            seen_sub
+                .borrow_mut()
+                .push(u32::from_be_bytes(bytes[102..106].try_into().unwrap()));
+            Ok(None)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), SEED_NOT_CONFIGURED);
+    assert_eq!(*seen_sub.borrow(), vec![0x23]);
+
+    let seen_sub_off = RefCell::new(0usize);
+    let err = derive_asset_keys_resolved(
+        &[(3i32, subtitle_sinf.clone())],
+        true,
+        false,
+        &|_| {
+            *seen_sub_off.borrow_mut() += 1;
+            Ok(None)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "Classic asset had no supported track sinf2 entries");
+    assert_eq!(*seen_sub_off.borrow(), 0);
+
+    // An audio-only asset routes tid=2 to the audio track when is_video=false.
+    let seen_audio = RefCell::new(Vec::new());
+    let _ = derive_asset_keys_resolved(
+        &[(2i32, audio_sinf.clone())],
+        false,
+        true,
+        &|bytes| {
+            seen_audio
+                .borrow_mut()
+                .push(u32::from_be_bytes(bytes[102..106].try_into().unwrap()));
+            Ok(None)
+        },
+    );
+    assert_eq!(*seen_audio.borrow(), vec![0x24]);
+}

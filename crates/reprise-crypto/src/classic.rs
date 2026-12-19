@@ -1517,11 +1517,32 @@ pub fn resolve_sinf_tracks(
     out
 }
 
+/// hiro `_resolve_media_seed`'s "no seed configured" message (kept verbatim so
+/// CLI/GUI users see the same guidance as the reference implementation).
+pub const SEED_NOT_CONFIGURED: &str = "Classic media seed is not configured for this account (provide IC-Info.sids + device.json, <state>/media_d80.bin, or --d80)";
+
+/// Derive AES-128 keys/IVs for every track declared in a Classic asset sinfs
+/// list using one explicit seed for all sinf2 entries (hiro
+/// `derive_asset_keys` without a seed context).
 pub fn derive_asset_keys(
     entries: &[(i32, Vec<u8>)],
     is_video: bool,
     include_subtitles: bool,
     seed: &[u8],
+) -> Result<BTreeMap<String, TrackKeyMaterial>> {
+    derive_asset_keys_resolved(entries, is_video, include_subtitles, &|_| Ok(Some(seed.to_vec())))
+}
+
+/// Like [`derive_asset_keys`], but resolves the 384-byte seed per sinf2 entry
+/// (hiro `derive_asset_keys(..., seed_context=...)`). Account-field seed
+/// derivation depends on per-sinf2 metadata, so a seed context must be asked
+/// for each sinf2 blob; `None` means the account has no usable seed (hiro
+/// raises its "not configured" MediaError in that case).
+pub fn derive_asset_keys_resolved(
+    entries: &[(i32, Vec<u8>)],
+    is_video: bool,
+    include_subtitles: bool,
+    resolve_seed: &dyn Fn(&[u8]) -> Result<Option<Vec<u8>>>,
 ) -> Result<BTreeMap<String, TrackKeyMaterial>> {
     let normalized: Vec<(i32, Vec<u8>)> = entries
         .iter()
@@ -1536,7 +1557,9 @@ pub fn derive_asset_keys(
         if track == "subtitle" && !include_subtitles {
             continue;
         }
-        let (key, iv, steps) = derive_track_key_iv(&sinf2, &track, seed)?;
+        let seed = resolve_seed(&sinf2)?
+            .ok_or_else(|| Error::new(SEED_NOT_CONFIGURED))?;
+        let (key, iv, steps) = derive_track_key_iv(&sinf2, &track, &seed)?;
         results.insert(
             track.clone(),
             TrackKeyMaterial {
