@@ -226,7 +226,7 @@ fn test_link() -> StoreLink {
 
 #[test]
 fn bind_guard_paths_return_false() {
-    let mut runtime = test_runtime(ClassicSeedContext::new(), "guard");
+    let runtime = test_runtime(ClassicSeedContext::new(), "guard");
     let ctx = run_ctx(SBSYNC_GUID, &format!("{}", SBSYNC_DSID));
     let doc = doc_with_bag(&[1, 2, 3]);
 
@@ -240,13 +240,13 @@ fn bind_guard_paths_return_false() {
     seeded
         .set_account_fields(&[0xAB; 16], &[0xCD; 384], &[0xEF; 60])
         .unwrap();
-    let mut seeded_runtime = test_runtime(seeded, "guard-seeded");
+    let seeded_runtime = test_runtime(seeded, "guard-seeded");
     assert!(!seeded_runtime.bind_classic_subkeybag(&doc, Some(&[1, 2, 3]), &ctx));
 }
 
 #[test]
 fn bind_malformed_packet_returns_false() {
-    let mut runtime = test_runtime(ClassicSeedContext::new(), "malformed");
+    let runtime = test_runtime(ClassicSeedContext::new(), "malformed");
     let ctx = run_ctx(SBSYNC_GUID, &format!("{}", SBSYNC_DSID));
     let doc = doc_with_bag(&[1, 2, 3]);
     // 太短（非 628/708）→ decrypt_sbsync 报错 → 警告 + false。
@@ -255,7 +255,7 @@ fn bind_malformed_packet_returns_false() {
 
 #[test]
 fn bind_invalid_mac_returns_false() {
-    let mut runtime = test_runtime(ClassicSeedContext::new(), "bad-mac");
+    let runtime = test_runtime(ClassicSeedContext::new(), "bad-mac");
     // 会话 dsid 与 sbsync 包不匹配 → MAC 校验失败。
     let ctx = run_ctx(SBSYNC_GUID, "1");
     let doc = doc_with_bag(&[9; 32]);
@@ -265,7 +265,7 @@ fn bind_invalid_mac_returns_false() {
 
 #[test]
 fn bind_subkeybag_decrypt_failure_returns_false() {
-    let mut runtime = test_runtime(ClassicSeedContext::new(), "bag-fail");
+    let runtime = test_runtime(ClassicSeedContext::new(), "bag-fail");
     // dsid/mid18 与包匹配（MAC 通过），但 BAG 是为另一份明文封装的 →
     // decrypt_subkeybag HMAC 失败 → 警告 + false。
     let ctx = run_ctx(SBSYNC_GUID, &format!("{}", SBSYNC_DSID));

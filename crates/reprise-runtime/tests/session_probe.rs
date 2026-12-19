@@ -561,7 +561,7 @@ fn test_profile() -> DeviceProfile {
 fn run_precheck_skipped_writes_summary() {
     let dir = temp_dir("run-precheck-skipped");
     let http = RouteMock::new();
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, http.clone(), true);
     let summary = runtime.run_subscription_precheck(&mut ctx).unwrap();
     assert_eq!(bool_field(&summary, "skipped"), Some(true));
@@ -577,7 +577,7 @@ fn run_precheck_skipped_writes_summary() {
 fn run_precheck_authorization_refused_continues_per_track() {
     let dir = temp_dir("run-precheck-refused");
     let http = probe_mock(200, r#"{"errorCode": "5113"}"#);
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, http.clone(), false);
     let summary = runtime.run_subscription_precheck(&mut ctx).unwrap();
     assert_eq!(bool_field(&summary, "ok"), Some(false));
@@ -595,7 +595,7 @@ fn run_precheck_ok_caches_summary() {
         200,
         r#"{"subscriptionStatus": {"music": {"status": "Enabled"}}}"#,
     );
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, http.clone(), false);
     let summary = runtime.run_subscription_precheck(&mut ctx).unwrap();
     assert_eq!(bool_field(&summary, "ok"), Some(true));

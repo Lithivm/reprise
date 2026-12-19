@@ -336,7 +336,7 @@ fn prefetch_subplayback_variant_path() {
             MASTER_URL,
             vec![(200, MASTER_PLAYLIST.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, http.clone());
     let link = store_link("111");
     let options = reprise_runtime::prefetch::PrefetchTrackOptions {
@@ -377,7 +377,7 @@ fn prefetch_amd_retry_once() {
             MASTER_URL,
             vec![(200, MASTER_PLAYLIST.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, http.clone());
     let link = store_link("222");
     let options = reprise_runtime::prefetch::PrefetchTrackOptions {
@@ -405,7 +405,7 @@ fn prefetch_quality_fallback_candidate_index() {
             MASTER_URL,
             vec![(200, MASTER_PLAYLIST_AAC.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, http.clone());
     let link = store_link("333");
     let priority = vec!["aac".to_owned()];
@@ -431,7 +431,7 @@ fn prefetch_classic_early_exit() {
         "subPlaybackDispatch",
         vec![(200, plist_bytes(&dispatch_doc_classic()))],
     );
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, http.clone());
     let link = store_link("444");
     let options = reprise_runtime::prefetch::PrefetchTrackOptions {
@@ -470,7 +470,7 @@ fn prefetch_dir_group_tags_two_tracks_same_album() {
                 (200, MASTER_PLAYLIST.as_bytes().to_vec()),
             ],
         );
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, http.clone());
     let link_a = store_link("555");
     let link_b = store_link("556");
@@ -514,7 +514,7 @@ fn prefetch_dir_group_tags_two_tracks_same_album() {
 fn prefetch_dir_group_tags_single_track_skipped() {
     let dir = temp_dir("single");
     let http = RouteMock::new();
-    let mut runtime = test_runtime(dir.clone(), http.clone());
+    let runtime = test_runtime(dir.clone(), http.clone());
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, http.clone());
     let link = store_link("666");
     let items = vec![PrefetchGroupItem {

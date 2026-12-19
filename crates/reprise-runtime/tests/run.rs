@@ -322,7 +322,7 @@ fn station_url() -> String {
 #[test]
 fn run_station_is_deferred() {
     let dir = temp_dir("run-station");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         url: station_url(),
         ..Default::default()
@@ -334,7 +334,7 @@ fn run_station_is_deferred() {
 #[test]
 fn run_rejects_invalid_quality() {
     let dir = temp_dir("run-quality");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         url: album_url(),
         quality: "bogus".to_owned(),
@@ -347,7 +347,7 @@ fn run_rejects_invalid_quality() {
 #[test]
 fn run_rejects_invalid_name_template() {
     let dir = temp_dir("run-template");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         url: album_url(),
         name_template: Some("{bogus_field}".to_owned()),
@@ -360,7 +360,7 @@ fn run_rejects_invalid_name_template() {
 #[test]
 fn run_rejects_bad_url() {
     let dir = temp_dir("run-url");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         url: "not-a-link".to_owned(),
         ..Default::default()

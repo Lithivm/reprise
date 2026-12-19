@@ -78,7 +78,7 @@ fn station_url() -> String {
 #[test]
 fn run_batch_empty_urls_rejected() {
     let dir = temp_dir("empty");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions::default();
     let error = runtime.run_batch(&[], &options).unwrap_err().to_string();
     assert!(
@@ -91,7 +91,7 @@ fn run_batch_empty_urls_rejected() {
 #[test]
 fn run_batch_invalid_quality_rejected() {
     let dir = temp_dir("quality");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         quality: "bogus".to_owned(),
         ..Default::default()
@@ -109,7 +109,7 @@ fn run_batch_invalid_quality_rejected() {
 #[test]
 fn run_batch_all_stations_recorded_as_failed() {
     let dir = provisioned_dir("stations", "session-guid");
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         store_state: Some(dir.to_string_lossy().into_owned()),
         ..Default::default()
@@ -146,7 +146,7 @@ fn run_batch_invalid_url_recorded_as_failed() {
     let dir = provisioned_dir("invalid", "session-guid");
     // 证书缓存 → ensure_run_certificate 零 HTTP。
     fs::write(dir.join("fps_cert.der"), valid_der()).unwrap();
-    let mut runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
+    let runtime = Runtime::create(&dir.to_string_lossy()).unwrap();
     let options = RunOptions {
         store_state: Some(dir.to_string_lossy().into_owned()),
         skip_precheck: true,

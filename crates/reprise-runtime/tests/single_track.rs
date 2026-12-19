@@ -342,7 +342,7 @@ fn subplayback_without_key_uri_reports_error() {
             "cdn.example/variant",
             vec![(200, MEDIA_PLAYLIST_NO_KEY.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), Arc::clone(&http));
+    let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let link = store_link();
     let target = dir.join("out.m4a");
@@ -378,7 +378,7 @@ fn subplayback_amd_refusal_retries_once_with_synced_clock() {
             "cdn.example/variant",
             vec![(200, MEDIA_PLAYLIST_NO_KEY.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), Arc::clone(&http));
+    let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let link = store_link();
     let target = dir.join("out.m4a");
@@ -399,7 +399,7 @@ fn subplayback_prefetched_doc_skips_dispatch() {
             "cdn.example/variant",
             vec![(200, MEDIA_PLAYLIST_NO_KEY.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), Arc::clone(&http));
+    let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let prefetched = PrefetchedTrack {
         quality: "alac".to_owned(),
@@ -439,7 +439,7 @@ fn subplayback_prefetched_source_mismatch_is_ignored() {
             "cdn.example/variant",
             vec![(200, MEDIA_PLAYLIST_NO_KEY.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), Arc::clone(&http));
+    let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let prefetched = PrefetchedTrack {
         quality: "alac".to_owned(),
@@ -472,7 +472,7 @@ fn subplayback_dispatch_failure_message_includes_diagnosis() {
         "subPlaybackDispatch",
         vec![(200, plist_bytes(&dispatch_doc_no_playlist_with_codes()))],
     );
-    let mut runtime = test_runtime(dir.clone(), Arc::clone(&http));
+    let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::Subplayback, Arc::clone(&http));
     let link = store_link();
     let target = dir.join("out.m4a");
@@ -509,7 +509,7 @@ fn enhanced_hls_acquires_tokens_and_reports_missing_key() {
             "cdn.example/variant",
             vec![(200, MEDIA_PLAYLIST_NO_KEY.as_bytes().to_vec())],
         );
-    let mut runtime = test_runtime(dir.clone(), Arc::clone(&http));
+    let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::EnhancedHls, Arc::clone(&http));
     // 预置 developer token：跳过 apiToken 抓取路径。
     ctx.developer_token = Some("dev-token".to_owned());
