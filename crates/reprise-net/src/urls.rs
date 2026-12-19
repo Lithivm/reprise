@@ -190,18 +190,23 @@ pub fn parse_link(url: &str) -> Result<StoreLink> {
         None => (before_fragment, ""),
     };
     let segments: Vec<&str> = path.trim_matches('/').split('/').filter(|part| !part.is_empty()).collect();
-    let (storefront, kind, resource_id) = match segments.len() {
-        4 => (Some(segments[0]), segments[1], segments[3]),
+    // 标题 slug 是 kind 与 resource_id 之间的可选段（hiro PATH_RE 的 `(?:[^/]+/)?`
+    // 允许任意非 / 字符，如百分号编码的中文专辑名）；其余段仍严格校验。
+    let (storefront, kind, resource_id, title_index) = match segments.len() {
+        4 => (Some(segments[0]), segments[1], segments[3], Some(2)),
         3 => {
             if SUPPORTED_KINDS.contains(&segments[0]) {
-                (None, segments[0], segments[2])
+                (None, segments[0], segments[2], Some(1))
             } else {
-                (Some(segments[0]), segments[1], segments[2])
+                (Some(segments[0]), segments[1], segments[2], None)
             }
         }
         _ => return Err(Error::new(format!("unrecognised store path (path={path})"))),
     };
-    let valid_segment = segments.iter().all(|part| {
+    let valid_segment = segments.iter().enumerate().all(|(index, part)| {
+        if Some(index) == title_index {
+            return !part.is_empty();
+        }
         !part.is_empty()
             && part
                 .bytes()

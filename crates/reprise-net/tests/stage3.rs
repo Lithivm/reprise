@@ -267,6 +267,14 @@ fn urls_parse_store_links() {
     assert_eq!(isrc.kind, "isrc");
     assert_eq!(isrc.resource_id, "USRC17607839");
 
+    // 百分号编码的标题段（hiro 标题 slug 允许任意非 / 字符，如中文专辑名）。
+    let encoded =
+        parse_link(&format!("{base}/cn/album/%E5%8D%81%E7%A8%AE%E5%AE%9D%E7%8E%89/1526052358"))
+            .unwrap();
+    assert_eq!(encoded.kind, "album");
+    assert_eq!(encoded.resource_id, "1526052358");
+    assert_eq!(encoded.storefront.as_deref(), Some("cn"));
+
     assert!(parse_link("https://example.com/us/album/x/1").is_err());
     assert!(parse_link("ftp://music.apple.com/us/album/x/1").is_err());
     assert!(parse_link(&format!("{base}/us/album/x/notanid")).is_err());

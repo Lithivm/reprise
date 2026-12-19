@@ -76,7 +76,12 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
 
     let state =
         opt_or_cfg(args.state.as_ref(), &cfg, "state").unwrap_or_else(|| "state".to_owned());
-    let store_state = opt_or_cfg(args.store_state.as_ref(), &cfg, "store_state");
+    // --store-state 默认同 --state（帮助文本如此承诺，login 亦然）；
+    // 否则 store_profile 拿到 None 会报「Missing dedicated store profile」。
+    let store_state = Some(
+        opt_or_cfg(args.store_state.as_ref(), &cfg, "store_state")
+            .unwrap_or_else(|| state.clone()),
+    );
     let quality = validate_quality(
         &opt_or_cfg(args.quality.as_ref(), &cfg, "quality")
             .unwrap_or_else(|| "alac".to_owned()),
