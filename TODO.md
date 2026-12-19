@@ -89,7 +89,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] `cli.py` / 二进制入口（WP6-1）→ `reprise-cli` crate（lib+bin `reprise`）：clap derive 命令树（run/session/classic/repair-alac/doctor/login/device）、`run` 全集 flag（CLI > 配置 > 默认 优先级）、单 URL→`Runtime::run` / 多 URL 或 `--batch-file`→`Runtime::run_batch`、输出契约（`--json` 完整 JSON / 人类可读摘要 / `-q` 静默，stdout 只承载结果）、语义化退出码（0 成功 / 1 动作失败（含批量有失败项）/ 2 配置与用法错误）、FPS 证书日志、`_format_run_summary` 人类可读摘要。
 - [x] WP6-2（部分）：`session show/check`、`classic derive/decrypt`、`repair-alac`、`login` 接线到已有库函数（`commands/{session,classic,repair_alac,login}.rs`）；错误路径冒烟测试 8 项。`classic media-d80` 留 WP6-3。`login` 支持 TTY 交互登录（无 `--password-file` 且 TTY 时 `rpassword` 隐藏输入密码 + 交互式 2FA 提示，对齐 hiro getpass；非 TTY 保持 stdin/flag 不变，符合「无 TTY 不提示」）。
 - [x] WP6-3（部分）：`classic media-d80`（`commands::classic::media_d80`：`--set` 安装 384/512B seed 校验后写 `<state>/media_d80.bin`；show 诊断动态 IC-Info.sids+device.json → 静态 → env，报告 source/fallback_seed/seed hex）；`tests/binary.rs` 14 项二进制级测试（`CARGO_BIN_EXE_reprise`、stdin 置 null 非交互：version/help→0、无 URL→1、未知命令→2、缺/坏 config→2、session show 缺失→1 / --json 成功→0、derive/repair 缺失→1、login 无密码不挂起→1）。
-- [ ] WP6-3 余项：`--dry-run`/`--list-variants` inspect 模式 —— **推迟**：输出路径规划与 `run_collection`/`run_single` 模板/dir 逻辑深度交织，干净实现需先抽取「规划半段」（风险高）；属打磨特性非核心。
+- [ ] WP6-3 余项：`--dry-run` inspect 模式（`--list-variants` 已决定不做：有链接的用户已在 Apple Music 页面、直接看格式即可） —— **推迟**：输出路径规划与 `run_collection`/`run_single` 模板/dir 逻辑深度交织，干净实现需先抽取「规划半段」（风险高）；属打磨特性非核心。
 - [ ] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线。
   - `device_admin` 库层进度：`show_device`/`list_devices`/`remove_device`（WP5 块 1/2）+ `verify_device` + `export_device`/`import_device_dir`（WP5-2：ADI envelope/tag/解密复用 `import_state_directory`、导出/导入均前后 verify、全离线；17 项集成测试含真实 fixture 解密）。
   - CLI 接线进度：`device list/show/remove`（块 1/2）+ `device verify/export/import`（WP5-2：verify print_json+退出码 0/1、export print_json、import emit_action_output；4 项二进制测试）。
@@ -100,7 +100,7 @@ CLI 设计原则（先定接口再实现）：
   - `--subtitles`/`--duration`/`--limit`：radio 未实现（后续可选），警告后忽略；
   - `--song-concurrency`>1：B3b 并发前恒为串行，警告；
   - BooleanOptionalAction 正形式（如 `--embed-lyrics`）在默认开启时冗余，只保留 `--no-X` 负形式（语义等价）；
-  - `--dry-run`/`--list-variants`：推迟（需抽取 run() 规划半段，见 WP6-3 余项），当前报错。
+  - `--dry-run`：推迟（需抽取 run() 规划半段，见 WP6-3 余项），当前报错；`--list-variants` 已决定不做。
   - 配置回退（CLI > 配置 > 默认）目前仅 `run` 命令完整实现；session/classic/repair-alac/login 直接用 CLI 参数（后续可扩展）。
 
 ### 阶段 7：GPUI 桌面应用
@@ -114,7 +114,7 @@ CLI 设计原则（先定接口再实现）：
 ### 阶段 8：端到端集成与收尾
 - [x] **前置调研（已完成）**：登录与 Apple ID 风控 —— hiro 是唯一完整登录参照（kotone 纯格式层无登录；AppleMusicDecrypt VM + 公共 JWT 不可复用）。hiro 首次登录靠「登录自举」（空 store 目录 + email → 现场供应 ADI）。风控结论：Apple 锁是**临时、非永久封禁**，与登录频率/IP/设备相关；reprised 的 ADI 供应方式较像真实 Android 设备，风险中低。**缓解**：优先备用 Apple ID、可信网络登录、避开 VPN/异常 IP、低请求量、不快速反复登录。**登录一律用户亲自操作**（agent 不经手密码）；状态目录不提交 git。
   - 已知：AppleMusicDecrypt 登录态**不可复用**（账号在 QEMU VM qcow2 里 + 下载用页面抠的公共 JWT + Widevine，与 reprised 的 SAP/ADI 设备身份 + session 不兼容）。
-  - 初始化路径已定：**重启登录自举**（`Runtime::login` → `login_firstboot` 已实现）。首次登录 = `reprise login --email <AppleID>`（用户亲自跑，输密码 + 2FA），成功后写 device.json + session，`run`/E2E 即可用（**E2E 已验证：真实专辑 10/10 下载成功，215 MiB**）。剩余在线特性：`device new`/`slots`/`unbind`、`dry-run`/`--list-variants`、`doctor --net`。
+  - 初始化路径已定：**重启登录自举**（`Runtime::login` → `login_firstboot` 已实现）。首次登录 = `reprise login --email <AppleID>`（用户亲自跑，输密码 + 2FA），成功后写 device.json + session，`run`/E2E 即可用（**E2E 已验证：真实专辑 10/10 下载成功，215 MiB**）。剩余在线特性：`device new`/`slots`/`unbind`、`dry-run`、`doctor --net`（`--list-variants` 已决定不做）。
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件
 
 ## 后续可选（不进当前排期）
