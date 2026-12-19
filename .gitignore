@@ -3,3 +3,7 @@
 
 __pycache__/
 *.pyc
+
+# 本地会话/凭据与下载产物（AGENTS.md：不提交 state/ 与敏感文件）
+state/
+downloads/

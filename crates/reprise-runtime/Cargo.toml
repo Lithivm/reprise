@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+lofty = "0.26"
 reprise-crypto = { path = "../reprise-crypto" }
 reprise-net = { path = "../reprise-net" }
 reprise-auth = { path = "../reprise-auth" }

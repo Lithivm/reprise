@@ -7,6 +7,7 @@ description = "Offline SPC v2/v3 and CKC container toolkit (Rust port of kotone'
 
 [dependencies]
 aes = "0.8"
+base64 = "0.23"
 rand = "0.8"
 rsa = { version = "0.9", features = ["sha2"] }
 sha1 = "0.10"
