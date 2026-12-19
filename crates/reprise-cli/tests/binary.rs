@@ -189,10 +189,20 @@ fn device_show_with_device_json() {
 
 #[test]
 fn device_unimplemented_subcommand_exits_1() {
-    // device new/slots/unbind 尚未实现（需网络）→ 退出 1。
-    let out = run_bin(&["device", "slots"]);
+    // device new/unbind 尚未实现（需网络/有副作用）→ 退出 1；slots 已实现（只读）。
+    let out = run_bin(&["device", "unbind"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr_str(&out).contains("尚未实现"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn device_slots_without_profile_fails_gracefully() {
+    // device slots 已接线：无 store profile 时优雅报错（退出 1），而非「尚未实现」。
+    let dir = temp_dir("device-slots-noprofile");
+    let out = run_bin(&["device", "slots", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr_str(&out);
+    assert!(!stderr.contains("尚未实现"), "{}", stderr);
 }
 
 #[test]

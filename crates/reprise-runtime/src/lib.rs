@@ -6,6 +6,7 @@
 
 pub mod classic_fallback;
 pub mod device_admin;
+pub mod device_remote;
 pub mod doctor;
 pub mod media_finalize;
 pub mod media_outputs;

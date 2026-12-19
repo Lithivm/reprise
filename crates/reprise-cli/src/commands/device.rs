@@ -2,7 +2,7 @@
 //! `device_cli.py` `_device_list`/`_device_show`/`_device_verify`/`_device_export`/`_device_import`）。
 //! 业务逻辑在 `reprise_runtime::device_admin`。
 //!
-//! `device new/slots/unbind` 留待后续（需网络，见 TODO.md）。
+//! `device slots` 已实现（远程槽位查询，只读）；`device new/unbind` 留待后续（见 TODO.md）。
 
 use serde_json::Value;
 
@@ -10,10 +10,12 @@ use reprise_net::error::Result;
 use reprise_runtime::device_admin::{
     export_device, import_device_dir, list_devices, remove_device, show_device, verify_device,
 };
+use reprise_runtime::device_remote::list_device_slots;
+use reprise_runtime::runtime::{CreateOptions, Runtime};
 
 use crate::cli::{
     DeviceExportArgs, DeviceImportArgs, DeviceListArgs, DeviceRemoveArgs, DeviceSelectArgs,
-    DeviceVerifyArgs,
+    DeviceSlotsArgs, DeviceVerifyArgs,
 };
 use crate::output::emit_action_output;
 
@@ -65,6 +67,27 @@ pub fn verify(args: &DeviceVerifyArgs) -> Result<i32> {
     let result = verify_device(target, args.name.as_deref())?;
     print_json(&result);
     Ok(if result["ok"] == Value::Bool(true) { 0 } else { 1 })
+}
+
+/// `reprise device slots`：查看账号绑定的远程设备槽位（hiro `_device_slots`，只读）。
+/// 业务逻辑在 `reprise_runtime::device_remote::list_device_slots`。
+pub fn slots(args: &DeviceSlotsArgs) -> Result<i32> {
+    let runtime = Runtime::create_with(
+        &args.state,
+        &CreateOptions {
+            store_state: args.store_state.as_deref(),
+            backend: "port",
+            ..Default::default()
+        },
+    )?;
+    let local_dirs = [
+        args.store_state.as_deref().map(std::path::Path::new),
+        Some(std::path::Path::new(args.state.as_str())),
+    ];
+    let report =
+        list_device_slots(&runtime, args.store_state.as_deref(), args.full_guid, &local_dirs)?;
+    print_json(&report);
+    Ok(0)
 }
 
 /// `reprise device export`：导出设备身份文件（hiro `_device_export`：print_json）。

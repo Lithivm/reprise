@@ -518,6 +518,20 @@ pub struct DeviceArgs {
     pub command: DeviceCommand,
 }
 
+#[derive(Args, Debug)]
+/// `reprise device slots` 参数：查看账号绑定的远程设备槽位（只读）。
+pub struct DeviceSlotsArgs {
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// Store 状态目录（可选）
+    #[arg(long)]
+    pub store_state: Option<String>,
+    /// 输出完整 guid（默认仅掩码预览）
+    #[arg(long)]
+    pub full_guid: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum DeviceCommand {
     /// 生成新设备身份
@@ -535,7 +549,7 @@ pub enum DeviceCommand {
     /// 移除设备身份
     Remove(DeviceRemoveArgs),
     /// 查看设备槽位
-    Slots,
+    Slots(DeviceSlotsArgs),
     /// 解绑设备
     Unbind(DeviceSelectArgs),
 }

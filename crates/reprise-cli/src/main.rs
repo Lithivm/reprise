@@ -113,6 +113,9 @@ fn run(argv: Vec<String>) -> i32 {
             reprise_cli::cli::DeviceCommand::Import(a) => {
                 reprise_cli::commands::device::import(a, cli.json, quiet)
             }
+            reprise_cli::cli::DeviceCommand::Slots(a) => {
+                reprise_cli::commands::device::slots(a)
+            }
             other => {
                 eprintln!(
                     "error: `device {}` 尚未实现（见 TODO.md 阶段规划）",
@@ -141,7 +144,7 @@ fn device_command_name(command: &reprise_cli::cli::DeviceCommand) -> &'static st
         reprise_cli::cli::DeviceCommand::Verify(_) => "verify",
         reprise_cli::cli::DeviceCommand::Export(_) => "export",
         reprise_cli::cli::DeviceCommand::Remove(_) => "remove",
-        reprise_cli::cli::DeviceCommand::Slots => "slots",
+        reprise_cli::cli::DeviceCommand::Slots(_) => "slots",
         reprise_cli::cli::DeviceCommand::Unbind(_) => "unbind",
     }
 }

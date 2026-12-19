@@ -91,7 +91,7 @@ fn is_uuid36(value: &str) -> bool {
 }
 
 /// 掩码标识符：保留首尾片段（hiro `_mask_identifier`）。标识符均为 ASCII，按字符切片。
-fn mask_identifier(value: &str) -> String {
+pub fn mask_identifier(value: &str) -> String {
     if value.is_empty() {
         return String::new();
     }
