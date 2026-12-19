@@ -248,9 +248,9 @@ pub fn build_signed_actions_payload(
     parts.into_bytes()
 }
 
-fn resolve_bag<H: HttpGet + HttpPost>(client: &mut StoreClient<H>) -> Option<Value> {
-    if let Some(bag) = &client.bag {
-        return Some(bag.clone());
+fn resolve_bag<H: HttpGet + HttpPost>(client: &StoreClient<H>) -> Option<Value> {
+    if let Some(bag) = client.cached_bag() {
+        return Some(bag);
     }
     client.load_bag(None).ok()
 }
@@ -301,8 +301,8 @@ pub fn media_token(document: &Map<String, Value>) -> Result<String> {
 
 /// Request a signed AMP developer `apiToken` via `StoreClient`.
 pub fn exchange_api_token<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
     client_id: &str,
     version: u32,
     bag: Option<&Value>,
@@ -368,8 +368,8 @@ pub fn exchange_api_token<H: HttpGet + HttpPost>(
 
 /// Exchange a developer `assertion` for a `media-user-token` via `StoreClient`.
 pub fn exchange_media_user_token<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
     assertion: &str,
     seconds: f64,
     bundle_id: &str,
@@ -459,8 +459,8 @@ pub fn request_developer_token<H: HttpGet + HttpPost>(
 
 /// Acquire both the AMP developer API token and media-user token in sequence.
 pub fn acquire_amp_tokens<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
     seconds: Option<f64>,
     client_id: &str,
     version: u32,
@@ -690,8 +690,8 @@ pub fn fetch_fps_certificate<H: HttpGet>(
 
 /// Acquire and unwrap the FairPlay content key for `key_uri` and `adam_id`.
 pub fn request_ckc<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
     key_uri: &str,
     adam_id: &str,
     cert_der: &[u8],

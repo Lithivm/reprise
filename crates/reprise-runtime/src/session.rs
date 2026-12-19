@@ -1817,7 +1817,7 @@ pub fn check_session_online(
         store_session.user_agent.clone()
     };
     let clock_for_client = Arc::clone(&clock);
-    let mut client = match profile {
+    let client = match profile {
         Some(profile) => StoreClient::from_profile(
             budget,
             profile,
@@ -1929,7 +1929,7 @@ impl Default for PrecheckOptions {
 /// `max_requests` 限制）。会话过期仅从 SESSION_EXPIRED_CODES/401/403 判定；
 /// 播放拒绝（5113/3077/3046/3006）作为明确的授权错误上报，而非过期登录。
 pub fn precheck_subscription<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
+    client: &StoreClient<H>,
     session: &mut StoreSession,
     options: &PrecheckOptions,
 ) -> Value {

@@ -99,7 +99,7 @@ where
 /// proofs and storefront), requested over the raw HTTP layer.
 pub fn open_sap_via_port(
     http: &dyn HttpAll,
-    client: &mut StoreClient<TracedHttp>,
+    client: &StoreClient<TracedHttp>,
     platform: &str,
 ) -> Result<SapSession> {
     let bag = client.load_bag(None)?;

@@ -589,8 +589,8 @@ pub struct StoreClient<H> {
     pub user_agent: String,
     pub protocol: String,
     pub bag_url: String,
-    pub bag: Option<Value>,
-    pub storefront: String,
+    pub bag: Mutex<Option<Value>>,
+    pub storefront: Mutex<String>,
 }
 
 impl<H: HttpGet + HttpPost> StoreClient<H> {
@@ -607,8 +607,8 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
             user_agent: DEFAULT_AGENT.to_owned(),
             protocol: "android_amp".to_owned(),
             bag_url: STORE_BAG_URL.to_owned(),
-            bag: None,
-            storefront: DEFAULT_STOREFRONT.to_owned(),
+            bag: Mutex::new(None),
+            storefront: Mutex::new(DEFAULT_STOREFRONT.to_owned()),
         }
     }
 
@@ -670,6 +670,26 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
         lock_mutex(&self.sap).is_some()
     }
 
+    /// Cached store URL bag, if already loaded.
+    pub fn cached_bag(&self) -> Option<Value> {
+        lock_mutex(&self.bag).as_ref().cloned()
+    }
+
+    /// Replace the cached store URL bag (tests and explicit preloads).
+    pub fn set_bag(&self, bag: Value) {
+        *lock_mutex(&self.bag) = Some(bag);
+    }
+
+    /// Current storefront header value.
+    pub fn storefront_value(&self) -> String {
+        lock_mutex(&self.storefront).clone()
+    }
+
+    /// Replace the storefront header value.
+    pub fn set_storefront(&self, storefront: String) {
+        *lock_mutex(&self.storefront) = storefront;
+    }
+
     pub fn with_clock<F>(mut self, clock: F) -> Self
     where
         F: Fn() -> f64 + Send + Sync + 'static,
@@ -710,10 +730,9 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
         let storefront = self
             .profile
             .as_ref()
-            .map(|profile| profile.storefront.as_str())
+            .map(|profile| profile.storefront.clone())
             .filter(|value| !value.is_empty())
-            .unwrap_or(self.storefront.as_str())
-            .to_owned();
+            .unwrap_or_else(|| lock_mutex(&self.storefront).clone());
         let (locale, _) = storefront_region(Some(&storefront), "en_US");
         let separator = if self.bag_url.contains('?') { "&" } else { "?" };
         format!(
@@ -725,9 +744,9 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
     }
 
     /// Fetch and cache the store URL bag dictionary and storefront identifier.
-    pub fn load_bag(&mut self, extra_headers: Option<&BTreeMap<String, String>>) -> Result<Value> {
-        if let Some(bag) = &self.bag {
-            return Ok(bag.clone());
+    pub fn load_bag(&self, extra_headers: Option<&BTreeMap<String, String>>) -> Result<Value> {
+        if let Some(bag) = lock_mutex(&self.bag).as_ref().cloned() {
+            return Ok(bag);
         }
         let mut headers = BTreeMap::new();
         headers.insert("User-Agent".to_owned(), self.user_agent.clone());
@@ -758,17 +777,18 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
         {
             bag = bag["urlBag"].clone();
         }
-        self.storefront = storefront_from_bag(&bag);
-        self.bag = Some(bag.clone());
+        *lock_mutex(&self.storefront) = storefront_from_bag(&bag);
+        *lock_mutex(&self.bag) = Some(bag.clone());
         Ok(bag)
     }
 
     /// Build default store request headers with storefront, AMD proofs and a locale-matched language.
     pub fn base_headers(&self) -> Result<BTreeMap<String, String>> {
+        let storefront = lock_mutex(&self.storefront).clone();
         let locale = if self.protocol == "windows" {
             "en_US"
         } else {
-            storefront_region(Some(&self.storefront), "en_US").0
+            storefront_region(Some(&storefront), "en_US").0
         };
         let mut headers = BTreeMap::new();
         headers.insert("User-Agent".to_owned(), self.user_agent.clone());
@@ -780,7 +800,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
             "Accept-Language".to_owned(),
             locale.replace('_', "-"),
         );
-        headers.insert("X-Apple-Store-Front".to_owned(), self.storefront.clone());
+        headers.insert("X-Apple-Store-Front".to_owned(), storefront);
         if !self.machine_id_header.is_empty() {
             headers.insert("X-Apple-AMD-M".to_owned(), self.machine_id_header.clone());
         }
@@ -993,7 +1013,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
                 if storefront.is_empty() {
                     storefront = header(&response.headers, "x-apple-store-front");
                     if storefront.is_empty() {
-                        storefront = self.storefront.clone();
+                        storefront = lock_mutex(&self.storefront).clone();
                     }
                 }
                 break StoreSession {
@@ -1015,9 +1035,9 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
                 && failure.is_empty()
                 && error_code.is_empty()
                 && !next_storefront.is_empty()
-                && next_storefront != self.storefront
+                && next_storefront != *lock_mutex(&self.storefront)
             {
-                self.storefront = next_storefront;
+                *lock_mutex(&self.storefront) = next_storefront;
                 storefront_switched = true;
                 code.clear();
                 continue;
@@ -1063,12 +1083,10 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
     ) -> Result<HttpResponse> {
         let mut url = url.to_owned();
         if !url.contains("://") {
-            let bag = self
-                .bag
-                .as_ref()
-                .ok_or_else(|| {
-                    Error::new("store bag not loaded; preload the bag before requesting relative endpoints")
-                })?;
+            let bag_guard = lock_mutex(&self.bag);
+            let bag = bag_guard.as_ref().ok_or_else(|| {
+                Error::new("store bag not loaded; preload the bag before requesting relative endpoints")
+            })?;
             let target = bag
                 .get(&url)
                 .and_then(Value::as_str)

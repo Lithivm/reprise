@@ -1432,8 +1432,8 @@ pub fn login_windows_store_with_pet<'a, H: HttpGet + HttpPost>(
         } else {
             bag
         };
-        client.bag = Some(resolved.clone());
-        client.storefront = storefront_from_bag(&resolved);
+        client.set_bag(resolved.clone());
+        client.set_storefront(storefront_from_bag(&resolved));
         resolved
     } else {
         let bag_headers = build_windows_store_headers(
@@ -1612,7 +1612,7 @@ pub fn login_windows_store_with_pet<'a, H: HttpGet + HttpPost>(
             if storefront.is_empty() {
                 storefront = header(&response.headers, "x-apple-store-front");
                 if storefront.is_empty() {
-                    storefront = client.storefront.clone();
+                    storefront = client.storefront_value();
                 }
             }
             let session = StoreSession {

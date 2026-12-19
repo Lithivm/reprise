@@ -222,7 +222,7 @@ fn full_token_chain_signs_api_token_and_skips_signature_for_amp_token() {
         .with_signer(Box::new(StubSap {
             signed: signed.clone(),
         }));
-    client.bag = Some(token_bag());
+    client.set_bag(token_bag());
     let mut session = make_session();
     let tokens = acquire_amp_tokens(
         &mut client,
@@ -268,7 +268,7 @@ fn full_token_chain_signs_api_token_and_skips_signature_for_amp_token() {
 fn token_exchange_errors_surface_status_and_refusal() {
     let http = MockHttp::new(|_| response(401, br#"{"status":"verificationFailure"}"#.to_vec()));
     let mut client = StoreClient::new(http).with_guid("G").with_otp_header(|| "O".to_owned());
-    client.bag = Some(json!({"sf-api-token-service-url": SF_API_TOKEN_BASE_URL}));
+    client.set_bag(json!({"sf-api-token-service-url": SF_API_TOKEN_BASE_URL}));
     let mut session = make_session();
     let error = exchange_api_token(&mut client, &mut session, CLIENT_ID, 1, None)
         .unwrap_err()
@@ -285,7 +285,7 @@ fn token_exchange_errors_surface_status_and_refusal() {
         )
     });
     let mut client = StoreClient::new(http).with_guid("G").with_otp_header(|| "O".to_owned());
-    client.bag = Some(json!({"createMusicToken": AMP_TOKEN_URL}));
+    client.set_bag(json!({"createMusicToken": AMP_TOKEN_URL}));
     let error = exchange_media_user_token(
         &mut client,
         &mut session,
