@@ -8,3 +8,4 @@ pub mod media_outputs;
 pub mod port;
 pub mod runtime;
 pub mod session;
+pub mod traced_http;

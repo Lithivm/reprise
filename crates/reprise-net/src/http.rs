@@ -70,6 +70,12 @@ pub trait HttpStream: Send + Sync {
     ) -> std::result::Result<u64, HttpError>;
 }
 
+/// Convenience super-trait bundling GET/POST/stream so a client can be held as
+/// a single `Arc<dyn HttpAll>` (e.g. by the run context's traced wrapper).
+pub trait HttpAll: HttpGet + HttpPost + HttpStream {}
+
+impl<T: HttpGet + HttpPost + HttpStream + ?Sized> HttpAll for T {}
+
 impl<T: HttpGet + ?Sized> HttpGet for &T {
     fn get(
         &self,

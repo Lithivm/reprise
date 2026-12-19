@@ -31,6 +31,14 @@ impl Clock {
         *self.offset.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Force the clock offset (hiro's `clock.offset = ...`). Used by the run
+    /// context's traced HTTP layer to restore the last authoritative offset
+    /// after a failed or non-authoritative response.
+    pub fn set_offset(&self, offset: f64) {
+        let mut guard = self.offset.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = offset;
+    }
+
     /// Current estimated server Unix timestamp in seconds.
     pub fn now(&self) -> f64 {
         unix_now() + self.offset()
