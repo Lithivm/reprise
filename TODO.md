@@ -122,3 +122,4 @@ CLI 设计原则（先定接口再实现）：
 - [ ] radio 功能：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、
       `runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。
       不阻塞 CLI 主路径；CLI 的 `radio` 子命令可后补。
+- [ ] **高性能本地播放器（远期构想，仅记录、不排期）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。工作量巨大（甚至超过整个 hiro 系下载），属遥遥无期的未来工程；播放功能本身「以后再议」，暂不排期。
