@@ -116,7 +116,7 @@ CLI 设计原则（先定接口再实现）：
   - 已知：AppleMusicDecrypt 登录态**不可复用**（账号在 QEMU VM qcow2 里 + 下载用页面抠的公共 JWT + Widevine，与 reprised 的 SAP/ADI 设备身份 + session 不兼容）。
   - 初始化路径已定：**重启登录自举**（`Runtime::login` → `login_firstboot` 已实现）。首次登录 = `reprise login --email <AppleID>`（用户亲自跑，输密码 + 2FA），成功后写 device.json + session，`run`/E2E 即可用（**E2E 已验证：真实专辑 10/10 下载成功，215 MiB**）。剩余在线特性（device 远程三件 + `doctor --net` **已确认要做**）：`device new`/`slots`/`unbind`、`doctor --net`；`--dry-run` 推迟、`--list-variants` 已决定不做。
 - [ ] **多并发下载停滞问题（搁置，最后处理）**：E2E（3 首专辑）`--song-concurrency 4` 与 `1` 均在 `ckc: acquired` 后卡死、零字节落盘、300s 超时 → **非并发 bug**（串行路径同样卡）；API（dispatch/master/media/ckc）全部成功，仅 segment 下载（CDN，与 API 不同服务器）卡死。疑为 CDN 限速涓流（`timeout_per_read(60s)` 对「每次 read 都能读到一点」不触发）。**已做缓解**：默认 `song_concurrency` 降回 1（串行），并发代码保留不启用。排查方向：① 加「整首下载」看门狗 timeout（把静默卡死变报错、兼助定位）；② 换时段重试看是否临时限速自愈；③ 复查 segment 下载路径有无 B3b 引入问题。
-- [ ] 端到端集成测试与收尾；全部完成后删除本文件
+- [ ] 端到端集成测试与收尾
 
 ## 后续可选（不进当前排期）
 - [ ] radio 功能：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、
