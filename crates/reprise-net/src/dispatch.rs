@@ -708,6 +708,46 @@ fn non_empty_str(value: &str) -> Option<&str> {
     }
 }
 
+/// POST `subPlaybackDispatch` and return `(document, sbsync_packet)`
+/// (hiro `subplayback.dispatch_document_with_sbsync`).
+///
+/// The sbsync packet is built from the store profile + session (708 bytes, or
+/// the 628-byte bootstrap packet when `bootstrap`) and base64-encoded into the
+/// dispatch body. The raw packet is returned so the classic-fallback path can
+/// bind it later. `effective_guid` is the first non-empty of
+/// `guid` / profile guid / session guid (hiro `guid or profile.guid or
+/// session.guid`).
+pub fn dispatch_document_with_sbsync(
+    client: &dyn HttpPost,
+    identity: &SbsyncIdentity<'_>,
+    adam_id: &str,
+    kbsync: &[u8],
+    sync_type: i64,
+    guid: Option<&str>,
+    bootstrap: bool,
+) -> Result<(Value, Vec<u8>)> {
+    let machine_id18 = machine_id18_from_guid(identity.profile_guid)?;
+    let options = SbsyncOptions {
+        bootstrap,
+        ..SbsyncOptions::default()
+    };
+    let packet = generate_sbsync(
+        identity.session_dsid,
+        sync_type as u64,
+        identity.profile_data,
+        &machine_id18,
+        &options,
+    )?;
+    let sbsync = BASE64_STANDARD.encode(&packet);
+    let effective_guid = non_empty_str(guid.unwrap_or(""))
+        .or_else(|| non_empty_str(identity.profile_guid))
+        .or_else(|| non_empty_str(identity.session_guid))
+        .unwrap_or("");
+    let document =
+        request_sub_playback_dispatch(client, effective_guid, adam_id, kbsync, &sbsync, false)?;
+    Ok((document, packet))
+}
+
 fn effective_lease_guid<'a>(
     identity: &'a SbsyncIdentity<'a>,
     override_guid: Option<&'a str>,

@@ -6,11 +6,11 @@ use plist::Value;
 use reprise_crypto::sbsync::{decrypt_sbsync, machine_id18_from_guid};
 use reprise_net::dispatch::{
     build_dispatch_body, build_lease_body, diagnose_dispatch_document, dispatch_ckc,
-    dispatch_hls_playlist_url, dispatch_playlist_url, format_dispatch_failure,
-    is_amd_clock_retryable, key_bag, lease_renew, lease_start, lease_stop,
-    request_lease_dispatch, request_sub_playback_dispatch, validate_lease_document,
+    dispatch_document_with_sbsync, dispatch_hls_playlist_url, dispatch_playlist_url,
+    format_dispatch_failure, is_amd_clock_retryable, key_bag, lease_renew, lease_start,
+    lease_stop, request_lease_dispatch, request_sub_playback_dispatch, validate_lease_document,
     DispatchBodyOptions, LeaseRequestOptions, LeaseState, SbsyncIdentity, DISPATCH_URL,
-    LEASE_ACTION_START, SYNC_TYPE_LEASE,
+    LEASE_ACTION_START, SYNC_TYPE_LEASE, SYNC_TYPE_TRACK,
 };
 use reprise_net::error::service_error_hint;
 use reprise_net::http::{HttpError, HttpPost, HttpResponse};
@@ -718,4 +718,138 @@ fn lease_requests_surface_rejections_and_bad_identity() {
     .unwrap();
     let body = request_json(&client.calls.lock().unwrap()[0]);
     assert_eq!(body["guid"], "override-guid");
+}
+
+// ---- dispatch_document_with_sbsync ----
+
+fn dispatch_reply_with_playlist() -> Vec<u8> {
+    plist_bytes(&dict(vec![
+        ("status", Value::Integer(0.into())),
+        (
+            "songList",
+            Value::Array(vec![dict(vec![(
+                "playlistUrl",
+                Value::String("https://play.itunes.apple.com/master.m3u8".into()),
+            )])]),
+        ),
+    ]))
+}
+
+fn sbsync_identity<'a>(profile_data: &'a [u8]) -> SbsyncIdentity<'a> {
+    SbsyncIdentity {
+        profile_guid: LEASE_GUID,
+        profile_data,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    }
+}
+
+#[test]
+fn dispatch_document_with_sbsync_returns_doc_and_packet() {
+    let profile_data = lease_profile_data();
+    let identity = sbsync_identity(&profile_data);
+    let client = MockPost::new(200, dispatch_reply_with_playlist());
+
+    let (document, packet) = dispatch_document_with_sbsync(
+        &client,
+        &identity,
+        "6806126921",
+        &[],
+        SYNC_TYPE_TRACK,
+        None,
+        false,
+    )
+    .unwrap();
+
+    assert!(document.as_dictionary().is_some());
+    assert_eq!(packet.len(), 708, "non-bootstrap sbsync packet is 708 bytes");
+
+    // The request body carries the base64 sbsync + the profile guid.
+    let calls = client.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let body = parse_plist(&calls[0].2);
+    let map = body.as_dictionary().expect("dispatch body is a plist dictionary");
+    let encoded = map.get("sbsync").and_then(Value::as_string).expect("sbsync field");
+    assert_eq!(BASE64_STANDARD.decode(encoded).unwrap(), packet);
+    let guid = map.get("guid").and_then(Value::as_string).expect("guid field");
+    assert_eq!(guid, LEASE_GUID);
+
+    // The packet decrypts to the expected identity (sync type, dsid, mid60).
+    let machine_id18 = machine_id18_from_guid(LEASE_GUID).unwrap();
+    let decrypted = decrypt_sbsync(&packet, LEASE_DSID, &machine_id18).unwrap();
+    assert!(decrypted.mac_ok && decrypted.header_ok);
+    assert_eq!(decrypted.tlvs[0].val, (SYNC_TYPE_TRACK as u32).to_be_bytes());
+    assert_eq!(decrypted.tlvs[1].val, LEASE_DSID.to_be_bytes());
+    assert_eq!(decrypted.tlvs[6].val, profile_data);
+}
+
+#[test]
+fn dispatch_document_with_sbsync_bootstrap_packet_is_628() {
+    let profile_data = lease_profile_data();
+    let identity = sbsync_identity(&profile_data);
+    let client = MockPost::new(200, dispatch_reply_with_playlist());
+
+    let (_, packet) = dispatch_document_with_sbsync(
+        &client,
+        &identity,
+        "6806126921",
+        &[],
+        SYNC_TYPE_TRACK,
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(packet.len(), 628, "bootstrap sbsync packet is 628 bytes");
+}
+
+#[test]
+fn dispatch_document_with_sbsync_explicit_guid_wins() {
+    let profile_data = lease_profile_data();
+    let identity = sbsync_identity(&profile_data);
+    let client = MockPost::new(200, dispatch_reply_with_playlist());
+
+    dispatch_document_with_sbsync(
+        &client,
+        &identity,
+        "6806126921",
+        &[],
+        SYNC_TYPE_TRACK,
+        Some("explicit-guid"),
+        false,
+    )
+    .unwrap();
+    let calls = client.calls.lock().unwrap();
+    let body = parse_plist(&calls[0].2);
+    let guid = body
+        .as_dictionary()
+        .unwrap()
+        .get("guid")
+        .and_then(Value::as_string)
+        .unwrap();
+    assert_eq!(guid, "explicit-guid");
+}
+
+#[test]
+fn dispatch_document_with_sbsync_empty_profile_guid_errors() {
+    // machine_id18_from_guid rejects an empty guid, so dispatch fails before
+    // the request is made (mirrors hiro, where build_sbsync errors first).
+    let profile_data = lease_profile_data();
+    let identity = SbsyncIdentity {
+        profile_guid: "",
+        profile_data: &profile_data,
+        session_dsid: LEASE_DSID,
+        session_guid: "session-guid",
+    };
+    let client = MockPost::new(200, dispatch_reply_with_playlist());
+    let result = dispatch_document_with_sbsync(
+        &client,
+        &identity,
+        "6806126921",
+        &[],
+        SYNC_TYPE_TRACK,
+        None,
+        false,
+    );
+    assert!(result.is_err());
+    assert!(client.calls.lock().unwrap().is_empty(), "no request should be sent");
 }

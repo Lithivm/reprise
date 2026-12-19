@@ -8,8 +8,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reprise_auth::adi_state::PROFILE_STORE;
-use reprise_runtime::run_context::{normalize_run_source, PrepareRunContextOptions, RunSource};
+use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
+use reprise_auth::profile::DeviceProfile;
+use reprise_auth::store::{CookieJar, StoreSession};
+use reprise_runtime::run_context::{
+    normalize_run_source, sbsync_identity, PrepareRunContextOptions, RunSource,
+};
 use reprise_runtime::runtime::Runtime;
 use serde_json::{json, Value};
 
@@ -249,4 +253,56 @@ fn prepare_rejects_unknown_source() {
         .expect("expected an error")
         .to_string();
     assert!(err.contains("unknown playback source"), "got: {err}");
+}
+
+// ---- sbsync_identity ----
+
+fn test_session(dsid: &str) -> StoreSession {
+    StoreSession {
+        guid: "session-guid".to_owned(),
+        user_agent: String::new(),
+        machine_id: String::new(),
+        storefront: "143441-1,29".to_owned(),
+        cookies: CookieJar::new(),
+        account: json!({"dsPersonId": dsid}),
+    }
+}
+
+fn test_profile() -> DeviceProfile {
+    DeviceProfile::new(
+        "android",
+        "profile-guid",
+        StateBody {
+            profile: PROFILE_STORE,
+            profile_data: vec![7u8; 60],
+            secondary: vec![0u8; 272],
+            encrypted_seed: vec![0u8; 32],
+            extra_data: vec![0u8; 8],
+            option: None,
+        },
+    )
+}
+
+#[test]
+fn sbsync_identity_reads_profile_and_session() {
+    let profile = test_profile();
+    let session = test_session("12345678901");
+    let identity = sbsync_identity(&profile, &session).unwrap();
+    assert_eq!(identity.profile_guid, "profile-guid");
+    assert_eq!(identity.profile_data, vec![7u8; 60]);
+    assert_eq!(identity.session_dsid, 12345678901);
+    assert_eq!(identity.session_guid, "session-guid");
+}
+
+#[test]
+fn sbsync_identity_requires_numeric_dsid() {
+    let profile = test_profile();
+    assert!(
+        sbsync_identity(&profile, &test_session("")).is_err(),
+        "empty dsid must error"
+    );
+    assert!(
+        sbsync_identity(&profile, &test_session("not-a-number")).is_err(),
+        "non-numeric dsid must error"
+    );
 }

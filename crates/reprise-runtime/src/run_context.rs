@@ -16,7 +16,8 @@ use reprise_auth::live::token::{is_api_token_fresh, DEFAULT_TOKEN_EXPIRY_SKEW};
 use reprise_auth::profile::DeviceProfile;
 use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_net::dispatch::{
-    LeaseState, LeaseSummary, DEFAULT_LEASE_RENEW_BUFFER_SECONDS,
+    dispatch_document_with_sbsync, SbsyncIdentity, LeaseState, LeaseSummary,
+    DEFAULT_LEASE_RENEW_BUFFER_SECONDS, SYNC_TYPE_TRACK,
 };
 use reprise_net::error::{Error, Result};
 use reprise_net::http::HttpAll;
@@ -146,6 +147,47 @@ pub struct RunContext {
     pub lease_state: Option<LeaseState>,
     pub lease_summary: Option<LeaseSummary>,
     pub lease_renew_buffer: f64,
+}
+
+/// Build the sbsync identity from a store profile + session (hiro
+/// `_call_dispatch` / `build_sbsync`). The session dsid must be present and
+/// numeric.
+pub fn sbsync_identity<'a>(
+    profile: &'a DeviceProfile,
+    session: &'a StoreSession,
+) -> Result<SbsyncIdentity<'a>> {
+    let dsid = session.dsid().trim().to_owned();
+    if dsid.is_empty() {
+        return Err(Error::new("dsid is required for sbsync generation"));
+    }
+    let session_dsid = dsid.parse::<u64>().map_err(|_| {
+        Error::new(format!("session dsid is not numeric: {dsid}"))
+    })?;
+    Ok(SbsyncIdentity {
+        profile_guid: &profile.guid,
+        profile_data: &profile.state.profile_data,
+        session_dsid,
+        session_guid: &session.guid,
+    })
+}
+
+impl RunContext {
+    /// Call `subPlaybackDispatch` and return `(document, sbsync_packet)`
+    /// (hiro `_call_dispatch`). Builds the sbsync identity from the context's
+    /// store profile + session and routes the request through the traced HTTP
+    /// wrapper (so clock tracking/counting apply).
+    pub fn call_dispatch(&self, adam_id: &str, bootstrap: bool) -> Result<(plist::Value, Vec<u8>)> {
+        let identity = sbsync_identity(&self.store_profile, &self.session)?;
+        dispatch_document_with_sbsync(
+            &self.traced_http,
+            &identity,
+            adam_id,
+            &[],
+            SYNC_TYPE_TRACK,
+            None,
+            bootstrap,
+        )
+    }
 }
 
 impl Runtime {
