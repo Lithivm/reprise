@@ -52,7 +52,7 @@
 
 ### 阶段 5：上层编排与媒体功能
 - [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；在线探测 `check_session_online`/`precheck_subscription`/relogin 就绪待 `backends/port.py` 后补）
-- [ ] `runtime.py`（核心下载流程优先；已移植：Runtime 门面地基（`create`/访问器/store_client/classic_seed_ctx/media_d80 读取器）、`MediaOutputs`、`make_store_client`、`traced_http`（TracedHttp clock 跟踪+请求计数）、`RunContext`/`_prepare_run_context`（source 规范化、store profile、session+AMP token 缓存；enhanced-hls 的 open_sap 与 relogin 回退待补）；`_execute_single_track`/`run` 推进中）
+- [ ] `runtime.py`（核心下载流程优先；已移植：Runtime 门面地基（`create`/访问器/store_client/classic_seed_ctx/media_d80 读取器）、`MediaOutputs`、`make_store_client`、`traced_http`（TracedHttp clock 跟踪+请求计数）、`RunContext`/`_prepare_run_context`（source 规范化、store profile、session+AMP token 缓存）、dispatch building blocks（`call_dispatch`/`dispatch_document_with_sbsync`）、FPS 证书（`ensure_run_certificate`/`resolve_fps_certificate`/`validate_der_certificate`）；enhanced-hls 的 open_sap、relogin 回退、`_execute_single_track`/`run`/classic 回退/双轨/元数据待补）
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
 

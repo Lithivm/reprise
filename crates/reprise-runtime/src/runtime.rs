@@ -7,22 +7,26 @@
 //! (`_prepare_run_context` / `_execute_single_track` / `run`) builds on top of
 //! this foundation and lands in follow-up increments.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use reprise_auth::auth_types::SessionProfile;
+use reprise_auth::live::token::{fetch_fps_certificate, FPS_CERT_URL};
 use reprise_auth::profile::DeviceProfile;
 use reprise_auth::store::{StoreClient, StoreSession, StoreSigner, DEFAULT_AGENT};
 use reprise_crypto::classic_seed::{validate_account_material, ClassicSeedContext};
 use reprise_net::error::{Error, Result};
-use reprise_net::http::UreqClient;
+use reprise_net::http::{HttpGet, UreqClient};
 use reprise_net::log::get_logger;
 use reprise_net::net::Clock;
 
 use crate::port;
+use crate::run_context::RunContext;
 use crate::session::expanduser;
 
 /// hiro `net.DEFAULT_RETRIES`.
@@ -230,6 +234,192 @@ impl Runtime {
             Some(Arc::clone(&self.clock)),
             &self.user_agent,
         )
+    }
+
+    // ---- FPS certificate ----
+
+    /// Ensure the run context carries an FPS certificate, resolving it from
+    /// `cert_path`, the on-disk cache, or the network (hiro
+    /// `_ensure_run_certificate`). Populates `ctx.certificate` / `ctx.cert_info`
+    /// on first use; later calls are no-ops.
+    pub fn ensure_run_certificate(&self, ctx: &mut RunContext) -> Result<()> {
+        if ctx.certificate.is_none() {
+            let (certificate, cert_info) = resolve_fps_certificate(
+                &self.state_dir,
+                &self.user_agent,
+                &self.clock,
+                ctx.cert_path.as_deref(),
+                &ctx.traced_http,
+            )?;
+            if let Some(source) = cert_info.get("source").and_then(Value::as_str) {
+                get_logger("runtime").info(&format!("fps: certificate source={source}"));
+            }
+            ctx.certificate = Some(certificate);
+            ctx.cert_info = Some(cert_info);
+        }
+        Ok(())
+    }
+}
+
+/// Resolve the FPS certificate: an explicit `cert_path`, the cached
+/// `state_dir/fps_cert.der`, or a network fetch (hiro
+/// `_resolve_fps_certificate`). The fetch restores the auth clock offset
+/// afterwards because static CDN responses may carry a stale `Date` header.
+pub fn resolve_fps_certificate<H: HttpGet>(
+    state_dir: &Path,
+    user_agent: &str,
+    clock: &Clock,
+    cert_path: Option<&str>,
+    http: &H,
+) -> Result<(Vec<u8>, Value)> {
+        if let Some(path_str) = cert_path {
+            let path = expanduser(path_str);
+            if !path.is_file() {
+                return Err(Error::new(format!(
+                    "FPS certificate file not found at {}. Pass a valid DER file via --cert <path>, or omit --cert to auto-fetch and cache it.",
+                    path.display()
+                )));
+            }
+            let bytes =
+                fs::read(&path).map_err(|e| Error::new(format!("read {}: {e}", path.display())))?;
+            return Ok((
+                bytes,
+                json!({ "source": "explicit", "path": path.to_string_lossy() }),
+            ));
+        }
+
+        let cache_path = state_dir.join("fps_cert.der");
+        if cache_path.is_file() {
+            let cached = fs::read(&cache_path)
+                .map_err(|e| Error::new(format!("read {}: {e}", cache_path.display())))?;
+            if !cached.is_empty() {
+                return Ok((
+                    cached,
+                    json!({ "source": "cache", "path": cache_path.to_string_lossy() }),
+                ));
+            }
+        }
+
+        let mut headers = BTreeMap::new();
+        if !user_agent.is_empty() {
+            headers.insert("User-Agent".to_owned(), user_agent.to_owned());
+        }
+        let headers = if headers.is_empty() { None } else { Some(headers) };
+
+        // Preserve the auth clock offset across the fetch (hiro's finally).
+        let saved_offset = clock.offset();
+        let fetched = fetch_fps_certificate(http, headers.as_ref());
+        clock.set_offset(saved_offset);
+        let fetched = fetched.map_err(|error| {
+            Error::new(format!(
+                "failed to auto-fetch FPS certificate from {FPS_CERT_URL}: {error}. Place a valid DER certificate manually at {} or pass --cert <path>.",
+                cache_path.display()
+            ))
+        })?;
+        validate_der_certificate(&fetched).map_err(|error| {
+            Error::new(format!(
+                "auto-fetched FPS certificate from {FPS_CERT_URL} is invalid ({error}). Place a valid DER certificate manually at {} or pass --cert <path>.",
+                cache_path.display()
+            ))
+        })?;
+        atomic_write_bytes(&cache_path, &fetched)?;
+        Ok((
+            fetched,
+            json!({ "source": "fetched", "path": cache_path.to_string_lossy() }),
+        ))
+    }
+
+/// Validate that `data` parses as a sequence of ASN.1 DER structures (hiro
+/// `_validate_der_certificate`). Rejects empty payloads, non-SEQUENCE tags,
+/// indefinite-length BER, truncated length headers, and length mismatches.
+pub fn validate_der_certificate(data: &[u8]) -> Result<()> {
+    if data.is_empty() {
+        return Err(Error::new("certificate payload is empty"));
+    }
+    let total = data.len();
+    let mut offset = 0usize;
+    let mut count = 0usize;
+    while offset < total {
+        if offset + 2 > total || data[offset] != 0x30 {
+            return Err(Error::new(format!(
+                "missing ASN.1 DER SEQUENCE tag (0x30) at offset {offset}"
+            )));
+        }
+        let length_byte = data[offset + 1];
+        let header_len: usize;
+        let content_len: usize;
+        if length_byte < 0x80 {
+            header_len = 2;
+            content_len = length_byte as usize;
+        } else if length_byte == 0x80 {
+            return Err(Error::new(format!(
+                "indefinite-length BER encoding is not valid DER at offset {offset}"
+            )));
+        } else {
+            let num_len_bytes = (length_byte & 0x7F) as usize;
+            if num_len_bytes > 4 || offset + 2 + num_len_bytes > total {
+                return Err(Error::new(format!(
+                    "truncated DER length header at offset {offset}"
+                )));
+            }
+            let mut len = 0u64;
+            for &b in &data[offset + 2..offset + 2 + num_len_bytes] {
+                len = (len << 8) | b as u64;
+            }
+            content_len = len as usize;
+            header_len = 2 + num_len_bytes;
+        }
+        if content_len == 0 || offset + header_len + content_len > total {
+            return Err(Error::new(format!(
+                "DER length mismatch at offset {offset} (needs {} bytes, got {total})",
+                offset + header_len + content_len
+            )));
+        }
+        offset += header_len + content_len;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(Error::new("certificate payload contained no DER structures"));
+    }
+    Ok(())
+}
+
+/// Write `data` to `target` atomically (temp file + rename), mirroring hiro
+/// `_write_bytes_atomic`.
+fn atomic_write_bytes(target: &Path, data: &[u8]) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| Error::new(format!("create {}: {e}", parent.display())))?;
+        }
+    }
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "cert".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = target
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!(".{file_name}-{}-{nanos}.tmp", std::process::id()));
+    let mut handle =
+        fs::File::create(&tmp).map_err(|e| Error::new(format!("create {}: {e}", tmp.display())))?;
+    handle
+        .write_all(data)
+        .map_err(|e| Error::new(format!("write {}: {e}", tmp.display())))?;
+    handle
+        .flush()
+        .map_err(|e| Error::new(format!("flush {}: {e}", tmp.display())))?;
+    drop(handle);
+    match fs::rename(&tmp, target) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(Error::new(format!("rename {}: {e}", tmp.display())))
+        }
     }
 }
 
