@@ -1448,6 +1448,8 @@ impl Runtime {
             let song_concurrency = options.song_concurrency.max(1) as usize;
             // hiro `_run_song_jobs` 守卫：lease 启用、song_concurrency<=1 或仅一首 → 串行。
             let concurrent = !options.lease && song_concurrency > 1 && selected.len() > 1;
+            // 回退标记：并发 worker 崩溃（panic）时放弃并发结果，整集合改串行重跑。
+            let mut ran_serial = false;
             if concurrent {
                 let results = Mutex::new(
                     selected.iter().map(|_| None).collect::<Vec<Option<(bool, Value)>>>(),
@@ -1456,29 +1458,52 @@ impl Runtime {
                 let run_one_ref = &run_one;
                 let ctx_shared: &RunContext = ctx;
                 let sem = Arc::new(WorkSemaphore::new(song_concurrency));
+                let any_panicked = Arc::new(Mutex::new(false));
                 std::thread::scope(|scope| {
                     let mut handles = Vec::new();
                     for (pos, track) in selected.iter().enumerate() {
                         let sem = Arc::clone(&sem);
+                        let any_panicked = Arc::clone(&any_panicked);
                         handles.push(scope.spawn(move || {
                             let _permit = sem.acquire();
-                            let (ok, payload) = run_one_ref(pos, track, ctx_shared);
-                            results_ref.lock().unwrap()[pos] = Some((ok, payload));
+                            // catch_unwind：单个 worker 崩溃不炸整轮，仅标记「并发失败」→ 触发串行回退。
+                            let outcome =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    run_one_ref(pos, track, ctx_shared)
+                                }));
+                            match outcome {
+                                Ok((ok, payload)) => {
+                                    results_ref.lock().unwrap()[pos] = Some((ok, payload));
+                                }
+                                Err(_) => {
+                                    *any_panicked.lock().unwrap() = true;
+                                }
+                            }
                         }));
                     }
                     for h in handles {
-                        h.join().expect("track worker panicked");
+                        if h.join().is_err() {
+                            *any_panicked.lock().unwrap() = true;
+                        }
                     }
                 });
-                for slot in results.into_inner().unwrap() {
-                    match slot {
-                        Some((true, v)) => succeeded.push(v),
-                        Some((false, v)) => failed.push(v),
-                        None => {}
+                if *any_panicked.lock().unwrap() {
+                    log.error("并发下载出现 worker 崩溃，回退串行重跑整张集合");
+                    // 重置文件名去重状态，避免并发半途的 used_names 残留影响串行重跑命名。
+                    used_names.lock().unwrap().clear();
+                    ran_serial = true;
+                } else {
+                    for slot in results.into_inner().unwrap() {
+                        match slot {
+                            Some((true, v)) => succeeded.push(v),
+                            Some((false, v)) => failed.push(v),
+                            None => {}
+                        }
                     }
                 }
-            } else {
-                // 串行路径：lease 启用、song_concurrency<=1 或仅一首。
+            }
+            if !concurrent || ran_serial {
+                // 串行路径：lease 启用、song_concurrency<=1 或仅一首；或并发崩溃后的回退。
                 for (pos, track) in selected.iter().enumerate() {
                     self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
                     let (ok, payload) = run_one(pos, track, ctx);
