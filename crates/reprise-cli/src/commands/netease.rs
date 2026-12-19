@@ -280,6 +280,29 @@ fn download(
             args.level
         ))
     })?;
+    // ⑥ 音质回退优先级（降序逗号分隔）；缺省空 → 引擎只试 level。
+    let mut quality_priority = Vec::new();
+    if let Some(spec) = args.quality_priority.as_deref() {
+        for part in spec.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            match Level::parse(part) {
+                Some(lvl) => {
+                    if !quality_priority.contains(&lvl) {
+                        quality_priority.push(lvl);
+                    }
+                }
+                None => {
+                    return Err(Error::new(format!(
+                        "未知音质 {:?}（--quality-priority）；可用：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
+                        part
+                    )));
+                }
+            }
+        }
+    }
     let http = build_http(&args.common)?;
     let client = build_client(&args.common, http.clone());
     let collection = client.resolve_input(&args.target, kind)?;
@@ -291,6 +314,7 @@ fn download(
         embed_cover: !args.no_cover,
         write_lyrics: !args.no_lyrics,
         allow_lower_quality: args.allow_lower_quality,
+        quality_priority,
         name_template: args.name_template.clone(),
         dir_template: args.dir_template.clone(),
     };

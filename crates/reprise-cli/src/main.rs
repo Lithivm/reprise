@@ -140,6 +140,9 @@ fn run(argv: Vec<String>) -> i32 {
         Command::Search(args) => {
             reprise_cli::commands::search::execute(args, &config, cli.json, quiet)
         }
+        Command::Verify(args) => {
+            reprise_cli::commands::verify::execute(args, &config, cli.json, quiet)
+        }
     };
     match result {
         Ok(code) => code,

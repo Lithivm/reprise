@@ -60,6 +60,8 @@ pub enum Command {
     Netease(NeteaseArgs),
     /// 跨源统一搜索（Apple / 网易云 / Qobuz）
     Search(SearchArgs),
+    /// 完整性校验：文件大小 / MD5（离线）
+    Verify(VerifyArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -903,6 +905,10 @@ pub struct NeteaseDownloadArgs {
     /// 允许低于请求的音质落盘（缺省报错）
     #[arg(long)]
     pub allow_lower_quality: bool,
+    /// ⑥ 音质/codec 回退优先级（降序逗号分隔，如 "lossless,exhigh,higher"）；
+    /// 缺省只试 --level 并严格校验
+    #[arg(long, value_name = "LEVELS")]
+    pub quality_priority: Option<String>,
     /// 文件名模板（复用 Apple 路线语法，如 "{artist} - {title}"；缺省 "{:02} - {title}"）
     #[arg(long)]
     pub name_template: Option<String>,
@@ -934,4 +940,21 @@ pub struct SearchArgs {
     /// HTTP/HTTPS 代理 URL
     #[arg(long)]
     pub proxy: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// verify（M5⑦：完整性校验）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct VerifyArgs {
+    /// 待校验文件
+    #[arg(value_name = "FILE")]
+    pub file: String,
+    /// 期望 MD5（32 位十六进制）；缺省只报告不校验
+    #[arg(long)]
+    pub md5: Option<String>,
+    /// 期望大小（字节）；缺省只报告不校验
+    #[arg(long)]
+    pub size: Option<u64>,
 }

@@ -258,6 +258,7 @@ fn engine_options(out: &Path) -> EngineOptions {
         embed_cover: false,
         write_lyrics: false,
         allow_lower_quality: false,
+        quality_priority: Vec::new(),
         name_template: None,
         dir_template: None,
     }
@@ -431,6 +432,35 @@ fn name_and_dir_templates_render_paths() {
     let expected = out.join("专辑").join("01 歌手 - 歌 1.flac");
     assert_eq!(result.path, expected, "got {}", result.path.display());
     assert!(expected.is_file());
+    std::fs::remove_dir_all(&out).ok();
+}
+
+#[test]
+fn quality_priority_falls_back_to_lower() {
+    let data = payload();
+    let md5 = md5_hex(&data);
+    // 服务端只给 higher（低于请求的 lossless）。
+    let url_json = serde_json::json!({
+        "code": 200,
+        "data": [{ "id": 1, "url": "https://cdn/x.flac", "size": data.len(), "md5": md5, "code": 200, "level": "higher", "type": "flac" }],
+    })
+    .to_string()
+    .into_bytes();
+    let http = NeteaseMock::new(data.clone(), vec![guest_reg(), url_json]);
+    let out = temp_out("priority");
+    let engine = build(http);
+
+    let mut opts = engine_options(&out);
+    opts.level = Level::Lossless;
+    // ⑥ 优先级列表：lossless 不可得 → 回退 higher。
+    opts.quality_priority = vec![Level::Lossless, Level::Higher];
+    let result = engine
+        .download_track(&track(1), &opts, no_progress())
+        .expect("priority fallback should succeed");
+
+    assert_eq!(result.level, "higher", "fell back to higher");
+    let written = std::fs::read(final_path(&out, 1)).unwrap();
+    assert_eq!(written, data);
     std::fs::remove_dir_all(&out).ok();
 }
 

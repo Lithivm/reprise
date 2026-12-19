@@ -136,7 +136,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] M2b QMC 系列（QQ）/KGM v5/KGG 解密：`reprise-crypto/src/qmc.rs`（TEA/derive_key/QmcCipher(Map/Rc4/Static)/decrypt_qmc/KGG 头解析/MMKV 密钥库）+ `chinese::decrypt_bytes_with_keys` 带密钥入口 + `decrypt` CLI 加 `--ekey/--ekey-file/--keys-json/--mmkv`；KGMusicV3.db（SQLite）不自动提取（保持纯 Rust+轻，密钥经 CLI 显式提供）；musicex/STag 尾部需会话取钥，干净报错
 - [x] M3 Qobuz 源：`reprise-runtime/src/sources/qobuz.rs`（登录 MD5 口令 + 会话持久化 qobuz.json、请求签名 MD5(METHOD+endpoint+排序 params+secret)、搜索/专辑/曲目、getFileUrl 直链 + Range 续传 + 音质回退链 27→7→6→5、lofty Vorbis/ID3 打标 + 封面）+ `reprise qobuz login/search/album/track` CLI；mock 测试（15 集成 + 9 单测 + 5 CLI E2E）
 - [x] M4 网易云源：`reprise-runtime/src/sources/netease/`（eapi AES-128-ECB/PKCS7 编解码 + 匿名访客用户名、桌面客户端风控 UA/header/cookie/节流、QR·手机·cookie 导入登录、歌单/专辑/单曲/搜索目录、AIMD 自适应并发 + 分块 Range + `.resume` 断点续传 + MD5 校验下载引擎、lofty 打标 + 封面 + LRC 旁路）+ `reprise netease login/search/playlist/album/song/logout` CLI；移植自 NeteaseMusicDownloader（AGPL-3.0，保留出处）；mock 测试（6 引擎集成 + 4 CLI E2E + 单测）
-- [ ] M5 功能 ①⑤⑥⑦：跨源统一搜索/富标签模板/codec 回退/完整性校验
+- [x] M5 功能 ①⑤⑥⑦：①`reprise search` 跨源统一搜索（Apple iTunes 公共 API/网易云/Qobuz，逐源 best-effort）；⑤`sources/naming.rs` 命名模板桥接（复用 urls.rs 模板引擎，netease/qobuz 下载加 `--name-template/--dir-template`）；⑥netease `--quality-priority` 音质回退链（逐个尝试取第一个可用）；⑦`reprise verify` 离线完整性校验（大小/MD5，netease 引擎落盘校验已有）
 - [ ] （远期）GPUI 多源 UI；高性能播放器（见「后续可选」）
 
 ## 后续可选（不进当前排期）

@@ -1258,6 +1258,11 @@ pub struct EngineOptions {
     pub write_lyrics: bool,
     /// 允许低于请求的音质（否则报错）。
     pub allow_lower_quality: bool,
+    /// ⑥ codec/音质回退优先级（降序，如 `[Lossless, Exhigh, Higher]`）。
+    ///
+    /// 非空时逐个尝试、取第一个可用的；空（缺省）时只试 [`level`](Self::level)
+    /// 并严格校验（低于请求报错，除非 [`allow_lower_quality`](Self::allow_lower_quality)）。
+    pub quality_priority: Vec<Level>,
     /// 文件名模板（M5⑤；缺省 `{:02} - {title}`）。复用 `reprise-net::urls` 渲染。
     pub name_template: Option<String>,
     /// 目录模板（M5⑤；缺省专辑名）。复用 `reprise-net::urls` 渲染。
@@ -1273,6 +1278,7 @@ impl Default for EngineOptions {
             embed_cover: true,
             write_lyrics: true,
             allow_lower_quality: false,
+            quality_priority: Vec::new(),
             name_template: None,
             dir_template: None,
         }
@@ -1382,13 +1388,39 @@ impl Engine {
         }
 
         let upcoming: Vec<u64> = Vec::new(); // M4：逐曲解析，无前瞻批。
-        let mut song = self.resolve_song(track, opts.level, &upcoming, false)?;
+        // ⑥ codec/音质回退：按优先级逐个尝试，取第一个可用的。
+        // 缺省（无优先级）只试请求音质并严格校验；优先级列表视为显式回退意图。
+        let candidates: Vec<Level> = if opts.quality_priority.is_empty() {
+            vec![opts.level]
+        } else {
+            opts.quality_priority.clone()
+        };
+        let mut song = None;
+        let mut last_err = None;
+        for &lvl in &candidates {
+            match self.resolve_song(track, lvl, &upcoming, false) {
+                Ok(s) => {
+                    song = Some(s);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let mut song = match song {
+            Some(s) => s,
+            None => {
+                return Err(last_err
+                    .unwrap_or_else(|| TrackError::failed(FailKind::Network, "暂无可用音源")))
+            }
+        };
         let ext = pick_extension(&song);
         let level = song
             .level
             .clone()
             .unwrap_or_else(|| opts.level.as_str().to_owned());
-        if !opts.allow_lower_quality
+        // 音质门槛：仅单音质模式严格校验；优先级列表模式取第一个可用项。
+        if opts.quality_priority.is_empty()
+            && !opts.allow_lower_quality
             && song
                 .level
                 .as_deref()
