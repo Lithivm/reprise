@@ -76,7 +76,7 @@
   - [ ] `run` 编排 B3b（scoped 线程并发 `_run_song_jobs`：需先把 `RunContext` 可变字段内部可变化以跨线程共享，单独评估后落地）
   - [x] `run` 编排 B3c（`run_batch` 多 URL 队列，顺序版）：`Runtime::run_batch` 对照 hiro `run_batch`（URL 解析失败/目录解析失败进 failed、全 station 批次跳过预检、station 降级记 NotImplemented、队列分类 station/集合/单曲、目录组预取接入、文件名预留 + 重复名分配、非流标签播放列表队列构造时写封面、流标签批次逐集合封面 + 去重、playlist 导出、summary 报 inputs/collections/playlist）；hiro `prefetch_song_metadata` 未引入（single_track 惰性解析等价）；7 项对照测试
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
-- [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
+- [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`provision_store_from_challenge` 已入 `reprise-auth/src/profile.rs`（WP3，登录期 SP challenge 供应，pub API 供 device new 使用）；`open_sap`/`PortBackend` 待私有 `bag_string_map` 适配。**设计决定**：`Runtime::login` 保持 fast-fail（要求已有 store profile），新设备自举供应（hiro `store_login` 的 `_attach_login_provisioner` 路径）留待 device new 集成时接入，避免登录路径触发真实网络/供应 panic）
 
 ### 阶段 6：Agent 友好 CLI 与配置
 CLI 设计原则（先定接口再实现）：
