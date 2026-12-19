@@ -3,20 +3,22 @@
 //!
 //! Ports hiro `runtime.py`'s `run` (AGPL-3.0-only). B1 阶段：目标规划（目录/
 //! 文件名模板）、`_resolve_catalog`、lease 三件套、质量优先级回退与**顺序**
-//! 曲目循环。预取编排（`_prefetch_track_stream`/`_prefetch_dir_group_tags`）、
-//! 并发（`_run_song_jobs` 的 scoped 线程版）、playlist 写出与集合封面
-//! （`_write_batch_playlist`/`_write_collection_cover`）在后续增量落地。
+//! 曲目循环。预取编排（B2）与集合封面/playlist 写出（B3a）已落地；
+//! 并发（`_run_song_jobs` 的 scoped 线程版）与 `run_batch` 在后续增量落地。
 //!
 //! hiro 的 `run_radio`（电台录制）已降级为后续可选项，不在本模块。
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use reprise_auth::live::artwork::validate_artwork_format;
+use reprise_auth::live::artwork::{
+    cover_cache, fetch_artwork_cached, validate_artwork_format, ArtworkOptions, ArtworkSize,
+};
 use reprise_auth::live::catalog::{
     resolve_catalog_tracks, resolve_storefront_language, storefront_country_code,
     CatalogCollection, CatalogTrack,
@@ -38,6 +40,7 @@ use reprise_net::urls::{
 };
 
 use crate::classic_fallback::TargetResolver;
+use crate::media_finalize::cover_sidecar_extension;
 use crate::media_outputs::MediaOutputs;
 use crate::prefetch::{dir_group_key, PrefetchGroupItem};
 use crate::run_context::{sbsync_identity, PrepareRunContextOptions, RunContext, RunSource};
@@ -1052,7 +1055,7 @@ impl Runtime {
         .iter()
         .any(|template| template_uses_deferred_fields(*template));
 
-        let (summary_dir, track_dirs) = if needs_stream_tags {
+        let (mut summary_dir, track_dirs) = if needs_stream_tags {
             (out_dir.clone(), Vec::new())
         } else {
             let dirs = selected
@@ -1109,8 +1112,21 @@ impl Runtime {
         let mut failed: Vec<Value> = Vec::new();
         // 解析器闭包需要 Fn（dyn Fn），共享可变状态用 RefCell。
         let used_names = RefCell::new(HashSet::new());
-        // B3：`_write_collection_cover`（播放列表集合封面）。
-        let playlist_cover: Option<String> = None;
+        // hiro：非流标签播放列表在循环前直接写集合封面到首个曲目目录
+        // （`_write_collection_cover`）。
+        let mut playlist_cover: Option<String> = None;
+        if is_playlist_collection && !selected.is_empty() && !needs_stream_tags {
+            playlist_cover = write_collection_cover(
+                &track_dirs[0],
+                &collection,
+                ctx,
+                validated.media_outputs,
+                options.artwork_size,
+                validated.artwork_format,
+                options.overwrite,
+            )
+            .map(|path| path.to_string_lossy().into_owned());
+        }
 
         self.start_lease(ctx)?;
         let lease_result = (|| -> Result<()> {
@@ -1384,6 +1400,48 @@ impl Runtime {
         let lease_summary = self.stop_lease(ctx)?;
         lease_result?;
 
+        // hiro：流标签集合从成功曲目输出聚合写入目录，覆盖 summary_dir 并写
+        // 集合封面（`_write_collection_cover`）。
+        if needs_stream_tags && !succeeded.is_empty() {
+            let mut written_dirs: Vec<PathBuf> = Vec::new();
+            for item in &succeeded {
+                if let Some(output) = item
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .filter(|output| !output.is_empty())
+                {
+                    if let Some(parent) = Path::new(output).parent() {
+                        let parent = parent.to_path_buf();
+                        if !written_dirs.contains(&parent) {
+                            written_dirs.push(parent);
+                        }
+                    }
+                }
+            }
+            if written_dirs.len() == 1 {
+                summary_dir = written_dirs[0].clone();
+            }
+            if is_playlist_collection {
+                for written_dir in &written_dirs {
+                    if let Some(cover) = write_collection_cover(
+                        written_dir,
+                        &collection,
+                        ctx,
+                        validated.media_outputs,
+                        options.artwork_size,
+                        validated.artwork_format,
+                        options.overwrite,
+                    ) {
+                        if playlist_cover.is_none() {
+                            playlist_cover = Some(cover.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+        }
+        // hiro：`_write_batch_playlist`（save_playlist 时导出 playlist.m3u8）。
+        let playlist_path = write_batch_playlist(&summary_dir, &succeeded, ctx);
+
         let mut collection_dict = collection.to_dict();
         collection_dict.insert("selected_tracks".to_owned(), json!(selected.len()));
         if let Some(cover) = &playlist_cover {
@@ -1408,8 +1466,7 @@ impl Runtime {
             "relogged_in": ctx.relogged_in,
             "precheck": ctx.precheck,
             "lease": lease_summary.unwrap_or(Value::Null),
-            // B3：`_write_batch_playlist`。
-            "playlist": Value::Null,
+            "playlist": playlist_path,
             "control_requests": ctx.traced_http.control_requests().iter().map(|request| json!({
                 "method": request.method,
                 "host": request.host,
@@ -1543,6 +1600,178 @@ impl Runtime {
         result["lease"] = lease_summary.unwrap_or(Value::Null);
         Ok(result)
     }
+}
+
+/// hiro `_write_collection_cover`：用集合自身 artwork 写单个 `cover.<ext>`
+/// sidecar 到集合目录。播放列表封面按集合目录写一次；集合没有自身 artwork
+/// 时不写封面（无逐曲回退）。所有取图/写盘失败降级为 `None` + 日志
+/// （hiro 捕获全部异常）。
+pub fn write_collection_cover(
+    collection_dir: &Path,
+    collection: &CatalogCollection,
+    ctx: &RunContext,
+    outputs: MediaOutputs,
+    artwork_size: i64,
+    artwork_format: &str,
+    overwrite: bool,
+) -> Option<PathBuf> {
+    let log = get_logger("runtime");
+    if !outputs.artwork_sidecar {
+        return None;
+    }
+    let artwork_url = collection.artwork_url.trim();
+    if artwork_url.is_empty() {
+        return None;
+    }
+    let options = ArtworkOptions {
+        size: ArtworkSize::Pixels(artwork_size),
+        max_width: collection.artwork_width,
+        max_height: collection.artwork_height,
+        artwork_format: artwork_format.to_owned(),
+        ..ArtworkOptions::default()
+    };
+    let cached =
+        match fetch_artwork_cached(cover_cache(), &ctx.traced_http, artwork_url, &options) {
+            Ok(value) => value,
+            Err(error) => {
+                log.warning(&format!("collection artwork fetch failed: {error}"));
+                return None;
+            }
+        };
+    let Some((data, mime)) = cached else {
+        return None;
+    };
+    let sidecar = collection_dir.join(format!("cover{}", cover_sidecar_extension(&mime)));
+    if let Err(error) = fs::create_dir_all(collection_dir) {
+        log.warning(&format!(
+            "collection cover sidecar write failed ({}): {error}",
+            sidecar.display()
+        ));
+        return None;
+    }
+    // hiro：overwrite 用 'wb'，否则 'xb'（已存在则保留旧文件）。
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(!overwrite)
+        .truncate(overwrite)
+        .open(&sidecar)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            log.info(&format!(
+                "collection cover sidecar exists; keeping existing file ({})",
+                sidecar.display()
+            ));
+            return None;
+        }
+        Err(error) => {
+            log.warning(&format!(
+                "collection cover sidecar write failed ({}): {error}",
+                sidecar.display()
+            ));
+            return None;
+        }
+    };
+    let write_result = file
+        .write_all(&data)
+        .and_then(|()| file.flush())
+        .and_then(|()| {
+            if ctx.fsync {
+                file.sync_all()
+            } else {
+                Ok(())
+            }
+        });
+    if let Err(error) = write_result {
+        log.warning(&format!(
+            "collection cover sidecar write failed ({}): {error}",
+            sidecar.display()
+        ));
+        return None;
+    }
+    log.info(&format!("playlist cover sidecar: {}", sidecar.display()));
+    Some(sidecar)
+}
+
+/// hiro `_write_batch_playlist`：`save_playlist` 时把已下载曲目列表写成
+/// `playlist.m3u8`（相对 out_dir 的路径；解析失败只保留文件名）。
+pub fn write_batch_playlist(
+    out_dir: &Path,
+    succeeded: &[Value],
+    ctx: &RunContext,
+) -> Option<PathBuf> {
+    let log = get_logger("runtime");
+    if !ctx.save_playlist {
+        return None;
+    }
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for item in succeeded {
+        let output = match item.get("output").and_then(Value::as_str) {
+            Some(output) if !output.is_empty() => output,
+            _ => continue,
+        };
+        let output_path = Path::new(output);
+        // hiro：`output_path.resolve().relative_to(out_dir.resolve())`，
+        // ValueError 时回退为文件名。
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let abs_output = if output_path.is_absolute() {
+            output_path.to_path_buf()
+        } else {
+            cwd.join(output_path)
+        };
+        let abs_out = if out_dir.is_absolute() {
+            out_dir.to_path_buf()
+        } else {
+            cwd.join(out_dir)
+        };
+        let rel = abs_output
+            .strip_prefix(&abs_out)
+            .map(|rel| rel.to_path_buf())
+            .unwrap_or_else(|_| {
+                Path::new(
+                    output_path
+                        .file_name()
+                        .unwrap_or_else(|| output_path.as_os_str()),
+                )
+                .to_path_buf()
+            });
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        // hiro：`item.get('title') or Path(output).stem`。
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.is_empty())
+            .map(|title| title.to_owned())
+            .unwrap_or_else(|| {
+                output_path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        entries.push((title, rel_str));
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let playlist = out_dir.join("playlist.m3u8");
+    let mut lines = vec!["#EXTM3U".to_owned()];
+    for (title, rel) in &entries {
+        lines.push(format!("#EXTINF:-1,{title}"));
+        lines.push(rel.clone());
+    }
+    if let Err(error) = fs::write(&playlist, lines.join("\n") + "\n") {
+        log.warning(&format!(
+            "playlist export failed ({}): {error}",
+            playlist.display()
+        ));
+        return None;
+    }
+    log.info(&format!(
+        "playlist export: {} ({} track(s))",
+        playlist.display(),
+        entries.len()
+    ));
+    Some(playlist)
 }
 
 /// hiro 的曲目成功摘要（`_run_collection_item` 的 `'ok'` 载荷）。

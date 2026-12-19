@@ -72,7 +72,9 @@
   - [x] resilience：`resilience.rs`（`inspect_relogin_readiness`/`_resolve_optional_store_profile`、`Runtime::login`（要求已有 store profile，自举登录留给 CLI）、`_reconcile_device_storefront`、`_handle_session_expired` + `SessionExpired` 结构化错误；15 项对照测试，login 成功路径待商店 mock 集成测试）
   - [x] `run` 编排 B1（骨架）：`run.rs`（`Runtime::run` 单曲/集合两分支、`_resolve_catalog`（clock offset 保护 + dev token 回填）、lease 三件套（`start_lease`/`renew_lease_if_needed`/`stop_lease`）、`_execute_track_with_fallback` 质量优先级回退、目标规划（`track_output_dir`/`unique_batch_target`/`resolve_single_output`/`effective_dir_template` 等对照 hiro 模块级辅助）、`cover_position` 封面位置簿记接入 single_track/classic 解析点；顺序曲目循环；16 项对照测试）
   - [x] `run` 编排 B2（预取）：`prefetch.rs`（`Runtime::prefetch_track_stream` 对照 `_prefetch_track_stream`：subplayback dispatch→master/variant、AMD clock 重试、classic 早退、enhanced-hls token 链；`dir_group_key`/`prefetch_dir_group_tags` 目录组共享 (codec, quality) 标签；接入 `run_collection`（预取流复用 + 目录组标签优先）；7 项对照测试）
-  - [ ] `run` 编排 B3（scoped 线程并发 `_run_song_jobs`、playlist 写出 `_write_batch_playlist`、集合封面 `_write_collection_cover`）
+  - [x] `run` 编排 B3a（集合封面/playlist 写出）：`write_collection_cover` 对照 `_write_collection_cover`（集合自身 artwork 写 `cover.<ext>` sidecar，无 artwork 不写、xb 保留旧文件、全部失败降级日志）；`write_batch_playlist` 对照 `_write_batch_playlist`（save_playlist 时导出 `playlist.m3u8`，相对路径/文件名回退、title→stem 回退）；接入 `run_collection`（非流标签播放列表循环前写封面、流标签集合聚合 written_dirs 覆盖 summary_dir + 写封面、summary 报 playlist）；9 项对照测试
+  - [ ] `run` 编排 B3b（scoped 线程并发 `_run_song_jobs`：需先把 `RunContext` 可变字段内部可变化以跨线程共享，单独评估后落地）
+  - [ ] `run` 编排 B3c（`run_batch` 多 URL 队列 + 逐集合封面）
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
 
