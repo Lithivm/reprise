@@ -523,9 +523,9 @@ pub enum DeviceCommand {
     /// 查看设备身份详情
     Show(DeviceSelectArgs),
     /// 校验设备身份
-    Verify(DeviceSelectArgs),
+    Verify(DeviceVerifyArgs),
     /// 导出设备身份
-    Export(DeviceSelectArgs),
+    Export(DeviceExportArgs),
     /// 移除设备身份
     Remove(DeviceRemoveArgs),
     /// 查看设备槽位
@@ -549,12 +549,53 @@ pub struct DeviceNewArgs {
 
 #[derive(Args, Debug)]
 pub struct DeviceImportArgs {
-    /// 导入来源（文件路径或 URL）
+    /// 导入源（设备或 ADI 状态目录）
     #[arg(long)]
-    pub source: Option<String>,
+    pub source: String,
+    /// 目标状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// ADI 状态文件名（默认 adi.pb）
+    #[arg(long, default_value = "adi.pb")]
+    pub name: String,
+    /// Storefront 覆盖
+    #[arg(long)]
+    pub storefront: Option<String>,
+    /// 目标已含 device.json 时覆盖
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceVerifyArgs {
+    /// 设备 ID 或名称（设备目录）；缺省用 --state
+    #[arg(long)]
+    pub device: Option<String>,
     /// 账号状态目录（默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
+    /// 显式指定要校验的 adi*.pb 文件名（缺省自动检测）
+    #[arg(long)]
+    pub name: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceExportArgs {
+    /// 设备 ID 或名称（源设备目录）；缺省用 --state
+    #[arg(long)]
+    pub device: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// 导出目标目录（必填）
+    #[arg(long)]
+    pub dest: String,
+    /// 包含 session 文件（account.json/store.json）
+    #[arg(long)]
+    pub include_sessions: bool,
+    /// 目标目录非空时覆盖
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Args, Debug)]

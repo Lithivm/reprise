@@ -1,15 +1,20 @@
-//! `reprise device list/show`：本地设备身份检查（hiro `device_cli.py`
-//! `_device_list`/`_device_show`）。两者都直接输出 JSON（hiro `print_json`），
+//! `reprise device list/show/verify/export/import`：本地设备身份检查与管理（hiro
+//! `device_cli.py` `_device_list`/`_device_show`/`_device_verify`/`_device_export`/`_device_import`）。
 //! 业务逻辑在 `reprise_runtime::device_admin`。
 //!
-//! `device new/import/verify/export/remove/slots/unbind` 留待后续（见 TODO.md）。
+//! `device new/slots/unbind` 留待后续（需网络，见 TODO.md）。
 
 use serde_json::Value;
 
 use reprise_net::error::Result;
-use reprise_runtime::device_admin::{list_devices, remove_device, show_device};
+use reprise_runtime::device_admin::{
+    export_device, import_device_dir, list_devices, remove_device, show_device, verify_device,
+};
 
-use crate::cli::{DeviceListArgs, DeviceRemoveArgs, DeviceSelectArgs};
+use crate::cli::{
+    DeviceExportArgs, DeviceImportArgs, DeviceListArgs, DeviceRemoveArgs, DeviceSelectArgs,
+    DeviceVerifyArgs,
+};
 use crate::output::emit_action_output;
 
 fn print_json(payload: &Value) {
@@ -48,6 +53,49 @@ pub fn remove(args: &DeviceRemoveArgs, json: bool, quiet: bool) -> Result<i32> {
         result["removed"].as_str().unwrap_or(""),
         result["backup"].as_str().unwrap_or(""),
         result["files_backed_up"].as_u64().unwrap_or(0),
+    );
+    emit_action_output(json, quiet, &result, &summary);
+    Ok(0)
+}
+
+/// `reprise device verify`：校验设备目录完整性（hiro `_device_verify`：print_json，
+/// ok→0 / 失败→1）。
+pub fn verify(args: &DeviceVerifyArgs) -> Result<i32> {
+    let target = args.device.as_deref().unwrap_or(args.state.as_str());
+    let result = verify_device(target, args.name.as_deref())?;
+    print_json(&result);
+    Ok(if result["ok"] == Value::Bool(true) { 0 } else { 1 })
+}
+
+/// `reprise device export`：导出设备身份文件（hiro `_device_export`：print_json）。
+pub fn export(args: &DeviceExportArgs) -> Result<i32> {
+    let source = args.device.as_deref().unwrap_or(args.state.as_str());
+    let result = export_device(source, &args.dest, args.include_sessions, args.overwrite)?;
+    print_json(&result);
+    Ok(0)
+}
+
+/// `reprise device import`：导入设备/ADI 目录（hiro `_device_import`：emit_action_output）。
+pub fn import(args: &DeviceImportArgs, json: bool, quiet: bool) -> Result<i32> {
+    let result = import_device_dir(
+        &args.source,
+        &args.state,
+        &args.name,
+        args.storefront.as_deref(),
+        args.overwrite,
+    )?;
+    let summary = format!(
+        "device import: state={} | layout={} | storefront={} | profile={} | guid={} | verified={}",
+        result["state"].as_str().unwrap_or(""),
+        result["source_layout"].as_str().unwrap_or(""),
+        result["storefront"].as_str().unwrap_or(""),
+        result["profile"].as_str().unwrap_or(""),
+        result["guid_shape"].as_str().unwrap_or(""),
+        if result["verified"] == Value::Bool(true) {
+            "yes"
+        } else {
+            "no"
+        },
     );
     emit_action_output(json, quiet, &result, &summary);
     Ok(0)

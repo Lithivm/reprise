@@ -189,7 +189,7 @@ fn device_show_with_device_json() {
 
 #[test]
 fn device_unimplemented_subcommand_exits_1() {
-    // device new/verify/export/remove/slots/unbind 尚未实现 → 退出 1。
+    // device new/slots/unbind 尚未实现（需网络）→ 退出 1。
     let out = run_bin(&["device", "slots"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr_str(&out).contains("尚未实现"), "{}", stderr_str(&out));
@@ -228,4 +228,85 @@ fn device_remove_with_yes_backs_up() {
                 .starts_with(&format!("{dir_name}.removed-"))
         });
     assert!(has_backup);
+}
+
+/// 合法 device.json（能通过 verify_device 的 from_dict + 格式检查）：store profile
+/// （PROFILE_STORE = 0xFFFF_FFFF_FFFF_FFFF）、profile_data 60B、secondary 272B、
+/// encrypted_seed 32B、extra_data 8B。
+fn valid_device_json() -> serde_json::Value {
+    serde_json::json!({
+        "android_id": "0123456789abcdef",
+        "device_id": "11111111-2222-3333-4444-555555555555",
+        "store_guid": "abcdef123456",
+        "guid": "abcdef123456",
+        "storefront": "143441-1,29",
+        "local_user_hash": "",
+        "routing_info": "",
+        "platform_name": "store",
+        "user_agent": "",
+        "state": {
+            "profile": u64::MAX,
+            "profile_data": "07".repeat(60),
+            "secondary": "00".repeat(272),
+            "encrypted_seed": "00".repeat(32),
+            "extra_data": "00".repeat(8),
+            "option": null
+        }
+    })
+}
+
+#[test]
+fn device_verify_valid_exits_0() {
+    let dir = temp_dir("device-verify-valid");
+    fs::write(
+        dir.join("device.json"),
+        serde_json::to_vec(&valid_device_json()).unwrap(),
+    )
+    .unwrap();
+    let out = run_bin(&["device", "verify", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+}
+
+#[test]
+fn device_verify_invalid_exits_1() {
+    let dir = temp_dir("device-verify-invalid");
+    fs::write(dir.join("random.txt"), b"x").unwrap();
+    let out = run_bin(&["device", "verify", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert_eq!(parsed["ok"], false);
+}
+
+#[test]
+fn device_export_valid_exits_0() {
+    let src = temp_dir("device-export-src");
+    fs::write(
+        src.join("device.json"),
+        serde_json::to_vec(&valid_device_json()).unwrap(),
+    )
+    .unwrap();
+    let dest = temp_dir("device-export-dest");
+    let out = run_bin(&[
+        "device", "export", "--state", src.to_str().unwrap(), "--dest", dest.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    assert!(dest.join("device.json").is_file());
+}
+
+#[test]
+fn device_import_from_device_json_exits_0() {
+    let src = temp_dir("device-import-src");
+    fs::write(
+        src.join("device.json"),
+        serde_json::to_vec(&valid_device_json()).unwrap(),
+    )
+    .unwrap();
+    let target = temp_dir("device-import-target");
+    let out = run_bin(&[
+        "device", "import", "--source", src.to_str().unwrap(), "--state", target.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    assert!(target.join("device.json").is_file());
 }
