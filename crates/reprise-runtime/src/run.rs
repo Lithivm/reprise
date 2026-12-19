@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,44 @@ use crate::single_track::{ExecuteTrackOptions, PrefetchedTrack, TrackError};
 // ---------------------------------------------------------------------------
 // 运行选项
 // ---------------------------------------------------------------------------
+
+/// 手写计数信号量（无外部依赖）：限制并发 track worker 数量。
+struct WorkSemaphore {
+    permits: Mutex<usize>,
+    cond: Condvar,
+}
+
+impl WorkSemaphore {
+    fn new(permits: usize) -> Self {
+        Self {
+            permits: Mutex::new(permits),
+            cond: Condvar::new(),
+        }
+    }
+    /// 获取一个许可（无可用许可时阻塞）；返回的 guard drop 时自动归还。
+    fn acquire(&self) -> SemaphoreGuard<'_> {
+        let mut permits = self.permits.lock().unwrap();
+        while *permits == 0 {
+            permits = self.cond.wait(permits).unwrap();
+        }
+        *permits -= 1;
+        drop(permits);
+        SemaphoreGuard(self)
+    }
+    fn release(&self) {
+        let mut permits = self.permits.lock().unwrap();
+        *permits += 1;
+        self.cond.notify_one();
+    }
+}
+
+struct SemaphoreGuard<'a>(&'a WorkSemaphore);
+
+impl Drop for SemaphoreGuard<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
 
 /// [`Runtime::run`] 的关键字参数包（hiro `runtime.py` `run` 签名默认值）。
 pub struct RunOptions {
@@ -1407,14 +1445,48 @@ impl Runtime {
                     }
                 }
             };
-            // 串行路径：lease 启用、song_concurrency<=1 或仅一首（hiro `_run_song_jobs` 守卫）。
-            for (pos, track) in selected.iter().enumerate() {
-                self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
-                let (ok, payload) = run_one(pos, track, ctx);
-                if ok {
-                    succeeded.push(payload);
-                } else {
-                    failed.push(payload);
+            let song_concurrency = options.song_concurrency.max(1) as usize;
+            // hiro `_run_song_jobs` 守卫：lease 启用、song_concurrency<=1 或仅一首 → 串行。
+            let concurrent = !options.lease && song_concurrency > 1 && selected.len() > 1;
+            if concurrent {
+                let results = Mutex::new(
+                    selected.iter().map(|_| None).collect::<Vec<Option<(bool, Value)>>>(),
+                );
+                let results_ref = &results;
+                let run_one_ref = &run_one;
+                let ctx_shared: &RunContext = ctx;
+                let sem = Arc::new(WorkSemaphore::new(song_concurrency));
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for (pos, track) in selected.iter().enumerate() {
+                        let sem = Arc::clone(&sem);
+                        handles.push(scope.spawn(move || {
+                            let _permit = sem.acquire();
+                            let (ok, payload) = run_one_ref(pos, track, ctx_shared);
+                            results_ref.lock().unwrap()[pos] = Some((ok, payload));
+                        }));
+                    }
+                    for h in handles {
+                        h.join().expect("track worker panicked");
+                    }
+                });
+                for slot in results.into_inner().unwrap() {
+                    match slot {
+                        Some((true, v)) => succeeded.push(v),
+                        Some((false, v)) => failed.push(v),
+                        None => {}
+                    }
+                }
+            } else {
+                // 串行路径：lease 启用、song_concurrency<=1 或仅一首。
+                for (pos, track) in selected.iter().enumerate() {
+                    self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
+                    let (ok, payload) = run_one(pos, track, ctx);
+                    if ok {
+                        succeeded.push(payload);
+                    } else {
+                        failed.push(payload);
+                    }
                 }
             }
             Ok(())
@@ -1487,8 +1559,7 @@ impl Runtime {
             "succeeded": succeeded,
             "failed": failed,
             "concurrency": validated.concurrency,
-            // B1 顺序执行；B3 接入 scoped 线程后报真实 song_concurrency。
-            "song_concurrency": 1,
+            "song_concurrency": options.song_concurrency,
             "relogged_in": relogged_in,
             "precheck": ctx.precheck,
             "lease": lease_summary.unwrap_or(Value::Null),

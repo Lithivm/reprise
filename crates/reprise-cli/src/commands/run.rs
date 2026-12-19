@@ -131,6 +131,15 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
             "invalid --concurrency: 必须在 1-8（得到 {concurrency}）"
         )));
     }
+    let song_concurrency = args
+        .song_concurrency
+        .or_else(|| cfg_i64(&cfg, "song_concurrency").map(|v| v as u32))
+        .unwrap_or(4);
+    if song_concurrency < 1 || song_concurrency > 8 {
+        return Err(Error::new(format!(
+            "invalid --song-concurrency: 必须在 1-8（得到 {song_concurrency}）"
+        )));
+    }
 
     // 模板校验（友好报错；run 内部也会校验）
     let name_template = opt_or_cfg(args.name_template.as_ref(), &cfg, "name_template");
@@ -194,6 +203,7 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
         ffmpeg_verify: args.ffmpeg_verify || cfg_bool(&cfg, "ffmpeg_verify").unwrap_or(false),
         faststart: !switch_negative(args.no_faststart, &cfg, "no_faststart"),
         concurrency,
+        song_concurrency,
         relogin: args.relogin || cfg_bool(&cfg, "relogin").unwrap_or(false),
         email: opt_or_cfg(args.email.as_ref(), &cfg, "email"),
         password_file: opt_or_cfg(args.password_file.as_ref(), &cfg, "password_file"),
@@ -260,9 +270,6 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
         || args.limit.is_some()
     {
         eprintln!("warning: radio 参数（--subtitles/--duration/--limit）尚未实现，已忽略");
-    }
-    if args.song_concurrency.is_some_and(|v| v > 1) {
-        eprintln!("warning: --song-concurrency>1 尚未启用（B3b 并发），按串行执行");
     }
     if args.cacert.is_some() || args.insecure || cfg_bool(&cfg, "insecure") == Some(true) {
         eprintln!("warning: --cacert/--insecure 当前版本不支持，已忽略");
