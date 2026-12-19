@@ -52,7 +52,7 @@
 - [x] `media_pipeline.py` 收尾（`reprise-net`）：补 `resolve_muxer`、`mux_av_tracks`（python/ffmpeg/auto 三后端，auto 失败回退 ffmpeg）、`download_and_decrypt_dual_hls`、分 segment 进度日志（对应 hiro `segment_progress_context`，Rust 用 `WriteOptions.total_segments` 显式传递）、`HttpStream` 开放 Range 流式下载与 Classic 断点续传（box 边界恢复、Range 失败告警回退全量）；新增对照测试 `tests/muxer.rs`（7 项）、`tests/classic_resume.rs`（3 项）；保留 hiro 怪癖：`_fragment_tfdt` 对普通 moof+mdat fragment 恒为 None，mux 时 fragment 按 kind 排序（video 先、audio 后）
 
 ### 阶段 5：上层编排与媒体功能
-- [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；在线探测 `check_session_online`/`precheck_subscription`/relogin 就绪待 `backends/port.py` 后补）
+- [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；relogin 就绪检查已入 `resilience.rs`；在线探测 `check_session_online`/`precheck_subscription` 待补）
 - [ ] `runtime.py`（核心下载流程优先）
   - [x] Runtime 门面地基：`create`/`create_with`、访问器（`path`/`save_json`/`device`/`store_profile`/`store_session`/`session_profile`/`store_client`）、`classic_seed_ctx`（media_d80 + 账号材料）、media_d80 读取器；`MediaOutputs`；`make_store_client`
   - [x] `traced_http`：TracedHttp（clock offset 跟踪 + 控制/媒体请求计数、`_is_clock_authoritative`/`_CDN_HOST_RE`/clock-auth host 匹配）
@@ -63,7 +63,8 @@
   - [x] 曲目元数据：`song_meta.rs`（`_resolve_song_meta`/`_resolve_song_meta_uncached`/`_merge_catalog_tracks`/`_enrich_track_metadata`/`_prepare_media_metadata`/`_ensure_amp_lyrics_tokens`/`resolve_storefront`；8 项对照测试）
   - [x] 输出收尾：`media_finalize.rs`（`_finalize_alac_output`/`_write_track_sidecars`/`_write_lyrics_sidecar`/`_write_cover_sidecar`/`_cover_sidecar_extension`/`_ffmpeg_decode_verify`/`_is_alac_quality`；8 项对照测试，含 ALAC 损坏帧修复 + `AlacBroken` 标签写盘）
   - [x] classic 回退：`classic_fallback.rs`（`_bind_classic_subkeybag`/`_try_execute_classic_assets`/`_execute_classic_track`；逐 sinf2 种子派生、资产回退顺序、HLS 兑底、结果字典；10 项对照测试，bind 成功路径受 fixture h3 长度限制在 crypto 层验证错误语义）
-  - [ ] 双轨 mux、resilience（AMD clock 重试 / session 过期 relogin / 证书重试）、`_execute_single_track` 组装、`run`
+  - [x] resilience：`resilience.rs`（`inspect_relogin_readiness`/`_resolve_optional_store_profile`、`Runtime::login`（要求已有 store profile，自举登录留给 CLI）、`_reconcile_device_storefront`、`_handle_session_expired` + `SessionExpired` 结构化错误；15 项对照测试，login 成功路径待商店 mock 集成测试）
+  - [ ] 双轨 mux、AMD clock 重试、`_execute_single_track` 组装、`run`
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
 

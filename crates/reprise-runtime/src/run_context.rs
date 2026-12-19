@@ -56,6 +56,7 @@ pub fn normalize_run_source(source: &str) -> Result<RunSource> {
 /// Credentials/flags for automatic relogin on session expiry (hiro's
 /// `ctx['relogin_options']`). The provider closure is consumed by the relogin
 /// path (ported with the resilience branches).
+#[derive(Clone)]
 pub struct ReloginOptions {
     pub enabled: bool,
     pub email: Option<String>,
