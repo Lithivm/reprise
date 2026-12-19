@@ -5,8 +5,9 @@
 //! `_reconcile_device_storefront` / `_handle_session_expired`。
 //!
 //! 与 hiro 的差异：
-//! - 全新设备目录的自举登录（空 store 目录时 backend 现场 provision ADI）
-//!   不在本层实现，留给 CLI/供应流程；`Runtime::login` 要求已有 store profile。
+//! - 首启自举登录已实现（hiro `_firstboot_login_allowed` + `_attach_login_provisioner`）：
+//!   `device.json` 缺失时从 email/identity.json 派生身份、挂 provisioner，服务器回
+//!   SP challenge 时现场供应 ADI 并写 `device.json`；`device.json` 存在但非法仍快速失败。
 //! - hiro 的 `two_factor` 是任意 callable；`ReloginOptions.two_factor` 目前是
 //!   静态码字符串，relogin 路径以固定码闭包传入（动态 TOTP 由 CLI 直连 login）。
 
@@ -17,10 +18,14 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use reprise_auth::identity::normalize_android_user_agent;
-use reprise_auth::profile::DeviceProfile;
-use reprise_auth::store::{StoreSession, StoreSigner};
+use reprise_auth::identity::{
+    android_user_agent, build_identity, f2_from_android_id, identity_from_username,
+    normalize_android_user_agent, DeviceIdentity,
+};
+use reprise_auth::profile::{provision_store_from_challenge, DeviceProfile};
+use reprise_auth::store::{StoreClient, StoreProvisioner, StoreSession, StoreSigner};
 use reprise_net::error::{Error, Result};
+use reprise_net::HttpResponse;
 
 use crate::port;
 use crate::run_context::RunContext;
@@ -183,11 +188,83 @@ pub struct LoginSummary {
     pub session: PathBuf,
 }
 
+/// 首启自举供应的默认 storefront（hiro `_storefront_from_response` 回退到
+/// `self.storefront`）；优先用登录响应头广播的 storefront。
+const BOOTSTRAP_STOREFRONT: &str = "143441-1,29";
+
+/// 从原生登录响应头提取 storefront（hiro `backends/port.py`
+/// `_storefront_from_response`）：先找 `X-Set-*-Store-Front`，再找 `X-*-Store-Front`。
+fn storefront_from_response(response: &HttpResponse) -> Option<String> {
+    for (key, value) in &response.headers {
+        let lower = key.to_ascii_lowercase();
+        if !value.is_empty() && lower.starts_with("x-set-") && lower.ends_with("store-front") {
+            return Some(value.clone());
+        }
+    }
+    for (key, value) in &response.headers {
+        let lower = key.to_ascii_lowercase();
+        if !value.is_empty() && lower.starts_with("x-") && lower.ends_with("store-front") {
+            return Some(value.clone());
+        }
+    }
+    None
+}
+
+/// 解析首启设备身份（hiro `backends/port.py` `_login_identity`）：优先
+/// `identity.json`（android_id / username），否则从账号 email 派生。
+fn resolve_firstboot_identity(store_dir: &Path, email: &str) -> Result<DeviceIdentity> {
+    let identity_path = store_dir.join("identity.json");
+    if let Ok(text) = fs::read_to_string(&identity_path) {
+        if let Ok(data) = serde_json::from_str::<Value>(&text) {
+            if let Some(map) = data.as_object() {
+                if let Some(android_id) = map.get("android_id").and_then(Value::as_str) {
+                    if !android_id.trim().is_empty() {
+                        let f2 = map
+                            .get("guid")
+                            .and_then(Value::as_str)
+                            .and_then(|guid| guid.split('.').nth(1))
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| f2_from_android_id(android_id).unwrap_or_default());
+                        if let Ok(identity) = build_identity(android_id, &f2, "identity.json") {
+                            return Ok(identity);
+                        }
+                    }
+                }
+                if let Some(username) = map.get("username").and_then(Value::as_str) {
+                    if !username.trim().is_empty() {
+                        if let Ok(identity) = identity_from_username(username, None) {
+                            return Ok(identity);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !email.trim().is_empty() {
+        return identity_from_username(email, None).map_err(Error::from);
+    }
+    Err(Error::new(
+        "first-boot login needs an identity.json or an account email",
+    ))
+}
+
 impl Runtime {
     /// 直接登录商店并持久化运行会话（hiro `runtime.py` `login` +
     /// `backends/port.py` `store_login`）。要求已有合法 store profile；
     /// 全新设备自举登录不在本层（见模块注释）。
     pub fn login(&self, options: LoginOptions<'_>) -> Result<LoginSummary> {
+        // hiro 首启守卫：空 store 目录（无 device.json）→ 登录时自举供应；
+        // device.json 存在则落入下方既有路径（加载并校验，非法快速失败）。
+        let bootstrap_dir = match options.store_state {
+            Some(value) => Some(expanduser(value)),
+            None => self.store_state_dir.clone(),
+        };
+        if let Some(store_dir) = bootstrap_dir {
+            let device_json = store_dir.join("device.json");
+            if !device_json.exists() {
+                return self.login_firstboot(options, store_dir, device_json);
+            }
+        }
         let profile = match self.store_profile(options.store_state)? {
             Some(profile) => profile,
             None => {
@@ -262,6 +339,110 @@ impl Runtime {
         // session.guid 回填：hiro 的 StoreSessionInfo 不携带 guid 时由调用方补。
         if session.guid.is_empty() && !profile.guid.is_empty() {
             session.guid = profile.guid.clone();
+        }
+        Ok(LoginSummary {
+            dsid: session.dsid(),
+            storefront: session.storefront,
+            session: session_file,
+        })
+    }
+
+    /// 首启自举登录（hiro `backends/port.py` `store_login` 的空目录分支 +
+    /// `_attach_login_provisioner`）：从 email/identity.json 派生身份、挂
+    /// provisioner，服务器回 SP challenge 时现场供应 ADI 并写 `device.json`。
+    fn login_firstboot(
+        &self,
+        options: LoginOptions<'_>,
+        store_dir: PathBuf,
+        device_json: PathBuf,
+    ) -> Result<LoginSummary> {
+        let identity = resolve_firstboot_identity(&store_dir, options.email)?;
+        let agent = android_user_agent(&identity.android_id);
+        let backfill_guid = identity.guid.clone();
+        let http = Arc::clone(&self.http);
+        let clock = Arc::clone(&self.clock);
+        let provisioner_identity = identity.clone();
+        let provisioner_agent = agent.clone();
+        let provisioner: StoreProvisioner = Box::new(
+            move |spim: &[u8], _result: &Value, response: &HttpResponse| {
+                let storefront = storefront_from_response(response)
+                    .unwrap_or_else(|| BOOTSTRAP_STOREFRONT.to_owned());
+                let new_profile = provision_store_from_challenge(
+                    &http,
+                    &provisioner_identity,
+                    spim,
+                    clock.now(),
+                    None,
+                    None,
+                    &storefront,
+                    None,
+                    Some(&provisioner_agent),
+                    None,
+                )?;
+                // hiro：覆盖前先备份既有 device.json（防御性；自举通常意味着不存在）。
+                if device_json.exists() {
+                    let stamp = clock.now() as i64;
+                    let mut backup =
+                        device_json.with_file_name(format!("device.json.bak-{stamp}"));
+                    let mut suffix = 1u32;
+                    while backup.exists() {
+                        backup = device_json
+                            .with_file_name(format!("device.json.bak-{stamp}-{suffix}"));
+                        suffix += 1;
+                    }
+                    let _ = fs::copy(&device_json, &backup);
+                }
+                let text = serde_json::to_string_pretty(&new_profile.to_dict())
+                    .map_err(|e| reprise_crypto::Error::new(e.to_string()))?;
+                fs::write(&device_json, text).map_err(|e| {
+                    reprise_crypto::Error::new(format!("write device.json: {e}"))
+                })?;
+                Ok(new_profile)
+            },
+        );
+        let client_clock = Arc::clone(&self.clock);
+        let mut client = StoreClient::new(TracedHttp::new(
+            Arc::clone(&self.http),
+            Arc::clone(&self.clock),
+            false,
+        ))
+        .with_guid(identity.guid.clone())
+        .with_user_agent(agent)
+        .with_clock(move || client_clock.now())
+        .with_provisioner(provisioner);
+        let sap = port::open_sap_via_port(&self.http, &mut client, "android")?;
+        client.sap = Some(Box::new(sap) as Box<dyn StoreSigner>);
+        let mut session = client.login(
+            options.email,
+            options.password,
+            options.two_factor,
+            Some(identity.guid.as_str()),
+            Some("android"),
+        )?;
+
+        let store_out = self.path("store.json");
+        let dict = session.to_dict();
+        self.save_json("store.json", &dict)?;
+        let session_file = match options.session_out {
+            Some(path) => expanduser(&path.to_string_lossy()),
+            None => session_path_for(&store_out.to_string_lossy()),
+        };
+        let write_session = options.session_out.is_some()
+            || (!session_file.exists()
+                && !session.dsid().is_empty()
+                && !session.password_token().is_empty());
+        if write_session {
+            let overrides = RunSessionOverrides {
+                guid: &session.guid,
+                machine_id: &session.machine_id,
+                user_agent: &session.user_agent,
+                storefront: &session.storefront,
+            };
+            crate::session::write_run_session(&session_file.to_string_lossy(), &dict, &overrides)?;
+        }
+        self.reconcile_device_storefront(&store_dir, &session.storefront);
+        if session.guid.is_empty() && !backfill_guid.is_empty() {
+            session.guid = backfill_guid;
         }
         Ok(LoginSummary {
             dsid: session.dsid(),
@@ -513,5 +694,78 @@ impl Runtime {
         }
         ctx.relogged_in = true;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use reprise_net::HttpResponse;
+
+    use super::{resolve_firstboot_identity, storefront_from_response};
+
+    #[test]
+    fn storefront_from_response_reads_set_header() {
+        let response = HttpResponse {
+            status: 200,
+            body: Vec::new(),
+            headers: vec![
+                ("Content-Type".to_owned(), "text/plain".to_owned()),
+                ("X-Set-Store-Front".to_owned(), "143466-1,29".to_owned()),
+            ],
+        };
+        assert_eq!(
+            storefront_from_response(&response).as_deref(),
+            Some("143466-1,29")
+        );
+    }
+
+    #[test]
+    fn storefront_from_response_falls_back_to_plain_header() {
+        let response = HttpResponse {
+            status: 200,
+            body: Vec::new(),
+            headers: vec![("X-Store-Front".to_owned(), "143441-1,29".to_owned())],
+        };
+        assert_eq!(
+            storefront_from_response(&response).as_deref(),
+            Some("143441-1,29")
+        );
+    }
+
+    #[test]
+    fn storefront_from_response_missing_returns_none() {
+        let response = HttpResponse {
+            status: 200,
+            body: Vec::new(),
+            headers: vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+        };
+        assert_eq!(storefront_from_response(&response), None);
+    }
+
+    #[test]
+    fn firstboot_identity_from_email_without_identity_file() {
+        // 不存在的目录 → 无 identity.json → 从 email 派生身份（hiro `_login_identity` email 分支）。
+        let identity = resolve_firstboot_identity(
+            Path::new("does-not-exist-reprise-test"),
+            "user@example.com",
+        )
+        .expect("email fallback should derive identity");
+        assert_eq!(identity.android_id.len(), 16);
+        assert_eq!(identity.guid.len(), 111);
+        assert!(!identity.device_id.is_empty());
+        assert_eq!(identity.origin, "username");
+    }
+
+    #[test]
+    fn firstboot_identity_requires_email_or_identity_file() {
+        let err = resolve_firstboot_identity(Path::new("does-not-exist-reprise-test"), "")
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("first-boot login needs an identity.json"),
+            "{err}"
+        );
     }
 }

@@ -69,14 +69,14 @@
   - [x] 曲目元数据：`song_meta.rs`（`_resolve_song_meta`/`_resolve_song_meta_uncached`/`_merge_catalog_tracks`/`_enrich_track_metadata`/`_prepare_media_metadata`/`_ensure_amp_lyrics_tokens`/`resolve_storefront`；8 项对照测试）
   - [x] 输出收尾：`media_finalize.rs`（`_finalize_alac_output`/`_write_track_sidecars`/`_write_lyrics_sidecar`/`_write_cover_sidecar`/`_cover_sidecar_extension`/`_ffmpeg_decode_verify`/`_is_alac_quality`；8 项对照测试，含 ALAC 损坏帧修复 + `AlacBroken` 标签写盘）
   - [x] classic 回退：`classic_fallback.rs`（`_bind_classic_subkeybag`/`_try_execute_classic_assets`/`_execute_classic_track`；逐 sinf2 种子派生、资产回退顺序、HLS 兑底、结果字典；10 项对照测试，bind 成功路径受 fixture h3 长度限制在 crypto 层验证错误语义）
-  - [x] resilience：`resilience.rs`（`inspect_relogin_readiness`/`_resolve_optional_store_profile`、`Runtime::login`（要求已有 store profile，自举登录留给 CLI）、`_reconcile_device_storefront`、`_handle_session_expired` + `SessionExpired` 结构化错误；15 项对照测试，login 成功路径待商店 mock 集成测试）
+  - [x] resilience：`resilience.rs`（`inspect_relogin_readiness`/`_resolve_optional_store_profile`、`Runtime::login`（首启自举已实现：`device.json` 缺失时从 email/identity.json 派生身份、挂 provisioner，SP challenge 时现场供应 ADI 并写 `device.json`；`device.json` 存在但非法仍快速失败）、`_reconcile_device_storefront`、`_handle_session_expired` + `SessionExpired` 结构化错误；15 项对照测试 + 5 项首启单测，完整自举流程待用户真实登录验证）
   - [x] `run` 编排 B1（骨架）：`run.rs`（`Runtime::run` 单曲/集合两分支、`_resolve_catalog`（clock offset 保护 + dev token 回填）、lease 三件套（`start_lease`/`renew_lease_if_needed`/`stop_lease`）、`_execute_track_with_fallback` 质量优先级回退、目标规划（`track_output_dir`/`unique_batch_target`/`resolve_single_output`/`effective_dir_template` 等对照 hiro 模块级辅助）、`cover_position` 封面位置簿记接入 single_track/classic 解析点；顺序曲目循环；16 项对照测试）
   - [x] `run` 编排 B2（预取）：`prefetch.rs`（`Runtime::prefetch_track_stream` 对照 `_prefetch_track_stream`：subplayback dispatch→master/variant、AMD clock 重试、classic 早退、enhanced-hls token 链；`dir_group_key`/`prefetch_dir_group_tags` 目录组共享 (codec, quality) 标签；接入 `run_collection`（预取流复用 + 目录组标签优先）；7 项对照测试）
   - [x] `run` 编排 B3a（集合封面/playlist 写出）：`write_collection_cover` 对照 `_write_collection_cover`（集合自身 artwork 写 `cover.<ext>` sidecar，无 artwork 不写、xb 保留旧文件、全部失败降级日志）；`write_batch_playlist` 对照 `_write_batch_playlist`（save_playlist 时导出 `playlist.m3u8`，相对路径/文件名回退、title→stem 回退）；接入 `run_collection`（非流标签播放列表循环前写封面、流标签集合聚合 written_dirs 覆盖 summary_dir + 写封面、summary 报 playlist）；9 项对照测试
   - [ ] `run` 编排 B3b（scoped 线程并发 `_run_song_jobs`：需先把 `RunContext` 可变字段内部可变化以跨线程共享，单独评估后落地）
   - [x] `run` 编排 B3c（`run_batch` 多 URL 队列，顺序版）：`Runtime::run_batch` 对照 hiro `run_batch`（URL 解析失败/目录解析失败进 failed、全 station 批次跳过预检、station 降级记 NotImplemented、队列分类 station/集合/单曲、目录组预取接入、文件名预留 + 重复名分配、非流标签播放列表队列构造时写封面、流标签批次逐集合封面 + 去重、playlist 导出、summary 报 inputs/collections/playlist）；hiro `prefetch_song_metadata` 未引入（single_track 惰性解析等价）；7 项对照测试
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
-- [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`provision_store_from_challenge` 已入 `reprise-auth/src/profile.rs`（WP3，登录期 SP challenge 供应，pub API 供 device new 使用）；`open_sap`/`PortBackend` 待私有 `bag_string_map` 适配。**设计决定**：`Runtime::login` 保持 fast-fail（要求已有 store profile），新设备自举供应（hiro `store_login` 的 `_attach_login_provisioner` 路径）留待 device new 集成时接入，避免登录路径触发真实网络/供应 panic）
+- [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`provision_store_from_challenge` 已入 `reprise-auth/src/profile.rs`（WP3，登录期 SP challenge 供应，pub API 供 device new 使用）；`open_sap`/`PortBackend` 待私有 `bag_string_map` 适配。**自举决定（已更新）**：hiro 首启自举已加回 `Runtime::login`（`login_firstboot`：空 store 目录派生身份 → 挂 provisioner → SP challenge 时供应 ADI → 写 `device.json`，对齐 hiro `_firstboot_login_allowed` + `_attach_login_provisioner`）；供应原语 `provision_store_from_challenge` 已有 5 项离线测试，完整流程待用户真实登录验证）
 
 ### 阶段 6：Agent 友好 CLI 与配置
 CLI 设计原则（先定接口再实现）：
@@ -112,9 +112,9 @@ CLI 设计原则（先定接口再实现）：
 - [ ] GUI 冒烟测试
 
 ### 阶段 8：端到端集成与收尾
-- [ ] **前置调研（在线测试前必做）**：登录与 Apple ID 风控 —— 详细调研参考项目（hiro / kotone / AppleMusicDecrypt）各自登录怎么做的、有无 Apple ID 风控（异常登录验证/封号风险）。**登录一律用户亲自操作**（agent 不经手密码）；状态目录不提交 git。
+- [x] **前置调研（已完成）**：登录与 Apple ID 风控 —— hiro 是唯一完整登录参照（kotone 纯格式层无登录；AppleMusicDecrypt VM + 公共 JWT 不可复用）。hiro 首次登录靠「登录自举」（空 store 目录 + email → 现场供应 ADI）。风控结论：Apple 锁是**临时、非永久封禁**，与登录频率/IP/设备相关；reprised 的 ADI 供应方式较像真实 Android 设备，风险中低。**缓解**：优先备用 Apple ID、可信网络登录、避开 VPN/异常 IP、低请求量、不快速反复登录。**登录一律用户亲自操作**（agent 不经手密码）；状态目录不提交 git。
   - 已知：AppleMusicDecrypt 登录态**不可复用**（账号在 QEMU VM qcow2 里 + 下载用页面抠的公共 JWT + Widevine，与 reprised 的 SAP/ADI 设备身份 + session 不兼容）。
-  - 阻塞点：reprised `run` 强依赖 device.json + session（SAP/ADI）；首次初始化需「设备供应 + 登录」——`device new` 未实现、`login` 为 fast-fail（自举已回退）。在线测试前需选一条初始化路径（重启登录自举 / 实现 device new / 用户从真实 hiro 安装拷贝状态）。
+  - 初始化路径已定：**重启登录自举**（`Runtime::login` → `login_firstboot` 已实现）。首次登录 = `reprise login --email <AppleID>`（用户亲自跑，输密码 + 2FA），成功后写 device.json + session，`run`/E2E 即可用。剩余在线特性：`device new`/`slots`/`unbind`、`dry-run`/`--list-variants`、`doctor --net`。
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件
 
 ## 后续可选（不进当前排期）
