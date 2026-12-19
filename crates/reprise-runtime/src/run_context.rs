@@ -1,0 +1,286 @@
+//! Run context: the mutable state bag threaded through a download run.
+//!
+//! Ports hiro `runtime.py`'s `_prepare_run_context` (AGPL-3.0-only). hiro
+//! carries this as a dict; here it is a [`RunContext`] struct whose fields are
+//! mutated through `&mut` by the execution methods. The HTTP layer is the
+//! [`TracedHttp`] wrapper (shared with the store client via `Arc`), so auth
+//! clock tracking and request counting are wired in at construction.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use reprise_auth::live::token::{is_api_token_fresh, DEFAULT_TOKEN_EXPIRY_SKEW};
+use reprise_auth::profile::DeviceProfile;
+use reprise_auth::store::{StoreClient, StoreSession};
+use reprise_net::dispatch::{
+    LeaseState, LeaseSummary, DEFAULT_LEASE_RENEW_BUFFER_SECONDS,
+};
+use reprise_net::error::{Error, Result};
+use reprise_net::http::HttpAll;
+
+use crate::port;
+use crate::runtime::Runtime;
+use crate::session::{expanduser, read_session_amp_tokens, session_path_for};
+use crate::traced_http::TracedHttp;
+
+/// Playback source (hiro `_normalize_run_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunSource {
+    Subplayback,
+    EnhancedHls,
+}
+
+impl RunSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Subplayback => "subplayback",
+            Self::EnhancedHls => "enhanced-hls",
+        }
+    }
+}
+
+/// Parse a playback source string (hiro `_normalize_run_source`).
+pub fn normalize_run_source(source: &str) -> Result<RunSource> {
+    match source {
+        "subplayback" => Ok(RunSource::Subplayback),
+        "enhanced-hls" => Ok(RunSource::EnhancedHls),
+        _ => Err(Error::new(format!("unknown playback source: {source}"))),
+    }
+}
+
+/// Credentials/flags for automatic relogin on session expiry (hiro's
+/// `ctx['relogin_options']`). The provider closure is consumed by the relogin
+/// path (ported with the resilience branches).
+pub struct ReloginOptions {
+    pub enabled: bool,
+    pub email: Option<String>,
+    pub password_file: Option<String>,
+    pub password_provider: Option<Arc<dyn Fn() -> Result<String> + Send + Sync>>,
+    pub two_factor: Option<String>,
+}
+
+/// Inputs to [`Runtime::prepare_run_context`] (hiro `_prepare_run_context`
+/// keyword arguments).
+pub struct PrepareRunContextOptions<'a> {
+    pub store_state: Option<&'a str>,
+    pub source: &'a str,
+    pub session_path: Option<&'a str>,
+    pub cert_path: Option<&'a str>,
+    pub relogin: bool,
+    pub email: Option<&'a str>,
+    pub password_file: Option<&'a str>,
+    pub password_provider: Option<Arc<dyn Fn() -> Result<String> + Send + Sync>>,
+    pub two_factor: Option<&'a str>,
+    pub skip_precheck: bool,
+    pub lease: bool,
+}
+
+impl Default for PrepareRunContextOptions<'_> {
+    fn default() -> Self {
+        Self {
+            store_state: None,
+            source: "subplayback",
+            session_path: None,
+            cert_path: None,
+            relogin: false,
+            email: None,
+            password_file: None,
+            password_provider: None,
+            two_factor: None,
+            skip_precheck: false,
+            lease: false,
+        }
+    }
+}
+
+/// The mutable state bag for a download run (hiro's `ctx` dict).
+pub struct RunContext {
+    pub normalized_source: RunSource,
+    pub store_profile: DeviceProfile,
+    pub store_state: Option<String>,
+    pub session_path: Option<String>,
+
+    /// Traced HTTP wrapper (clock tracking + request counting), shared with
+    /// `client`. Hiro kept `control_requests`/`stats` on the context; here they
+    /// live inside [`TracedHttp`].
+    pub traced_http: TracedHttp,
+    pub client: StoreClient<TracedHttp>,
+
+    pub session: StoreSession,
+    pub session_file_path: Option<PathBuf>,
+
+    pub cert_path: Option<String>,
+    pub certificate: Option<Vec<u8>>,
+    pub cert_info: Option<Value>,
+    pub developer_token: Option<String>,
+    pub api_token: Option<String>,
+    pub media_user_token: Option<String>,
+    pub media_user_token_source: Option<String>,
+    pub amp_token_attempted: bool,
+    pub amp_token_error: Option<String>,
+
+    /// Artwork/meta caches. Hiro guarded these with per-context locks for
+    /// concurrent prefetch; reprise runs tracks sequentially for now, so plain
+    /// maps suffice (locking lands with concurrent metadata fetching).
+    pub artwork_cache: HashMap<String, Vec<u8>>,
+    pub meta_cache: HashMap<String, Value>,
+
+    pub quality_priority: Vec<String>,
+    pub save_playlist: bool,
+    pub muxer: String,
+    pub progressive: bool,
+    pub resume: bool,
+    pub fsync: bool,
+
+    pub relogin_options: ReloginOptions,
+    pub relogin_attempted: bool,
+    pub relogged_in: bool,
+
+    pub skip_precheck: bool,
+    pub precheck: Option<Value>,
+
+    pub lease_enabled: bool,
+    pub lease_state: Option<LeaseState>,
+    pub lease_summary: Option<LeaseSummary>,
+    pub lease_renew_buffer: f64,
+}
+
+impl Runtime {
+    /// Require a dedicated store profile (hiro `_require_store_profile`). The
+    /// `port` backend always requires one; the native-backend shortcut
+    /// (`_session_profile`) is deferred with the native backend.
+    pub fn require_store_profile(&self, store_state: Option<&str>) -> Result<DeviceProfile> {
+        self.store_profile(store_state)?.ok_or_else(|| {
+            Error::new(
+                "Missing dedicated store profile: reusing the primary device profile is not allowed. Next: provision a store profile with `hiro device new` or pass --store-state <dir>.",
+            )
+        })
+    }
+
+    /// Assemble a [`RunContext`] (hiro `_prepare_run_context`): normalize the
+    /// source, require the store profile, build the traced client, load the
+    /// session and seed cached AMP tokens.
+    pub fn prepare_run_context(
+        &self,
+        options: &PrepareRunContextOptions<'_>,
+    ) -> Result<RunContext> {
+        let normalized_source = normalize_run_source(options.source)?;
+        let store_profile = self.require_store_profile(options.store_state)?;
+
+        // Traced HTTP over the shared client; the store client reuses the same
+        // wrapper so clock tracking/counting covers both (hiro `client.http =
+        // traced_http`).
+        let inner: Arc<dyn HttpAll> = self.http.clone();
+        let traced_http = TracedHttp::new(inner, Arc::clone(&self.clock), true);
+        let client = port::make_store_client(
+            traced_http.clone(),
+            &store_profile,
+            None,
+            Some(Arc::clone(&self.clock)),
+            &self.user_agent,
+        )?;
+
+        if normalized_source == RunSource::EnhancedHls {
+            // hiro opens a SAP session here (`client.sap = self.open_sap(client)`);
+            // open_sap is deferred with the store-signer work.
+            return Err(Error::new(
+                "enhanced-hls source requires open_sap, which is not ported yet; use source=subplayback",
+            ));
+        }
+
+        // Session load. Hiro falls back to `_handle_session_expired` (relogin)
+        // on a ConfigError when relogin is enabled; that path lands with the
+        // resilience branches, so errors propagate for now.
+        let session = match options.session_path {
+            Some(path) => port::load_store_session(&expanduser(path).to_string_lossy())?,
+            None => self.store_session()?,
+        };
+
+        let mut ctx = RunContext {
+            normalized_source,
+            store_profile: store_profile.clone(),
+            store_state: options.store_state.map(|s| s.to_owned()),
+            session_path: options.session_path.map(|s| s.to_owned()),
+            traced_http: traced_http.clone(),
+            client,
+            session,
+            session_file_path: None,
+            cert_path: options.cert_path.map(|s| s.to_owned()),
+            certificate: None,
+            cert_info: None,
+            developer_token: None,
+            api_token: None,
+            media_user_token: None,
+            media_user_token_source: None,
+            amp_token_attempted: false,
+            amp_token_error: None,
+            artwork_cache: HashMap::new(),
+            meta_cache: HashMap::new(),
+            quality_priority: Vec::new(),
+            save_playlist: false,
+            muxer: "none".to_owned(),
+            progressive: true,
+            resume: true,
+            fsync: true,
+            relogin_options: ReloginOptions {
+                enabled: options.relogin,
+                email: options.email.map(|s| s.to_owned()),
+                password_file: options.password_file.map(|s| s.to_owned()),
+                password_provider: options.password_provider.clone(),
+                two_factor: options.two_factor.map(|s| s.to_owned()),
+            },
+            relogin_attempted: false,
+            relogged_in: false,
+            skip_precheck: options.skip_precheck,
+            precheck: None,
+            lease_enabled: options.lease,
+            lease_state: None,
+            lease_summary: None,
+            lease_renew_buffer: DEFAULT_LEASE_RENEW_BUFFER_SECONDS,
+        };
+
+        // Session guid falls back to the store profile's guid (hiro).
+        if ctx.session.guid.is_empty() && !ctx.store_profile.guid.is_empty() {
+            ctx.session.guid = ctx.store_profile.guid.clone();
+        }
+
+        // Seed cached AMP tokens from the candidate session file (hiro).
+        let candidate_session_file = match options.session_path {
+            Some(path) => expanduser(path),
+            None => session_path_for(&self.path("store.json").to_string_lossy()),
+        };
+        if candidate_session_file.is_file() {
+            ctx.session_file_path = Some(candidate_session_file.clone());
+            let cached_amp =
+                read_session_amp_tokens(&candidate_session_file.to_string_lossy())?;
+            let media_user_token = cached_amp
+                .get("media_user_token")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let Some(token) = media_user_token {
+                ctx.media_user_token = Some(token.to_owned());
+                ctx.media_user_token_source = Some("cache".to_owned());
+                let api_token = cached_amp
+                    .get("api_token")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_owned());
+                let expires_at = cached_amp.get("api_token_expires_at").and_then(Value::as_f64);
+                if is_api_token_fresh(
+                    api_token.as_deref(),
+                    expires_at,
+                    Some(self.clock.now()),
+                    DEFAULT_TOKEN_EXPIRY_SKEW,
+                ) {
+                    ctx.api_token = api_token.clone();
+                    ctx.developer_token = api_token;
+                }
+            }
+        }
+
+        Ok(ctx)
+    }
+}

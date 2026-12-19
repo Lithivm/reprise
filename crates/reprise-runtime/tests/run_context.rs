@@ -1,0 +1,252 @@
+//! Tests for [`Runtime::prepare_run_context`] and the [`RunContext`] bag
+//! (hiro `runtime.py` `_prepare_run_context`): source normalization, store
+//! profile requirement, session load + guid fallback, cached AMP token seeding,
+//! and the deferred enhanced-hls / unknown-source error paths.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use reprise_auth::adi_state::PROFILE_STORE;
+use reprise_runtime::run_context::{normalize_run_source, PrepareRunContextOptions, RunSource};
+use reprise_runtime::runtime::Runtime;
+use serde_json::{json, Value};
+
+static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "reprise_run_context_{}_{}_{}",
+        std::process::id(),
+        n,
+        tag
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn valid_device_json(profile: u64) -> Value {
+    json!({
+        "android_id": "test-android",
+        "guid": "store-guid",
+        "state": {
+            "profile": profile,
+            "profile_data": hex(&vec![0u8; 60]),
+            "secondary": hex(&vec![0u8; 272]),
+            "encrypted_seed": hex(&vec![0u8; 32]),
+            "extra_data": hex(&vec![0u8; 8]),
+            "option": null
+        },
+        "storefront": "143441-1,29",
+        "platform_name": "store"
+    })
+}
+
+fn write_json(path: &PathBuf, value: &Value) {
+    fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+}
+
+fn now_ts() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+/// A state dir with a store device profile and a session carrying `guid`.
+fn provisioned_dir(tag: &str, session_guid: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    write_json(&dir.join("device.json"), &valid_device_json(PROFILE_STORE));
+    write_json(&dir.join("store.json"), &json!({"guid": session_guid}));
+    dir
+}
+
+// ---- normalize_run_source ----
+
+#[test]
+fn normalize_run_source_parses_and_rejects() {
+    assert_eq!(normalize_run_source("subplayback").unwrap(), RunSource::Subplayback);
+    assert_eq!(normalize_run_source("enhanced-hls").unwrap(), RunSource::EnhancedHls);
+    assert!(normalize_run_source("bogus").is_err());
+    assert!(normalize_run_source("").is_err());
+}
+
+// ---- prepare_run_context ----
+
+#[test]
+fn prepare_sets_profile_session_and_defaults() {
+    let dir = provisioned_dir("basic", "session-guid");
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let ctx = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(ctx.normalized_source, RunSource::Subplayback);
+    assert_eq!(ctx.store_profile.guid, "store-guid");
+    assert_eq!(ctx.session.guid, "session-guid");
+    // hiro ctx defaults.
+    assert_eq!(ctx.muxer, "none");
+    assert!(ctx.progressive);
+    assert!(ctx.resume);
+    assert!(ctx.fsync);
+    assert!(!ctx.save_playlist);
+    assert!(ctx.quality_priority.is_empty());
+    assert_eq!(ctx.lease_renew_buffer, 60.0);
+    assert!(!ctx.lease_enabled);
+    assert!(!ctx.skip_precheck);
+    assert!(!ctx.relogin_options.enabled);
+    assert!(ctx.certificate.is_none());
+    assert!(ctx.developer_token.is_none());
+    // No session.json alongside => no cached AMP tokens.
+    assert!(ctx.media_user_token.is_none());
+    assert_eq!(ctx.traced_http.media_request_count(), 0);
+}
+
+#[test]
+fn prepare_requires_store_profile() {
+    let dir = temp_dir("no_profile");
+    write_json(&dir.join("store.json"), &json!({"guid": "g"}));
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let err = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            ..Default::default()
+        })
+        .err()
+        .expect("expected an error")
+        .to_string();
+    assert!(
+        err.contains("store profile"),
+        "expected a missing-store-profile error, got: {err}"
+    );
+}
+
+#[test]
+fn prepare_falls_back_to_profile_guid() {
+    let dir = provisioned_dir("guid_fallback", "");
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let ctx = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        ctx.session.guid, "store-guid",
+        "empty session guid falls back to the store profile guid"
+    );
+}
+
+#[test]
+fn prepare_seeds_cached_amp_tokens_when_fresh() {
+    let dir = provisioned_dir("amp_fresh", "session-guid");
+    // The run-session file (session.json) carries cached AMP tokens.
+    write_json(
+        &dir.join("session.json"),
+        &json!({
+            "media_user_token": "MUT-1",
+            "api_token": "API-1",
+            "api_token_expires_at": now_ts() + 3600.0,
+        }),
+    );
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let ctx = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(ctx.media_user_token.as_deref(), Some("MUT-1"));
+    assert_eq!(ctx.media_user_token_source.as_deref(), Some("cache"));
+    assert_eq!(ctx.api_token.as_deref(), Some("API-1"));
+    assert_eq!(ctx.developer_token.as_deref(), Some("API-1"));
+    assert!(ctx.session_file_path.is_some());
+}
+
+#[test]
+fn prepare_skips_stale_api_token() {
+    let dir = provisioned_dir("amp_stale", "session-guid");
+    write_json(
+        &dir.join("session.json"),
+        &json!({
+            "media_user_token": "MUT-1",
+            "api_token": "API-1",
+            "api_token_expires_at": now_ts() - 3600.0,
+        }),
+    );
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let ctx = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(ctx.media_user_token.as_deref(), Some("MUT-1"));
+    assert!(
+        ctx.api_token.is_none(),
+        "expired api_token must not be promoted"
+    );
+    assert!(ctx.developer_token.is_none());
+}
+
+#[test]
+fn prepare_explicit_session_path_overrides() {
+    let dir = temp_dir("explicit_session");
+    write_json(&dir.join("device.json"), &valid_device_json(PROFILE_STORE));
+    let session_file = dir.join("custom-session.json");
+    write_json(&session_file, &json!({"guid": "custom-guid"}));
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let ctx = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            session_path: Some(session_file.to_str().unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(ctx.session.guid, "custom-guid");
+    assert_eq!(ctx.session_file_path, Some(session_file));
+}
+
+#[test]
+fn prepare_rejects_enhanced_hls_until_open_sap() {
+    let dir = provisioned_dir("enhanced", "session-guid");
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let err = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            source: "enhanced-hls",
+            ..Default::default()
+        })
+        .err()
+        .expect("expected an error")
+        .to_string();
+    assert!(err.contains("open_sap"), "got: {err}");
+}
+
+#[test]
+fn prepare_rejects_unknown_source() {
+    let dir = provisioned_dir("unknown_src", "session-guid");
+    let rt = Runtime::create(dir.to_str().unwrap()).unwrap();
+    let err = rt
+        .prepare_run_context(&PrepareRunContextOptions {
+            store_state: Some(dir.to_str().unwrap()),
+            source: "bogus",
+            ..Default::default()
+        })
+        .err()
+        .expect("expected an error")
+        .to_string();
+    assert!(err.contains("unknown playback source"), "got: {err}");
+}
