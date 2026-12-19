@@ -5,6 +5,12 @@
 推进方式：按阶段推进，做一个勾一个，每块都带对照 hiro / 参考向量的测试并单独提交。
 最终形态：CLI（agent 友好）+ GPUI 桌面应用，两者共用同一套业务库，不各写一遍流程。
 
+已定技术决策：
+- 预取并发：`std::thread::scope` + `mpsc`（零新依赖，精确控制 concurrency）；
+- CLI：`clap`（derive 风格）；
+- `device_admin.py`：先盘点与 reprise-auth 的重叠，只移植差量；
+- radio（`radio.py`/`run_radio`/双轨 mux）：降为后续可选，不进当前排期（见文末）。
+
 ## 已完成
 
 ### reprise-crypto（纯计算格式/加解密层）
@@ -64,9 +70,9 @@
   - [x] 输出收尾：`media_finalize.rs`（`_finalize_alac_output`/`_write_track_sidecars`/`_write_lyrics_sidecar`/`_write_cover_sidecar`/`_cover_sidecar_extension`/`_ffmpeg_decode_verify`/`_is_alac_quality`；8 项对照测试，含 ALAC 损坏帧修复 + `AlacBroken` 标签写盘）
   - [x] classic 回退：`classic_fallback.rs`（`_bind_classic_subkeybag`/`_try_execute_classic_assets`/`_execute_classic_track`；逐 sinf2 种子派生、资产回退顺序、HLS 兑底、结果字典；10 项对照测试，bind 成功路径受 fixture h3 长度限制在 crypto 层验证错误语义）
   - [x] resilience：`resilience.rs`（`inspect_relogin_readiness`/`_resolve_optional_store_profile`、`Runtime::login`（要求已有 store profile，自举登录留给 CLI）、`_reconcile_device_storefront`、`_handle_session_expired` + `SessionExpired` 结构化错误；15 项对照测试，login 成功路径待商店 mock 集成测试）
-  - [ ] 双轨 mux（radio）、`run`/`run_radio` 编排（预取、并发、目录模板、playlist 写出）
+  - [ ] `run` 编排（预取、并发、目录模板、playlist 写出；预取并发用 scoped 线程 + mpsc）
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
-- [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
+- [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
 
 ### 阶段 6：Agent 友好 CLI 与配置
 CLI 设计原则（先定接口再实现）：
@@ -74,7 +80,7 @@ CLI 设计原则（先定接口再实现）：
 - 双输出模式：默认人类可读，`--json` 输出结构化结果到 stdout；日志、进度、诊断一律走 stderr；
 - 稳定契约：语义化退出码、错误信息可定位、`--dry-run`、幂等与可重试；
 - 自描述：`--help` 覆盖全部参数与示例；配置探测走 `doctor --json`；
-- 对齐 hiro 的 CLI 命令/参数与 TOML 配置语义，差异需记录。
+- 对齐 hiro 的 CLI 命令/参数与 TOML 配置语义，差异需记录；参数解析用 `clap`（derive）。
 - [ ] `config.py`（TOML 解析与参数校验；依赖本阶段 CLI 与阶段 4/5 校验器）
 - [ ] `cli.py` / 二进制入口
 - [ ] CLI 集成测试（agent 场景：非交互、`--json`、退出码、无 TTY）
@@ -89,3 +95,8 @@ CLI 设计原则（先定接口再实现）：
 
 ### 阶段 8：端到端集成与收尾
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件
+
+## 后续可选（不进当前排期）
+- [ ] radio 功能：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、
+      `runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。
+      不阻塞 CLI 主路径；CLI 的 `radio` 子命令可后补。
