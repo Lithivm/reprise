@@ -56,6 +56,9 @@ pub struct ClassicRunOptions<'a> {
     pub faststart: bool,
     pub concurrency: u32,
     pub target_resolver: Option<&'a TargetResolver<'a>>,
+    /// 批量覆盖写入时的封面位置（Some 时解析出目标后写入
+    /// `ctx.cover_positions`，与 [`crate::single_track::ExecuteTrackOptions`] 一致）。
+    pub cover_position: Option<i64>,
 }
 
 fn or_default<'a>(value: &'a str, fallback: &'a str) -> &'a str {
@@ -312,6 +315,9 @@ impl Runtime {
                     fs::create_dir_all(parent)
                         .map_err(|e| Error::new(format!("create output dir: {e}")))?;
                 }
+            }
+            if let Some(position) = options.cover_position {
+                ctx.cover_positions.insert(resolved_target.clone(), position);
             }
         }
 

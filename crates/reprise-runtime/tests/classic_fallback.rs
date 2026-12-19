@@ -206,6 +206,7 @@ fn classic_options<'a>(
         faststart: true,
         concurrency: 4,
         target_resolver: None,
+        cover_position: None,
     }
 }
 

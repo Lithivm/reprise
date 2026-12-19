@@ -323,6 +323,7 @@ fn execute_options<'a>(
         write_track_cover: true,
         target_resolver: None,
         prefetched,
+        cover_position: None,
     }
 }
 

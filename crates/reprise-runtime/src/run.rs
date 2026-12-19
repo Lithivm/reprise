@@ -1,0 +1,1498 @@
+//! Run orchestration: resolve, download, decrypt, and tag a single track or
+//! collection.
+//!
+//! Ports hiro `runtime.py`'s `run` (AGPL-3.0-only). B1 阶段：目标规划（目录/
+//! 文件名模板）、`_resolve_catalog`、lease 三件套、质量优先级回退与**顺序**
+//! 曲目循环。预取编排（`_prefetch_track_stream`/`_prefetch_dir_group_tags`）、
+//! 并发（`_run_song_jobs` 的 scoped 线程版）、playlist 写出与集合封面
+//! （`_write_batch_playlist`/`_write_collection_cover`）在后续增量落地。
+//!
+//! hiro 的 `run_radio`（电台录制）已降级为后续可选项，不在本模块。
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use reprise_auth::live::artwork::validate_artwork_format;
+use reprise_auth::live::catalog::{
+    resolve_catalog_tracks, resolve_storefront_language, storefront_country_code,
+    CatalogCollection, CatalogTrack,
+};
+use reprise_net::dispatch::{
+    lease_renew, lease_start, lease_stop, LeaseRequestOptions, LeaseSummary, SYNC_TYPE_LEASE,
+};
+use reprise_net::error::{Error, Result};
+use reprise_net::log::get_logger;
+use reprise_net::pipeline::validate_concurrency;
+use reprise_net::track::quality_candidates;
+use reprise_net::urls::{
+    format_disc_dir_name, format_dir_name, format_track_filename, parse_link,
+    parse_track_selection, select_tracks, template_uses_deferred_fields, validate_dir_template,
+    validate_disc_dir_template, validate_name_template, validate_quality,
+    validate_quality_priority, validate_template_tag, validate_video_quality, DirRenderOptions,
+    StoreLink, TagOptions, TrackFormatOptions, DEFAULT_CLEAN_TAG, DEFAULT_EXPLICIT_TAG,
+    DEFAULT_NAME_TEMPLATE, DEFAULT_PLAYLIST_NAME_TEMPLATE,
+};
+
+use crate::classic_fallback::TargetResolver;
+use crate::media_outputs::MediaOutputs;
+use crate::run_context::{sbsync_identity, PrepareRunContextOptions, RunContext, RunSource};
+use crate::runtime::Runtime;
+use crate::session::{classify_session_failure, expanduser};
+use crate::single_track::{ExecuteTrackOptions, TrackError};
+
+// ---------------------------------------------------------------------------
+// 运行选项
+// ---------------------------------------------------------------------------
+
+/// [`Runtime::run`] 的关键字参数包（hiro `runtime.py` `run` 签名默认值）。
+pub struct RunOptions {
+    pub url: String,
+    /// hiro 默认 `'alac'`。
+    pub quality: String,
+    pub out: Option<String>,
+    pub store_state: Option<String>,
+    /// hiro 默认 `'subplayback'`。
+    pub source: String,
+    pub session_path: Option<String>,
+    pub cert_path: Option<String>,
+    /// 曲目选择规格（hiro `tracks`，如 `"1,3,5-8"`）。
+    pub tracks: Option<String>,
+    pub overwrite: bool,
+    pub name_template: Option<String>,
+    pub playlist_name_template: Option<String>,
+    pub dir_template: Option<String>,
+    pub playlist_dir_template: Option<String>,
+    pub disc_dir_template: Option<String>,
+    pub explicit_tag: String,
+    pub clean_tag: String,
+    pub apple_master_tag: String,
+    pub default_dir_layout: Option<bool>,
+    pub embed_metadata: bool,
+    pub embed_artwork: bool,
+    /// hiro `DEFAULT_ARTWORK_SIZE = 5000`。
+    pub artwork_size: i64,
+    /// hiro `DEFAULT_ARTWORK_FORMAT = 'jpg'`。
+    pub artwork_format: String,
+    pub fetch_lyrics: bool,
+    pub media_user_token: Option<String>,
+    /// hiro 默认 `'lrc'`。
+    pub lyrics_format: String,
+    pub save_sidecars: bool,
+    pub media_outputs: MediaOutputs,
+    pub alac_repair: bool,
+    pub ffmpeg_verify: bool,
+    pub faststart: bool,
+    /// 下载 segment 并发（hiro `DEFAULT_CONCURRENCY = 4`）。
+    pub concurrency: u32,
+    pub relogin: bool,
+    pub email: Option<String>,
+    pub password_file: Option<String>,
+    /// 静态两步验证码（动态 TOTP 由 CLI 直连 login）。
+    pub two_factor: Option<String>,
+    pub skip_precheck: bool,
+    pub lease: bool,
+    /// hiro 默认 `'best'`。
+    pub video_quality: String,
+    /// 原始质量优先级规格（逗号分隔）；None → 空。
+    pub quality_priority: Option<String>,
+    pub save_playlist: bool,
+    /// hiro 默认 `'none'`。
+    pub muxer: String,
+    pub progressive: bool,
+    pub resume: bool,
+    pub fsync: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            quality: "alac".to_owned(),
+            out: None,
+            store_state: None,
+            source: "subplayback".to_owned(),
+            session_path: None,
+            cert_path: None,
+            tracks: None,
+            overwrite: false,
+            name_template: None,
+            playlist_name_template: None,
+            dir_template: None,
+            playlist_dir_template: None,
+            disc_dir_template: None,
+            explicit_tag: DEFAULT_EXPLICIT_TAG.to_owned(),
+            clean_tag: DEFAULT_CLEAN_TAG.to_owned(),
+            apple_master_tag: DEFAULT_EXPLICIT_TAG.to_owned()
+                .replace("[E]", "[M]"),
+            default_dir_layout: None,
+            embed_metadata: true,
+            embed_artwork: true,
+            artwork_size: 5000,
+            artwork_format: "jpg".to_owned(),
+            fetch_lyrics: true,
+            media_user_token: None,
+            lyrics_format: "lrc".to_owned(),
+            save_sidecars: true,
+            media_outputs: MediaOutputs::default(),
+            alac_repair: true,
+            ffmpeg_verify: false,
+            faststart: true,
+            concurrency: 4,
+            relogin: false,
+            email: None,
+            password_file: None,
+            two_factor: None,
+            skip_precheck: false,
+            lease: false,
+            video_quality: "best".to_owned(),
+            quality_priority: None,
+            save_playlist: false,
+            muxer: "none".to_owned(),
+            progressive: true,
+            resume: true,
+            fsync: true,
+        }
+    }
+}
+
+/// 校验后的运行参数（[`Runtime::run`] 内部传递给 collection/single 分支）。
+struct ValidatedRun<'a> {
+    quality: &'a str,
+    video_quality: &'a str,
+    concurrency: u32,
+    artwork_format: &'a str,
+    /// `name_template` 为 None 时的有效模板。
+    name_template: &'a str,
+    dir_template: Option<&'a str>,
+    playlist_dir_template: Option<&'a str>,
+    disc_dir_template: Option<&'a str>,
+    explicit_tag: &'a str,
+    clean_tag: &'a str,
+    apple_master_tag: &'a str,
+    default_dir_layout: Option<bool>,
+    media_outputs: MediaOutputs,
+    quality_priority: &'a [String],
+}
+
+// ---------------------------------------------------------------------------
+// 目标规划（hiro runtime.py 模块级辅助函数）
+// ---------------------------------------------------------------------------
+
+/// [`CatalogTrack`] 的模板渲染 JSON 表示。
+fn track_value(track: &CatalogTrack) -> Value {
+    Value::Object(track.to_dict())
+}
+
+/// hiro `_is_collection_link`。
+pub fn is_collection_link(link: &StoreLink) -> bool {
+    (link.kind == "album" && link.track_id.is_none())
+        || matches!(link.kind.as_str(), "playlist" | "artist" | "isrc")
+}
+
+/// hiro `_is_directory_output`。
+pub fn is_directory_output(out: Option<&str>) -> bool {
+    match out {
+        None => false,
+        Some(raw) => {
+            let path = expanduser(raw);
+            raw.ends_with('/') || raw.ends_with('\\') || path.is_dir()
+        }
+    }
+}
+
+/// hiro `_resolve_batch_output_dir`：集合/批量下载的输出目录。
+pub fn resolve_batch_output_dir(out: Option<&str>) -> Result<PathBuf> {
+    let target = match out {
+        None => PathBuf::from("downloads"),
+        Some(raw) => expanduser(raw),
+    };
+    if target.exists() && !target.is_dir() {
+        return Err(Error::new(format!(
+            "output path for album/playlist/batch download must be a directory: {}",
+            target.display()
+        )));
+    }
+    fs::create_dir_all(&target).map_err(|error| {
+        Error::new(format!("create output directory: {error}"))
+    })?;
+    Ok(target)
+}
+
+/// hiro `_effective_dir_template`：集合类别的有效目录模板。
+pub fn effective_dir_template(
+    collection_kind: &str,
+    is_default: bool,
+    dir_template: Option<&str>,
+    playlist_dir_template: Option<&str>,
+    playlist_name: Option<&str>,
+) -> Option<String> {
+    if !is_default && dir_template.is_none() && playlist_dir_template.is_none() {
+        return None;
+    }
+    if is_default && matches!(collection_kind, "music-video" | "music-videos") {
+        return None;
+    }
+    if collection_kind == "playlist" {
+        if let Some(template) = playlist_dir_template {
+            return Some(template.to_owned());
+        }
+        if let Some(template) = dir_template {
+            if template.contains("{playlist") || !is_default {
+                return Some(template.to_owned());
+            }
+        }
+        if let Some(name) = playlist_name {
+            if !name.is_empty() {
+                return Some(reprise_net::urls::DEFAULT_PLAYLIST_DIR_TEMPLATE.to_owned());
+            }
+        }
+        return None;
+    }
+    if matches!(collection_kind, "album" | "artist") {
+        return Some(
+            dir_template
+                .unwrap_or(reprise_net::urls::DEFAULT_DIR_TEMPLATE)
+                .to_owned(),
+        );
+    }
+    if matches!(collection_kind, "song" | "songs" | "isrc") {
+        return dir_template.map(str::to_owned);
+    }
+    None
+}
+
+/// hiro `_append_disc_subdir`。
+fn append_disc_subdir(
+    base: &Path,
+    track: &CatalogTrack,
+    disc_dir_template: Option<&str>,
+) -> Result<PathBuf> {
+    let Some(template) = disc_dir_template.filter(|template| !template.is_empty()) else {
+        return Ok(base.to_path_buf());
+    };
+    let disc_sub = format_disc_dir_name(&track_value(track), template)?;
+    if disc_sub.is_empty() {
+        Ok(base.to_path_buf())
+    } else {
+        Ok(base.join(disc_sub))
+    }
+}
+
+/// [`track_output_dir`] 的选项包。
+pub struct TrackDirOptions<'a> {
+    pub is_default: bool,
+    pub dir_template: Option<&'a str>,
+    pub playlist_dir_template: Option<&'a str>,
+    pub disc_dir_template: Option<&'a str>,
+    pub playlist_name: Option<&'a str>,
+    pub playlist_artist: Option<&'a str>,
+    pub codec: Option<&'a str>,
+    pub quality: Option<&'a str>,
+    pub explicit_tag: &'a str,
+    pub clean_tag: &'a str,
+    pub apple_master_tag: &'a str,
+}
+
+/// hiro `_track_output_dir`：集合曲目的目录（默认布局或显式模板）。
+pub fn track_output_dir(
+    base: &Path,
+    track: &CatalogTrack,
+    collection_kind: &str,
+    options: &TrackDirOptions<'_>,
+) -> Result<PathBuf> {
+    if !options.is_default
+        && options.dir_template.is_none()
+        && options.playlist_dir_template.is_none()
+    {
+        if matches!(collection_kind, "album" | "artist")
+            && options
+                .disc_dir_template
+                .is_some_and(|template| !template.is_empty())
+        {
+            return append_disc_subdir(base, track, options.disc_dir_template);
+        }
+        return Ok(base.to_path_buf());
+    }
+    if options.is_default && matches!(collection_kind, "music-video" | "music-videos") {
+        return Ok(base.join("music-videos"));
+    }
+    let Some(template) = effective_dir_template(
+        collection_kind,
+        options.is_default,
+        options.dir_template,
+        options.playlist_dir_template,
+        options.playlist_name,
+    ) else {
+        return Ok(base.to_path_buf());
+    };
+    let tags = TagOptions {
+        explicit_tag: options.explicit_tag,
+        clean_tag: options.clean_tag,
+        apple_master_tag: options.apple_master_tag,
+    };
+    if collection_kind == "playlist" {
+        let render = DirRenderOptions {
+            playlist_name: options.playlist_name,
+            playlist_artist: options.playlist_artist,
+            codec: options.codec,
+            quality: options.quality,
+            tag: Some(""),
+            tags,
+        };
+        let name = format_dir_name(&track_value(track), &template, &render)?;
+        return Ok(if name.is_empty() {
+            base.to_path_buf()
+        } else {
+            base.join(name)
+        });
+    }
+    if matches!(
+        collection_kind,
+        "album" | "artist" | "song" | "songs" | "isrc"
+    ) {
+        let render = DirRenderOptions {
+            playlist_name: None,
+            playlist_artist: None,
+            codec: options.codec,
+            quality: options.quality,
+            tag: None,
+            tags,
+        };
+        let name = format_dir_name(&track_value(track), &template, &render)?;
+        let target = if name.is_empty() {
+            base.to_path_buf()
+        } else {
+            base.join(name)
+        };
+        return append_disc_subdir(&target, track, options.disc_dir_template);
+    }
+    Ok(base.to_path_buf())
+}
+
+/// hiro `_track_filename`：模板文件名或 `{adam_id}{ext}` 兜底。
+fn track_filename(
+    adam_id: &str,
+    kind: &str,
+    track: Option<&CatalogTrack>,
+    name_template: Option<&str>,
+    playlist_index: Option<i64>,
+    playlist_name: Option<&str>,
+    playlist_artist: Option<&str>,
+    codec: Option<&str>,
+    quality: Option<&str>,
+    explicit_tag: &str,
+    clean_tag: &str,
+    apple_master_tag: &str,
+) -> Result<String> {
+    let ext = if matches!(kind, "music-video" | "music-videos") {
+        ".mp4"
+    } else {
+        ".m4a"
+    };
+    let Some(template) = name_template else {
+        return Ok(format!("{adam_id}{ext}"));
+    };
+    let naming_track = track.cloned().unwrap_or(CatalogTrack {
+        adam_id: adam_id.to_owned(),
+        kind: kind.to_owned(),
+        ..CatalogTrack::default()
+    });
+    let options = TrackFormatOptions {
+        template,
+        ext: Some(ext),
+        playlist_index,
+        playlist_name,
+        playlist_artist,
+        codec,
+        quality,
+        tag: None,
+        explicit_tag,
+        clean_tag,
+        apple_master_tag,
+    };
+    format_track_filename(&track_value(&naming_track), &options)
+}
+
+/// [`unique_batch_target`] 的选项包。
+pub struct BatchTargetOptions<'a> {
+    pub playlist_index: Option<i64>,
+    pub playlist_name: Option<&'a str>,
+    pub playlist_artist: Option<&'a str>,
+    pub codec: Option<&'a str>,
+    pub quality: Option<&'a str>,
+    pub explicit_tag: &'a str,
+    pub clean_tag: &'a str,
+    pub apple_master_tag: &'a str,
+}
+
+/// hiro `_unique_batch_target`：按目录序保留唯一文件名（重复时附加 adam_id）。
+pub fn unique_batch_target(
+    out_dir: &Path,
+    track: &CatalogTrack,
+    name_template: &str,
+    used_names: &mut HashSet<String>,
+    options: &BatchTargetOptions<'_>,
+) -> Result<PathBuf> {
+    let mut name = track_filename(
+        &track.adam_id,
+        &track.kind,
+        Some(track),
+        Some(name_template),
+        options.playlist_index,
+        options.playlist_name,
+        options.playlist_artist,
+        options.codec,
+        options.quality,
+        options.explicit_tag,
+        options.clean_tag,
+        options.apple_master_tag,
+    )?;
+    let dir_key = out_dir.to_string_lossy().replace('\\', "/").to_lowercase();
+    let mut key = format!("{dir_key}\0{}", name.to_lowercase());
+    if used_names.contains(&key) {
+        let (base, suffix) = match name.rfind('.') {
+            Some(index) => (
+                name[..index].to_owned(),
+                format!(".{}", &name[index + 1..]),
+            ),
+            None => (name.clone(), String::new()),
+        };
+        name = format!("{base} ({}){suffix}", track.adam_id);
+        key = format!("{dir_key}\0{}", name.to_lowercase());
+        // 播放列表可能把同一首歌收录两次以上。
+        let mut repeat = 2u32;
+        while used_names.contains(&key) {
+            name = format!("{base} ({}-{}){suffix}", track.adam_id, repeat);
+            key = format!("{dir_key}\0{}", name.to_lowercase());
+            repeat += 1;
+        }
+    }
+    used_names.insert(key);
+    Ok(out_dir.join(name))
+}
+
+/// [`resolve_single_output`] 的选项包。
+pub struct SingleOutputOptions<'a> {
+    pub track: Option<&'a CatalogTrack>,
+    pub name_template: Option<&'a str>,
+    pub dir_template: Option<&'a str>,
+    pub disc_dir_template: Option<&'a str>,
+    pub default_dir_layout: Option<bool>,
+    pub codec: Option<&'a str>,
+    pub quality: Option<&'a str>,
+    pub explicit_tag: &'a str,
+    pub clean_tag: &'a str,
+    pub apple_master_tag: &'a str,
+}
+
+/// hiro `_resolve_single_output`：单曲输出路径（文件/目录/默认布局三态）。
+pub fn resolve_single_output(
+    out: Option<&str>,
+    adam_id: &str,
+    kind: &str,
+    options: &SingleOutputOptions<'_>,
+) -> Result<PathBuf> {
+    let is_default = options.default_dir_layout.unwrap_or(out.is_none());
+    let apply_single_subdir = |base: PathBuf| -> Result<PathBuf> {
+        if matches!(kind, "music-video" | "music-videos") {
+            return Ok(if is_default {
+                base.join("music-videos")
+            } else {
+                base
+            });
+        }
+        let has_dir_context = options.track.is_some()
+            || options.codec.is_some()
+            || options.quality.is_some();
+        if let Some(dir_template) = options.dir_template.filter(|template| !template.is_empty()) {
+            if has_dir_context {
+                let naming_track = options.track.cloned().unwrap_or(CatalogTrack {
+                    adam_id: adam_id.to_owned(),
+                    kind: kind.to_owned(),
+                    ..CatalogTrack::default()
+                });
+                let render = DirRenderOptions {
+                    playlist_name: None,
+                    playlist_artist: None,
+                    codec: options.codec,
+                    quality: options.quality,
+                    tag: None,
+                    tags: TagOptions {
+                        explicit_tag: options.explicit_tag,
+                        clean_tag: options.clean_tag,
+                        apple_master_tag: options.apple_master_tag,
+                    },
+                };
+                let sub = format_dir_name(&track_value(&naming_track), dir_template, &render)?;
+                let mut target_dir = if sub.is_empty() {
+                    base
+                } else {
+                    base.join(sub)
+                };
+                if let Some(disc_template) =
+                    options.disc_dir_template.filter(|template| !template.is_empty())
+                {
+                    if options.track.is_some() {
+                        let disc_sub =
+                            format_disc_dir_name(&track_value(&naming_track), disc_template)?;
+                        if !disc_sub.is_empty() {
+                            target_dir = target_dir.join(disc_sub);
+                        }
+                    }
+                }
+                return Ok(target_dir);
+            }
+        }
+        Ok(base)
+    };
+    let Some(out) = out else {
+        let base = apply_single_subdir(PathBuf::from("downloads"))?;
+        let name = track_filename(
+            adam_id,
+            kind,
+            options.track,
+            options.name_template,
+            None,
+            None,
+            None,
+            None,
+            None,
+            options.explicit_tag,
+            options.clean_tag,
+            options.apple_master_tag,
+        )?;
+        return Ok(base.join(name));
+    };
+    let path = expanduser(out);
+    let as_dir = out.ends_with('/')
+        || out.ends_with('\\')
+        || path.is_dir()
+        || (options.default_dir_layout == Some(true) && path.extension().is_none());
+    if as_dir {
+        let target_dir = apply_single_subdir(path)?;
+        fs::create_dir_all(&target_dir)
+            .map_err(|error| Error::new(format!("create output dir: {error}")))?;
+        let name = track_filename(
+            adam_id,
+            kind,
+            options.track,
+            options.name_template,
+            None,
+            None,
+            None,
+            None,
+            None,
+            options.explicit_tag,
+            options.clean_tag,
+            options.apple_master_tag,
+        )?;
+        return Ok(target_dir.join(name));
+    }
+    Ok(path)
+}
+
+/// hiro `lossless_mismatch_warning`：无损请求落到有损编码时告警（防伪无损）。
+pub fn lossless_mismatch_warning(requested_quality: &str, actual_codec: Option<&str>) -> Option<String> {
+    if !matches!(requested_quality, "alac" | "hi-res") {
+        return None;
+    }
+    let codec = actual_codec.unwrap_or("").to_lowercase();
+    if codec.is_empty() || codec.contains("alac") {
+        return None;
+    }
+    const LOSSY: [&str; 7] = ["aac", "mp4a", "ac-3", "ec-3", "atmos", "opus", "mp3"];
+    if LOSSY.iter().any(|tag| codec.contains(tag)) {
+        return Some(format!(
+            "requested {requested_quality} but resolved codec {actual_codec:?} is lossy"
+        ));
+    }
+    None
+}
+
+/// [`LeaseSummary`] 的 JSON 表示（hiro `LeaseState.to_summary` 键集）。
+fn lease_summary_to_json(summary: &LeaseSummary) -> Value {
+    json!({
+        "active": summary.active,
+        "duration_seconds": summary.duration_seconds,
+        "started_at": summary.started_at,
+        "renewed_at": summary.renewed_at,
+        "expires_at": summary.expires_at,
+        "stopped_at": summary.stopped_at,
+        "renew_count": summary.renew_count,
+        "offline_slot_available": summary.offline_slot_available,
+        "has_sub_key_bag": summary.has_sub_key_bag,
+        "sub_key_bag_bytes": summary.sub_key_bag_bytes,
+        "stop_mode": summary.stop_mode,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Runtime 编排
+// ---------------------------------------------------------------------------
+
+impl Runtime {
+    /// hiro `_resolve_catalog`：解析集合曲目（含 clock offset 保护与
+    /// developer token 回填）。
+    pub fn resolve_catalog(
+        &mut self,
+        ctx: &mut RunContext,
+        link: &StoreLink,
+    ) -> Result<CatalogCollection> {
+        let session_storefront = if ctx.session.storefront.is_empty() {
+            None
+        } else {
+            Some(ctx.session.storefront.as_str())
+        };
+        let storefront = link
+            .storefront
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| storefront_country_code(session_storefront, "us"));
+        if link.storefront.is_some() {
+            let (_language, warning) =
+                resolve_storefront_language(link.storefront.as_deref(), "en-US");
+            if let Some(warning) = warning {
+                get_logger("runtime").warning(&format!("storefront: {warning}"));
+            }
+        }
+        // hiro 在 catalog 请求前后保存/恢复 clock offset（traced http 的
+        // clock 跟踪不污染外层）。
+        let saved_offset = self.clock.offset();
+        let outcome = self.resolve_catalog_inner(ctx, link, &storefront);
+        self.clock.set_offset(saved_offset);
+        outcome
+    }
+
+    fn resolve_catalog_inner(
+        &mut self,
+        ctx: &mut RunContext,
+        link: &StoreLink,
+        storefront: &str,
+    ) -> Result<CatalogCollection> {
+        // hiro 的 `_get_dev_token` 只走 scrape；reprise 的
+        // `resolve_catalog_tracks` 缺省回调即 scrape（经 traced http）。
+        let (collection, token) = resolve_catalog_tracks(
+            &ctx.traced_http,
+            &link.kind,
+            &link.resource_id,
+            Some(storefront),
+            ctx.developer_token.as_deref(),
+            None,
+        )?;
+        if let Some(token) = token {
+            ctx.developer_token = Some(token);
+        }
+        Ok(collection)
+    }
+
+    /// hiro `_start_lease`：subplayback 运行时启动订阅播放 lease。
+    pub fn start_lease(&mut self, ctx: &mut RunContext) -> Result<()> {
+        if !ctx.lease_enabled {
+            return Ok(());
+        }
+        if ctx.normalized_source != RunSource::Subplayback {
+            get_logger("runtime").warning(&format!(
+                "lease: skipped (requires source=subplayback, got {})",
+                ctx.normalized_source.as_str()
+            ));
+            return Ok(());
+        }
+        let log = get_logger("runtime");
+        loop {
+            let identity = sbsync_identity(&ctx.store_profile, &ctx.session)?;
+            let options = LeaseRequestOptions {
+                sync_type: SYNC_TYPE_LEASE,
+                guid: None,
+                now: Some(self.clock.now()),
+            };
+            match lease_start(&ctx.traced_http, &identity, &options) {
+                Ok(state) => {
+                    log.info(&format!(
+                        "lease: started (duration={}s, offline_slot={})",
+                        state.duration_seconds,
+                        state
+                            .offline_slot_available
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "-".to_owned())
+                    ));
+                    ctx.lease_summary = Some(state.to_summary());
+                    ctx.lease_state = Some(state);
+                    return Ok(());
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if let Some(failure_info) =
+                        classify_session_failure(None, None, Some(&error))
+                    {
+                        if self
+                            .handle_session_expired(
+                                ctx,
+                                &failure_info,
+                                Some(error),
+                                None,
+                            )
+                            .map_err(|expired| Error::new(expired.to_string()))?
+                        {
+                            continue;
+                        }
+                    }
+                    return Err(Error::new(message));
+                }
+            }
+        }
+    }
+
+    /// hiro `_renew_lease_if_needed`：接近到期时续租。
+    pub fn renew_lease_if_needed(
+        &mut self,
+        ctx: &mut RunContext,
+        adam_id: Option<&str>,
+    ) -> Result<()> {
+        let Some(state) = ctx.lease_state.clone().filter(|state| state.active) else {
+            return Ok(());
+        };
+        let buffer = ctx.lease_renew_buffer;
+        if !state.needs_renew(Some(self.clock.now()), buffer) {
+            return Ok(());
+        }
+        let log = get_logger("runtime");
+        loop {
+            let identity = sbsync_identity(&ctx.store_profile, &ctx.session)?;
+            let options = LeaseRequestOptions {
+                sync_type: SYNC_TYPE_LEASE,
+                guid: None,
+                now: Some(self.clock.now()),
+            };
+            match lease_renew(
+                &ctx.traced_http,
+                &identity,
+                Some(state.clone()),
+                adam_id,
+                &options,
+            ) {
+                Ok(renewed) => {
+                    log.info(&format!(
+                        "lease: renewed (#{}, duration={}s)",
+                        renewed.renew_count, renewed.duration_seconds
+                    ));
+                    ctx.lease_summary = Some(renewed.to_summary());
+                    ctx.lease_state = Some(renewed);
+                    return Ok(());
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if let Some(failure_info) =
+                        classify_session_failure(None, None, Some(&error))
+                    {
+                        if self
+                            .handle_session_expired(
+                                ctx,
+                                &failure_info,
+                                Some(error),
+                                None,
+                            )
+                            .map_err(|expired| Error::new(expired.to_string()))?
+                        {
+                            continue;
+                        }
+                    }
+                    return Err(Error::new(message));
+                }
+            }
+        }
+    }
+
+    /// hiro `_stop_lease`：停止并清理 lease 状态，返回摘要 JSON。
+    pub fn stop_lease(&mut self, ctx: &mut RunContext) -> Result<Option<Value>> {
+        let log = get_logger("runtime");
+        if let Some(state) = ctx.lease_state.take() {
+            let stopped = lease_stop(Some(state), Some(self.clock.now()));
+            let summary = stopped.to_summary();
+            log.info(&format!(
+                "lease: stopped (mode={}, renews={})",
+                summary.stop_mode.as_deref().unwrap_or("-"),
+                summary.renew_count
+            ));
+            ctx.lease_summary = Some(summary.clone());
+            return Ok(Some(lease_summary_to_json(&summary)));
+        }
+        Ok(ctx.lease_summary.as_ref().map(lease_summary_to_json))
+    }
+
+    /// hiro `_execute_track_with_fallback`：按校验后的质量优先级链回退执行。
+    ///
+    /// hiro 只在 `PlaylistError.detail` 含 `quality` 时回退；reprise 的错误是
+    /// 纯字符串，以 `select_variant` 的确定性消息前缀判定「质量不可用」。
+    fn execute_with_fallback(
+        &mut self,
+        ctx: &mut RunContext,
+        base: ExecuteTrackOptions<'_>,
+        quality_priority: &[String],
+    ) -> std::result::Result<Value, TrackError> {
+        let log = get_logger("runtime");
+        let priority: Vec<&str> = quality_priority.iter().map(String::as_str).collect();
+        let candidates = quality_candidates(base.quality, &priority);
+        let mut start_index = 0;
+        let mut active_prefetched = base.prefetched;
+        if let Some(prefetched) = base.prefetched {
+            if prefetched.source == ctx.normalized_source.as_str() {
+                if let Some(index) = candidates
+                    .iter()
+                    .position(|candidate| *candidate == prefetched.quality)
+                {
+                    start_index = index;
+                    if index > 0 {
+                        log.warning(&format!(
+                            "quality {} unavailable; falling back to {}",
+                            candidates[0], candidates[index]
+                        ));
+                    }
+                } else {
+                    active_prefetched = None;
+                }
+            } else {
+                active_prefetched = None;
+            }
+        }
+        for index in start_index..candidates.len() {
+            let candidate = candidates[index].clone();
+            let options = ExecuteTrackOptions {
+                quality: candidate.as_str(),
+                prefetched: if index == start_index {
+                    active_prefetched
+                } else {
+                    None
+                },
+                ..base.clone()
+            };
+            match self.execute_single_track(ctx, options) {
+                Ok(result) => {
+                    let actual_codec = result
+                        .get("verification")
+                        .and_then(|value| value.get("actual"))
+                        .and_then(|value| value.get("codec"))
+                        .and_then(Value::as_str);
+                    if let Some(warning) =
+                        lossless_mismatch_warning(&candidate, actual_codec)
+                    {
+                        log.warning(&format!("lossless: {warning}"));
+                    }
+                    return Ok(result);
+                }
+                Err(TrackError::Net(error)) => {
+                    let message = error.to_string();
+                    if index + 1 < candidates.len()
+                        && message.starts_with("no variant matches the requested quality")
+                    {
+                        log.warning(&format!(
+                            "quality {} unavailable ({}); falling back to {}",
+                            candidate,
+                            message,
+                            candidates[index + 1]
+                        ));
+                        continue;
+                    }
+                    return Err(TrackError::Net(error));
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Err(TrackError::Net(Error::new(
+            "no quality candidate available".to_owned(),
+        )))
+    }
+
+    /// hiro `runtime.py` `run`：解析、下载、解密并打标单曲或集合。
+    pub fn run(&mut self, options: &RunOptions) -> Result<Value> {
+        let link = parse_link(&options.url)?;
+        if link.kind == "station" {
+            // hiro `run_radio`（电台录制）已降级为后续可选项。
+            return Err(Error::new(
+                "radio/station playback is not implemented yet (deferred as optional work)",
+            ));
+        }
+        let quality = validate_quality(&options.quality)?;
+        let video_quality = validate_video_quality(&options.video_quality)?;
+        let concurrency = validate_concurrency(options.concurrency as usize)? as u32;
+        let artwork_format = validate_artwork_format(&options.artwork_format)?;
+        if let Some(template) = &options.name_template {
+            validate_name_template(template)?;
+        }
+        if let Some(template) = &options.playlist_name_template {
+            validate_name_template(template)?;
+        }
+        if let Some(template) = &options.dir_template {
+            validate_dir_template(template)?;
+        }
+        if let Some(template) = &options.playlist_dir_template {
+            validate_dir_template(template)?;
+        }
+        let disc_dir_template = match options.disc_dir_template.as_deref() {
+            Some(raw) => Some(validate_disc_dir_template(raw)?),
+            None => None,
+        };
+        let explicit_tag = validate_template_tag(&options.explicit_tag, "explicit_tag")?;
+        let clean_tag = validate_template_tag(&options.clean_tag, "clean_tag")?;
+        let apple_master_tag =
+            validate_template_tag(&options.apple_master_tag, "apple_master_tag")?;
+        let effective_template = options
+            .name_template
+            .as_deref()
+            .unwrap_or(DEFAULT_NAME_TEMPLATE)
+            .to_owned();
+        let quality_priority = match options.quality_priority.as_deref() {
+            Some(spec) => validate_quality_priority(spec)?,
+            None => Vec::new(),
+        };
+
+        let mut ctx = self.prepare_run_context(&PrepareRunContextOptions {
+            store_state: options.store_state.as_deref(),
+            source: &options.source,
+            session_path: options.session_path.as_deref(),
+            cert_path: options.cert_path.as_deref(),
+            relogin: options.relogin,
+            email: options.email.as_deref(),
+            password_file: options.password_file.as_deref(),
+            password_provider: None,
+            two_factor: options.two_factor.as_deref(),
+            skip_precheck: options.skip_precheck,
+            lease: options.lease,
+        })?;
+        ctx.lyrics_format = options.lyrics_format.clone();
+        let media_outputs = options
+            .media_outputs
+            .enabled(options.fetch_lyrics, options.embed_artwork, options.save_sidecars);
+        ctx.alac_repair = options.alac_repair;
+        ctx.ffmpeg_verify = options.ffmpeg_verify;
+        ctx.quality_priority = quality_priority.clone();
+        ctx.save_playlist = options.save_playlist;
+        ctx.muxer = options.muxer.trim().to_lowercase();
+        ctx.progressive = options.progressive;
+        ctx.resume = options.resume;
+        ctx.fsync = options.fsync;
+        self.run_subscription_precheck(&mut ctx)
+            .map_err(|error| Error::new(error.to_string()))?;
+        if let Some(token) = &options.media_user_token {
+            ctx.media_user_token = Some(token.clone());
+            ctx.media_user_token_source = Some("explicit".to_owned());
+        }
+
+        let validated = ValidatedRun {
+            quality: &quality,
+            video_quality: &video_quality,
+            concurrency,
+            artwork_format: &artwork_format,
+            name_template: &effective_template,
+            dir_template: options.dir_template.as_deref(),
+            playlist_dir_template: options.playlist_dir_template.as_deref(),
+            disc_dir_template: disc_dir_template.as_deref(),
+            explicit_tag: &explicit_tag,
+            clean_tag: &clean_tag,
+            apple_master_tag: &apple_master_tag,
+            default_dir_layout: options.default_dir_layout,
+            media_outputs,
+            quality_priority: &quality_priority,
+        };
+        // hiro 在预检后重新 parse_link（precheck 可能刷新会话/storefront）。
+        let link = parse_link(&options.url)?;
+        if is_collection_link(&link) {
+            self.run_collection(&mut ctx, &link, options, &validated)
+        } else {
+            self.run_single(&mut ctx, &link, options, &validated)
+        }
+    }
+
+    /// hiro `run` 的集合分支（album/playlist/artist/isrc）。
+    fn run_collection(
+        &mut self,
+        ctx: &mut RunContext,
+        link: &StoreLink,
+        options: &RunOptions,
+        validated: &ValidatedRun<'_>,
+    ) -> Result<Value> {
+        let log = get_logger("runtime");
+        if let Some(tracks) = options.tracks.as_deref() {
+            parse_track_selection(tracks)?;
+        }
+        let out_dir = resolve_batch_output_dir(options.out.as_deref())?;
+        log.info(&format!(
+            "link: kind={} id={} quality={} source={} (collection)",
+            link.kind,
+            link.resource_id,
+            validated.quality,
+            ctx.normalized_source.as_str(),
+        ));
+        self.ensure_run_certificate(ctx)?;
+        let collection = self.resolve_catalog(ctx, link)?;
+        let selected = select_tracks(&collection.tracks, options.tracks.as_deref())?;
+        let is_default_layout = validated
+            .default_dir_layout
+            .unwrap_or(options.out.is_none());
+        let is_playlist_collection = collection.kind == "playlist";
+        let track_template = if is_playlist_collection && options.name_template.is_none() {
+            options
+                .playlist_name_template
+                .as_deref()
+                .unwrap_or(DEFAULT_PLAYLIST_NAME_TEMPLATE)
+                .to_owned()
+        } else {
+            validated.name_template.to_owned()
+        };
+        let needs_stream_tags = [
+            options.dir_template.as_deref(),
+            options.playlist_dir_template.as_deref(),
+            Some(track_template.as_str()),
+        ]
+        .iter()
+        .any(|template| template_uses_deferred_fields(*template));
+
+        let (summary_dir, track_dirs) = if needs_stream_tags {
+            (out_dir.clone(), Vec::new())
+        } else {
+            let dirs = selected
+                .iter()
+                .map(|track| {
+                    track_output_dir(
+                        &out_dir,
+                        track,
+                        &collection.kind,
+                        &TrackDirOptions {
+                            is_default: is_default_layout,
+                            dir_template: validated.dir_template,
+                            playlist_dir_template: validated.playlist_dir_template,
+                            disc_dir_template: validated.disc_dir_template,
+                            playlist_name: if is_playlist_collection {
+                                Some(collection.title.as_str())
+                            } else {
+                                None
+                            },
+                            playlist_artist: None,
+                            codec: None,
+                            quality: None,
+                            explicit_tag: validated.explicit_tag,
+                            clean_tag: validated.clean_tag,
+                            apple_master_tag: validated.apple_master_tag,
+                        },
+                    )
+                })
+                .collect::<Result<Vec<PathBuf>>>()?;
+            let mut unique_dirs: Vec<PathBuf> = Vec::new();
+            for dir in &dirs {
+                if !unique_dirs.contains(dir) {
+                    unique_dirs.push(dir.clone());
+                }
+            }
+            let summary = if unique_dirs.len() == 1 {
+                unique_dirs[0].clone()
+            } else {
+                out_dir.clone()
+            };
+            (summary, dirs)
+        };
+        log.info(&format!(
+            "catalog: {} {} ({}) -> {}/{} tracks via {}",
+            collection.kind,
+            collection.resource_id,
+            if collection.title.is_empty() { "untitled" } else { &collection.title },
+            selected.len(),
+            collection.tracks.len(),
+            collection.source,
+        ));
+
+        let mut succeeded: Vec<Value> = Vec::new();
+        let mut failed: Vec<Value> = Vec::new();
+        // 解析器闭包需要 Fn（dyn Fn），共享可变状态用 RefCell。
+        let used_names = RefCell::new(HashSet::new());
+        // B3：`_write_collection_cover`（播放列表集合封面）。
+        let playlist_cover: Option<String> = None;
+
+        self.start_lease(ctx)?;
+        let lease_result = (|| -> Result<()> {
+            // 按目录序保留文件名（在任何下载开始前）。
+            let targets: Vec<PathBuf> = if needs_stream_tags {
+                vec![out_dir.clone(); selected.len()]
+            } else {
+                selected
+                    .iter()
+                    .zip(track_dirs.iter())
+                    .enumerate()
+                    .map(|(pos, (track, track_dir))| {
+                        unique_batch_target(
+                            track_dir,
+                            track,
+                            &track_template,
+                            &mut used_names.borrow_mut(),
+                            &BatchTargetOptions {
+                                playlist_index: if is_playlist_collection {
+                                    Some((pos + 1) as i64)
+                                } else {
+                                    None
+                                },
+                                playlist_name: if is_playlist_collection {
+                                    Some(collection.title.as_str())
+                                } else {
+                                    None
+                                },
+                                playlist_artist: None,
+                                codec: None,
+                                quality: None,
+                                explicit_tag: validated.explicit_tag,
+                                clean_tag: validated.clean_tag,
+                                apple_master_tag: validated.apple_master_tag,
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<PathBuf>>>()?
+            };
+            if options.overwrite && !needs_stream_tags {
+                ctx.cover_positions = targets
+                    .iter()
+                    .enumerate()
+                    .map(|(pos, path)| (path.clone(), pos as i64))
+                    .collect::<HashMap<_, _>>();
+            }
+
+            // B1：顺序循环（B3 换 scoped 线程 + mpsc 并发）。
+            for (pos, track) in selected.iter().enumerate() {
+                self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
+                let resolved_holder = RefCell::new(Vec::new());
+                let track_link = StoreLink {
+                    kind: if matches!(track.kind.as_str(), "music-video" | "music-videos") {
+                        "music-video".to_owned()
+                    } else {
+                        "song".to_owned()
+                    },
+                    resource_id: track.adam_id.clone(),
+                    storefront: Some(collection.storefront.clone()),
+                    url: link.url.clone(),
+                    track_id: Some(track.adam_id.clone()),
+                };
+                let mut resolver: Option<Box<TargetResolver<'_>>> = None;
+                let target: &Path = if needs_stream_tags {
+                    log.info(&format!(
+                        "track {}/{}: id={}{}",
+                        pos + 1,
+                        selected.len(),
+                        track.adam_id,
+                        if track.title.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" title={:?}", track.title)
+                        },
+                    ));
+                    // 非 move 闭包：共享借用（RefCell 内部可变性保证 Fn）。
+                    let closure = |codec_tag: &str,
+                                        quality_tag: &str,
+                                        resolved_track: Option<&CatalogTrack>| 
+                        -> Result<PathBuf> {
+                        let naming_track =
+                            resolved_track.cloned().unwrap_or_else(|| track.clone());
+                        let track_dir = track_output_dir(
+                            &out_dir,
+                            &naming_track,
+                            &collection.kind,
+                            &TrackDirOptions {
+                                is_default: is_default_layout,
+                                dir_template: validated.dir_template,
+                                playlist_dir_template: validated.playlist_dir_template,
+                                disc_dir_template: validated.disc_dir_template,
+                                playlist_name: if is_playlist_collection {
+                                    Some(collection.title.as_str())
+                                } else {
+                                    None
+                                },
+                                playlist_artist: None,
+                                codec: Some(codec_tag),
+                                quality: Some(quality_tag),
+                                explicit_tag: validated.explicit_tag,
+                                clean_tag: validated.clean_tag,
+                                apple_master_tag: validated.apple_master_tag,
+                            },
+                        )?;
+                        let resolved = unique_batch_target(
+                            &track_dir,
+                            &naming_track,
+                            &track_template,
+                            &mut used_names.borrow_mut(),
+                            &BatchTargetOptions {
+                                playlist_index: if is_playlist_collection {
+                                    Some((pos + 1) as i64)
+                                } else {
+                                    None
+                                },
+                                playlist_name: if is_playlist_collection {
+                                    Some(collection.title.as_str())
+                                } else {
+                                    None
+                                },
+                                playlist_artist: None,
+                                codec: Some(codec_tag),
+                                quality: Some(quality_tag),
+                                explicit_tag: validated.explicit_tag,
+                                clean_tag: validated.clean_tag,
+                                apple_master_tag: validated.apple_master_tag,
+                            },
+                        )?;
+                        resolved_holder.borrow_mut().push(resolved.clone());
+                        Ok(resolved)
+                    };
+                    resolver = Some(Box::new(closure));
+                    out_dir.as_path()
+                } else {
+                    log.info(&format!(
+                        "track {}/{}: id={}{} -> {}",
+                        pos + 1,
+                        selected.len(),
+                        track.adam_id,
+                        if track.title.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" title={:?}", track.title)
+                        },
+                        targets[pos].display(),
+                    ));
+                    targets[pos].as_path()
+                };
+                let cover_position = if options.overwrite && needs_stream_tags {
+                    Some(pos as i64)
+                } else {
+                    None
+                };
+                let base_options = ExecuteTrackOptions {
+                    link: &track_link,
+                    adam_id: &track.adam_id,
+                    target,
+                    quality: validated.quality,
+                    overwrite: options.overwrite,
+                    track_meta: Some(track.clone()),
+                    embed_metadata: options.embed_metadata,
+                    outputs: Some(validated.media_outputs),
+                    artwork_size: options.artwork_size,
+                    artwork_format: validated.artwork_format,
+                    faststart: options.faststart,
+                    concurrency: validated.concurrency,
+                    video_quality: Some(validated.video_quality),
+                    write_track_cover: !is_playlist_collection,
+                    target_resolver: resolver.as_ref().map(|boxed| &**boxed),
+                    prefetched: None,
+                    cover_position,
+                };
+                match self.execute_with_fallback(ctx, base_options, validated.quality_priority)
+                {
+                    Ok(result) => succeeded.push(track_success_payload(pos + 1, track, &result)),
+                    Err(error) => {
+                        log.error(&format!(
+                            "track {}/{} failed (id={}): {}",
+                            pos + 1,
+                            selected.len(),
+                            track.adam_id,
+                            error,
+                        ));
+                        let output = resolved_holder
+                            .borrow()
+                            .last()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| target.to_string_lossy().into_owned());
+                        failed.push(json!({
+                            "index": pos + 1,
+                            "adam_id": track.adam_id,
+                            "title": track.title,
+                            "output": output,
+                            "error_type": match error {
+                                TrackError::Net(_) => "Error",
+                                TrackError::Session(_) => "SessionExpired",
+                            },
+                            "error": error.to_string(),
+                        }));
+                    }
+                }
+            }
+            Ok(())
+        })();
+        let lease_summary = self.stop_lease(ctx)?;
+        lease_result?;
+
+        let mut collection_dict = collection.to_dict();
+        collection_dict.insert("selected_tracks".to_owned(), json!(selected.len()));
+        if let Some(cover) = &playlist_cover {
+            collection_dict.insert("artwork_sidecar".to_owned(), json!(cover));
+        }
+        Ok(json!({
+            "mode": "batch",
+            "source": ctx.normalized_source.as_str(),
+            "link": link.to_json(),
+            "collection": collection_dict,
+            "quality": validated.quality,
+            "name_template": track_template,
+            "output_dir": summary_dir.to_string_lossy(),
+            "total": selected.len(),
+            "succeeded_count": succeeded.len(),
+            "failed_count": failed.len(),
+            "succeeded": succeeded,
+            "failed": failed,
+            "concurrency": validated.concurrency,
+            // B1 顺序执行；B3 接入 scoped 线程后报真实 song_concurrency。
+            "song_concurrency": 1,
+            "relogged_in": ctx.relogged_in,
+            "precheck": ctx.precheck,
+            "lease": lease_summary.unwrap_or(Value::Null),
+            // B3：`_write_batch_playlist`。
+            "playlist": Value::Null,
+            "control_requests": ctx.traced_http.control_requests().iter().map(|request| json!({
+                "method": request.method,
+                "host": request.host,
+                "path": request.path,
+                "status": request.status,
+            })).collect::<Vec<_>>(),
+            "media_request_count": ctx.traced_http.media_request_count(),
+            "fps_cert": ctx.cert_info,
+        }))
+    }
+
+    /// hiro `run` 的单曲分支。
+    fn run_single(
+        &mut self,
+        ctx: &mut RunContext,
+        link: &StoreLink,
+        options: &RunOptions,
+        validated: &ValidatedRun<'_>,
+    ) -> Result<Value> {
+        let log = get_logger("runtime");
+        let adam_id = link
+            .track_id
+            .clone()
+            .unwrap_or_else(|| link.resource_id.clone());
+        if let Some(tracks) = options.tracks.as_deref() {
+            parse_track_selection(tracks)?;
+            select_tracks(&[adam_id.clone()], Some(tracks))?;
+        }
+        log.info(&format!(
+            "link: kind={} id={} quality={} source={}",
+            link.kind,
+            adam_id,
+            validated.quality,
+            ctx.normalized_source.as_str(),
+        ));
+        let out_is_dir = is_directory_output(options.out.as_deref())
+            || (options.default_dir_layout == Some(true)
+                && options.out.is_some()
+                && expanduser(options.out.as_deref().unwrap_or("")).extension().is_none());
+        let use_name_template =
+            options.out.is_none() || out_is_dir || options.name_template.is_some();
+        let mut single_meta: Option<CatalogTrack> = None;
+        if use_name_template || validated.dir_template.is_some() {
+            single_meta = self.resolve_song_meta(ctx, link, &adam_id);
+        }
+        let single_name_template = if use_name_template {
+            Some(validated.name_template)
+        } else {
+            None
+        };
+        let single_needs_stream_tags = template_uses_deferred_fields(validated.dir_template)
+            || template_uses_deferred_fields(single_name_template);
+
+        let mut resolver: Option<Box<TargetResolver<'_>>> = None;
+        let target: PathBuf = if single_needs_stream_tags {
+            let base = match options.out.as_deref() {
+                None => PathBuf::from("downloads"),
+                Some(raw) => expanduser(raw),
+            };
+            // 非 move 闭包：共享借用 single_meta 等（稍后还要 clone）。
+            let closure = |codec_tag: &str,
+                           quality_tag: &str,
+                           resolved_track: Option<&CatalogTrack>| 
+                -> Result<PathBuf> {
+                resolve_single_output(
+                    options.out.as_deref(),
+                    &adam_id,
+                    &link.kind,
+                    &SingleOutputOptions {
+                        track: resolved_track.or(single_meta.as_ref()),
+                        name_template: single_name_template,
+                        dir_template: validated.dir_template,
+                        disc_dir_template: validated.disc_dir_template,
+                        default_dir_layout: validated.default_dir_layout,
+                        codec: Some(codec_tag),
+                        quality: Some(quality_tag),
+                        explicit_tag: validated.explicit_tag,
+                        clean_tag: validated.clean_tag,
+                        apple_master_tag: validated.apple_master_tag,
+                    },
+                )
+            };
+            resolver = Some(Box::new(closure));
+            base
+        } else {
+            resolve_single_output(
+                options.out.as_deref(),
+                &adam_id,
+                &link.kind,
+                &SingleOutputOptions {
+                    track: single_meta.as_ref(),
+                    name_template: single_name_template,
+                    dir_template: validated.dir_template,
+                    disc_dir_template: validated.disc_dir_template,
+                    default_dir_layout: validated.default_dir_layout,
+                    codec: None,
+                    quality: None,
+                    explicit_tag: validated.explicit_tag,
+                    clean_tag: validated.clean_tag,
+                    apple_master_tag: validated.apple_master_tag,
+                },
+            )?
+        };
+
+        self.start_lease(ctx)?;
+        let outcome = (|| -> Result<Value> {
+            let base_options = ExecuteTrackOptions {
+                link,
+                adam_id: &adam_id,
+                target: &target,
+                quality: validated.quality,
+                overwrite: options.overwrite,
+                track_meta: single_meta.clone(),
+                embed_metadata: options.embed_metadata,
+                outputs: Some(validated.media_outputs),
+                artwork_size: options.artwork_size,
+                artwork_format: validated.artwork_format,
+                faststart: options.faststart,
+                concurrency: validated.concurrency,
+                video_quality: Some(validated.video_quality),
+                write_track_cover: true,
+                target_resolver: resolver.as_ref().map(|boxed| &**boxed),
+                prefetched: None,
+                cover_position: None,
+            };
+            self.execute_with_fallback(ctx, base_options, validated.quality_priority)
+                .map_err(|error| Error::new(error.to_string()))
+        })();
+        let lease_summary = self.stop_lease(ctx)?;
+        let mut result = outcome?;
+        result["lease"] = lease_summary.unwrap_or(Value::Null);
+        Ok(result)
+    }
+}
+
+/// hiro 的曲目成功摘要（`_run_collection_item` 的 `'ok'` 载荷）。
+fn track_success_payload(pos: usize, track: &CatalogTrack, result: &Value) -> Value {
+    json!({
+        "index": pos,
+        "adam_id": track.adam_id,
+        "title": track.title,
+        "output": result.get("output"),
+        "bytes": result.get("bytes"),
+        "variant": result.get("variant"),
+        "key_uri": result.get("key_uri"),
+        "metadata_applied": result.get("metadata_applied"),
+        "artwork_embedded": result.get("artwork_embedded"),
+        "artwork_sidecar": result.get("artwork_sidecar"),
+        "lyrics_sidecar": result.get("lyrics_sidecar"),
+        "lyrics_status": result.get("lyrics_status"),
+        "faststart": result.get("faststart"),
+    })
+}

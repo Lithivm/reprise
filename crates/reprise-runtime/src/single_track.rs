@@ -131,6 +131,7 @@ pub struct PrefetchedTrack {
 // ---------------------------------------------------------------------------
 
 /// [`Runtime::execute_single_track`] 的关键字参数包。
+#[derive(Clone)]
 pub struct ExecuteTrackOptions<'a> {
     pub link: &'a StoreLink,
     pub adam_id: &'a str,
@@ -154,6 +155,9 @@ pub struct ExecuteTrackOptions<'a> {
     pub target_resolver: Option<&'a TargetResolver<'a>>,
     /// 预取流（见 [`PrefetchedTrack`]）。
     pub prefetched: Option<&'a PrefetchedTrack>,
+    /// 批量覆盖写入时的封面位置（hiro 解析器内 `cover_positions[resolved] =
+    /// pos - 1`；Some 时解析出目标后写入 `ctx.cover_positions`）。
+    pub cover_position: Option<i64>,
 }
 
 /// hiro `doc.get('customerMessage') or 'AMD-Action'`。
@@ -306,6 +310,7 @@ impl Runtime {
                             faststart: options.faststart,
                             concurrency: options.concurrency,
                             target_resolver: options.target_resolver,
+                            cover_position: options.cover_position,
                         },
                     )?;
                     if let Some(result) = classic_result {
@@ -536,6 +541,9 @@ impl Runtime {
                         let path = resolver(&codec_tag, &quality_tag, merged_track.as_ref())?;
                         if let Some(parent) = path.parent() {
                             let _ = fs::create_dir_all(parent);
+                        }
+                        if let Some(position) = options.cover_position {
+                            ctx.cover_positions.insert(path.clone(), position);
                         }
                         path
                     }
@@ -806,6 +814,9 @@ impl Runtime {
                     let path = resolver(&codec_tag, &quality_tag, resolved_track.as_ref())?;
                     if let Some(parent) = path.parent() {
                         let _ = fs::create_dir_all(parent);
+                    }
+                    if let Some(position) = options.cover_position {
+                        ctx.cover_positions.insert(path.clone(), position);
                     }
                     path
                 }

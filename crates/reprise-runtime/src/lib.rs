@@ -9,6 +9,7 @@ pub mod media_finalize;
 pub mod media_outputs;
 pub mod port;
 pub mod resilience;
+pub mod run;
 pub mod run_context;
 pub mod runtime;
 pub mod session;
