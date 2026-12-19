@@ -1,3 +1,7 @@
-//! 子命令实现（薄壳：只解析参数与渲染；业务逻辑在 `reprise-runtime`）。
+//! 子命令实现（薄壳：只解析参数与渲染；业务逻辑在 `reprise-runtime`/`reprise-crypto`）。
 
+pub mod classic;
+pub mod login;
+pub mod repair_alac;
 pub mod run;
+pub mod session;

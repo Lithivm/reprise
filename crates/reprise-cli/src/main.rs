@@ -67,17 +67,43 @@ fn run(argv: Vec<String>) -> i32 {
         get_logger("cli").debug(&format!("loaded config from {}", path.display()));
     }
 
-    match &cli.command {
-        Command::Run(args) => match reprise_cli::commands::run::execute(args, &config, cli.json, quiet) {
-            Ok(code) => code,
-            Err(error) => {
-                eprintln!("error: {error}");
-                exit_codes::ACTION_FAILED
+    let result = match &cli.command {
+        Command::Run(args) => {
+            reprise_cli::commands::run::execute(args, &config, cli.json, quiet)
+        }
+        Command::Session(args) => match &args.command {
+            reprise_cli::cli::SessionCommand::Show(a) => {
+                reprise_cli::commands::session::show(a)
+            }
+            reprise_cli::cli::SessionCommand::Check(a) => {
+                reprise_cli::commands::session::check(a)
             }
         },
-        // 其余子命令：WP6-2 / 阶段 5 接线
+        Command::Classic(args) => match &args.command {
+            reprise_cli::cli::ClassicCommand::Derive(a) => {
+                reprise_cli::commands::classic::derive(a, cli.json, quiet)
+            }
+            reprise_cli::cli::ClassicCommand::Decrypt(a) => {
+                reprise_cli::commands::classic::decrypt(a, cli.json, quiet)
+            }
+            reprise_cli::cli::ClassicCommand::MediaD80(a) => {
+                reprise_cli::commands::classic::media_d80(a)
+            }
+        },
+        Command::RepairAlac(args) => {
+            reprise_cli::commands::repair_alac::execute(args, cli.json, quiet)
+        }
+        Command::Login(args) => reprise_cli::commands::login::execute(args, cli.json, quiet),
+        // doctor/device：阶段 5 接线
         other => {
             eprintln!("error: `{}` 尚未实现（见 TODO.md 阶段规划）", command_name(other));
+            Ok(exit_codes::ACTION_FAILED)
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
             exit_codes::ACTION_FAILED
         }
     }

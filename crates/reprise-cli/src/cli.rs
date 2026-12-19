@@ -305,17 +305,45 @@ pub enum SessionCommand {
     /// 打印本地会话摘要
     Show(SessionShowArgs),
     /// 检查会话是否有效（JSON；无效退出码 1）
-    Check(SessionShowArgs),
+    Check(SessionCheckArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct SessionShowArgs {
-    /// session JSON 路径（默认 <state>/store.json）
+    /// session JSON 路径或含 session.json 的目录（可选）
+    #[arg(value_name = "PATH")]
+    pub path: Option<String>,
+    /// 显式 store session JSON 路径（覆盖 --state）
     #[arg(long)]
     pub session: Option<String>,
     /// 账号状态目录（默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
+}
+
+#[derive(Args, Debug)]
+pub struct SessionCheckArgs {
+    /// session JSON 路径或含 session.json 的目录（可选）
+    #[arg(value_name = "PATH")]
+    pub path: Option<String>,
+    /// 显式 store session JSON 路径（覆盖 --state）
+    #[arg(long)]
+    pub session: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// 专用 store profile 目录（含 device.json）
+    #[arg(long)]
+    pub store_state: Option<String>,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书 bundle 路径
+    #[arg(long)]
+    pub cacert: Option<String>,
+    /// 禁用 TLS 证书校验
+    #[arg(long)]
+    pub insecure: bool,
 }
 
 #[derive(Args, Debug)]
@@ -326,43 +354,115 @@ pub struct ClassicArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ClassicCommand {
-    /// 从 sinf/UUID 离线推导 Classic 密钥
+    /// 从 sinf2 DER 离线推导 AES-128 密钥与 IV
     Derive(ClassicDeriveArgs),
-    /// 用 Classic 密钥解密音频文件
+    /// 离线解密非碎片化 Classic MP4/M4V/M4P
     Decrypt(ClassicDecryptArgs),
+    /// 管理每账号 384 字节 Classic 媒体种子（WP6-3 实现）
+    MediaD80(ClassicMediaD80Args),
 }
 
 #[derive(Args, Debug)]
 pub struct ClassicDeriveArgs {
-    /// 输入文件（含 sinf 的 JSON/plist）
+    /// Classic sinf2 DER 文件路径
     #[arg(long)]
-    pub input: Option<String>,
-    /// 输出密钥 JSON 路径
+    pub sinf2: String,
+    /// 轨道类型（audio/video/subtitle；默认 audio）
+    #[arg(long, default_value = "audio")]
+    pub track: String,
+    /// 含 IC-Info.sids + device.json 或 media_d80.bin 的账号状态目录
     #[arg(long)]
-    pub out: Option<String>,
+    pub state: Option<String>,
+    /// 384 字节每账号媒体种子文件
+    #[arg(long)]
+    pub d80: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub struct ClassicDecryptArgs {
-    /// 输入音频文件
-    #[arg(long)]
-    pub input: Option<String>,
-    /// 密钥 JSON 路径
-    #[arg(long)]
-    pub key: Option<String>,
-    /// 输出文件
+    /// 加密的 Classic .m4p/.m4v/.mp4 输入文件
+    #[arg(value_name = "INPUT")]
+    pub input: String,
+    /// 解密输出文件路径
     #[arg(short = 'o', long)]
-    pub out: Option<String>,
+    pub out: String,
+    /// JSON 文件（tracks.{audio,video,subtitle}.{key,iv}）
+    #[arg(long)]
+    pub keys_json: Option<String>,
+    /// Classic 音频 sinf2 文件
+    #[arg(long)]
+    pub audio_sinf2: Option<String>,
+    /// Classic 视频 sinf2 文件
+    #[arg(long)]
+    pub video_sinf2: Option<String>,
+    /// Classic 字幕 sinf2 文件
+    #[arg(long)]
+    pub subtitle_sinf2: Option<String>,
+    /// 音频 AES-128 密钥 hex
+    #[arg(long)]
+    pub audio_key: Option<String>,
+    /// 音频 AES-128 IV hex
+    #[arg(long)]
+    pub audio_iv: Option<String>,
+    /// 视频 AES-128 密钥 hex
+    #[arg(long)]
+    pub video_key: Option<String>,
+    /// 视频 AES-128 IV hex
+    #[arg(long)]
+    pub video_iv: Option<String>,
+    /// 字幕 AES-128 密钥 hex
+    #[arg(long)]
+    pub subtitle_key: Option<String>,
+    /// 字幕 AES-128 IV hex
+    #[arg(long)]
+    pub subtitle_iv: Option<String>,
+    /// 含 IC-Info.sids + device.json 或 media_d80.bin 的账号状态目录
+    #[arg(long)]
+    pub state: Option<String>,
+    /// 384 字节每账号媒体种子文件
+    #[arg(long)]
+    pub d80: Option<String>,
+    /// 不重写 drms/drmi/p608/sinf box 类型
+    #[arg(long)]
+    pub keep_boxes: bool,
+    /// 覆盖已存在的输出文件
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ClassicMediaD80Args {
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// 安装为 <state>/media_d80.bin 的 384 字节种子文件
+    #[arg(long)]
+    pub set: Option<String>,
+    /// 打印当前生效的种子（hex）
+    #[arg(long)]
+    pub show: bool,
 }
 
 #[derive(Args, Debug)]
 pub struct RepairAlacArgs {
-    /// 输入 MP4/M4A 文件
+    /// 要扫描或修复的 ALAC MP4/M4A 文件
+    #[arg(value_name = "INPUT")]
+    pub input: String,
+    /// 只报告损坏帧，不写入任何更改
     #[arg(long)]
-    pub input: Option<String>,
-    /// 原地修复（默认写 <input>.fixed.m4a）
+    pub dry_run: bool,
+    /// 将修复副本写到这里而非原地修改输入
+    #[arg(short = 'o', long)]
+    pub out: Option<String>,
+    /// 双边 VAR 模型阶数（默认 16）
+    #[arg(long, default_value_t = 16)]
+    pub order: u32,
+    /// 上下文半窗（采样数；默认 512）
+    #[arg(long, default_value_t = 512)]
+    pub half_window: u32,
+    /// 跳过嵌入 ----:com.apple.iTunes:AlacBroken 诊断标签
     #[arg(long)]
-    pub in_place: bool,
+    pub no_tag: bool,
 }
 
 #[derive(Args, Debug)]
@@ -379,8 +479,8 @@ pub struct DoctorArgs {
 pub struct LoginArgs {
     /// 账号邮箱
     #[arg(long)]
-    pub email: Option<String>,
-    /// 密码文件（无 TTY 时必填；有 TTY 时可提示）
+    pub email: String,
+    /// 含账号密码的文件（缺省时从 stdin 读一行）
     #[arg(long)]
     pub password_file: Option<String>,
     /// 2FA 码来源（file:<path> 或 cmd:<command>）
@@ -392,6 +492,18 @@ pub struct LoginArgs {
     /// store profile 目录（默认同 --state）
     #[arg(long)]
     pub store_state: Option<String>,
+    /// 可选的运行兼容 session JSON 输出路径（默认 <state>/session.json）
+    #[arg(long)]
+    pub session_out: Option<String>,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书 bundle 路径
+    #[arg(long)]
+    pub cacert: Option<String>,
+    /// 禁用 TLS 证书校验
+    #[arg(long)]
+    pub insecure: bool,
 }
 
 #[derive(Args, Debug)]

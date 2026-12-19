@@ -87,14 +87,16 @@ CLI 设计原则（先定接口再实现）：
 - 对齐 hiro 的 CLI 命令/参数与 TOML 配置语义，差异需记录；参数解析用 `clap`（derive）。
 - [x] `config.py`（TOML 解析与参数校验）→ `reprise-cli/src/config.rs`：`--config` 预扫描、`./reprise.toml` 默认、全局段（defaults/global/network）+ 每命令段（`[run]`、`[session.check]` 等）、键名规范化、全键集校验（字符串/布尔/反向布尔对/quality/quality_priority/muxer/subtitles/video_quality/duration/limit/concurrency/song_concurrency/source/tracks/模板/徽标/lyrics_format/artwork/timeout/retries）、未知键报错。
 - [x] `cli.py` / 二进制入口（WP6-1）→ `reprise-cli` crate（lib+bin `reprise`）：clap derive 命令树（run/session/classic/repair-alac/doctor/login/device）、`run` 全集 flag（CLI > 配置 > 默认 优先级）、单 URL→`Runtime::run` / 多 URL 或 `--batch-file`→`Runtime::run_batch`、输出契约（`--json` 完整 JSON / 人类可读摘要 / `-q` 静默，stdout 只承载结果）、语义化退出码（0 成功 / 1 动作失败（含批量有失败项）/ 2 配置与用法错误）、FPS 证书日志、`_format_run_summary` 人类可读摘要。
-- [ ] WP6-2：`session show/check`、`classic derive/decrypt`、`repair-alac`、`login` 接线；`--dry-run`/`--list-variants` inspect 模式；二进制级集成测试（非交互、`--json`、退出码、无 TTY）。
+- [x] WP6-2（部分）：`session show/check`、`classic derive/decrypt`、`repair-alac`、`login` 接线到已有库函数（`commands/{session,classic,repair_alac,login}.rs`）；错误路径冒烟测试 8 项。`classic media-d80` 留 WP6-3。
+- [ ] WP6-3：`--dry-run`/`--list-variants` inspect 模式；`classic media-d80`；二进制级集成测试（非交互、`--json`、退出码、无 TTY）；runtime 指引文本 `hiro login` → `reprise login`。
 - [ ] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线。
 - 与 hiro 的差异（已记录）：
   - `--cacert`/`--insecure`/`timeout`/`retries`：UreqClient 暂不支持，警告后忽略；
   - `--subtitles`/`--duration`/`--limit`：radio 未实现（后续可选），警告后忽略；
   - `--song-concurrency`>1：B3b 并发前恒为串行，警告；
   - BooleanOptionalAction 正形式（如 `--embed-lyrics`）在默认开启时冗余，只保留 `--no-X` 负形式（语义等价）；
-  - `--dry-run`/`--list-variants`：WP6-2 实现，当前报错。
+  - `--dry-run`/`--list-variants`：WP6-3 实现，当前报错。
+  - 配置回退（CLI > 配置 > 默认）目前仅 `run` 命令完整实现；session/classic/repair-alac/login 直接用 CLI 参数（后续可扩展）。
 
 ### 阶段 7：GPUI 桌面应用
 - 新建 `reprise-gui` crate；业务逻辑复用共享库（session/runtime/config），GUI 只是薄壳
