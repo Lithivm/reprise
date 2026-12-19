@@ -63,7 +63,7 @@
   - [x] Runtime 门面地基：`create`/`create_with`、访问器（`path`/`save_json`/`device`/`store_profile`/`store_session`/`session_profile`/`store_client`）、`classic_seed_ctx`（media_d80 + 账号材料）、media_d80 读取器；`MediaOutputs`；`make_store_client`
   - [x] `traced_http`：TracedHttp（clock offset 跟踪 + 控制/媒体请求计数、`_is_clock_authoritative`/`_CDN_HOST_RE`/clock-auth host 匹配）
   - [x] `RunContext` / `_prepare_run_context`：source 规范化、store profile 加载、session + AMP token 缓存播种（enhanced-hls 的 open_sap、relogin 回退待补）
-  - [x] dispatch building blocks：`call_dispatch` / `dispatch_document_with_sbsync`（复用 reprise-net dispatch，返回 sbsync 原始包供 classic 绑定）
+  - [x] dispatch building blocks：`call_dispatch` / `dispatch_document_with_sbsync`（复用 reprise-net dispatch，返回 sbsync 原始包供 classic 绑定；派发已改走 StoreClient 认证请求，修复 MZFinance.NoAccount，f74c0f0）
   - [x] FPS 证书：`ensure_run_certificate` / `resolve_fps_certificate` / `validate_der_certificate`（显式路径/缓存/网络抓取三路径 + clock offset 保护 + 原子写缓存）
   - [x] `_execute_single_track` 主路径：`single_track.rs`（subplayback：dispatch→classic 回退→证书→master/variant→逐 key URI CKC（inline 优先）→下载→ALAC 收尾→sidecar→校验→结果字典；enhanced-hls：dev/media token→webPlayback→variant→单 CKC；AMD clock 重试、预取复用/忽略/失败重试、`TrackError` 结构化会话过期；7 项 mock 路由对照测试）
   - [x] 曲目元数据：`song_meta.rs`（`_resolve_song_meta`/`_resolve_song_meta_uncached`/`_merge_catalog_tracks`/`_enrich_track_metadata`/`_prepare_media_metadata`/`_ensure_amp_lyrics_tokens`/`resolve_storefront`；8 项对照测试）
@@ -114,7 +114,7 @@ CLI 设计原则（先定接口再实现）：
 ### 阶段 8：端到端集成与收尾
 - [x] **前置调研（已完成）**：登录与 Apple ID 风控 —— hiro 是唯一完整登录参照（kotone 纯格式层无登录；AppleMusicDecrypt VM + 公共 JWT 不可复用）。hiro 首次登录靠「登录自举」（空 store 目录 + email → 现场供应 ADI）。风控结论：Apple 锁是**临时、非永久封禁**，与登录频率/IP/设备相关；reprised 的 ADI 供应方式较像真实 Android 设备，风险中低。**缓解**：优先备用 Apple ID、可信网络登录、避开 VPN/异常 IP、低请求量、不快速反复登录。**登录一律用户亲自操作**（agent 不经手密码）；状态目录不提交 git。
   - 已知：AppleMusicDecrypt 登录态**不可复用**（账号在 QEMU VM qcow2 里 + 下载用页面抠的公共 JWT + Widevine，与 reprised 的 SAP/ADI 设备身份 + session 不兼容）。
-  - 初始化路径已定：**重启登录自举**（`Runtime::login` → `login_firstboot` 已实现）。首次登录 = `reprise login --email <AppleID>`（用户亲自跑，输密码 + 2FA），成功后写 device.json + session，`run`/E2E 即可用。剩余在线特性：`device new`/`slots`/`unbind`、`dry-run`/`--list-variants`、`doctor --net`。
+  - 初始化路径已定：**重启登录自举**（`Runtime::login` → `login_firstboot` 已实现）。首次登录 = `reprise login --email <AppleID>`（用户亲自跑，输密码 + 2FA），成功后写 device.json + session，`run`/E2E 即可用（**E2E 已验证：真实专辑 10/10 下载成功，215 MiB**）。剩余在线特性：`device new`/`slots`/`unbind`、`dry-run`/`--list-variants`、`doctor --net`。
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件
 
 ## 后续可选（不进当前排期）
