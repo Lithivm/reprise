@@ -2,9 +2,11 @@
 //!
 //! [`show_device`] / [`list_devices`] 扫描状态目录并返回**脱敏**摘要——绝不暴露
 //! 秘密明文（guid/store_guid/device_id 只给 shape 与掩码预览，文件只给 sha256 前缀）。
+//! [`verify_device`] 校验目录完整性（ADI envelope/tag/解密 + device.json 与身份一致性，
+//! 全离线）；[`remove_device`] 备份后移除。
 //!
-//! 范围说明：ADI envelope 解析（`verify_device` 的 adi.pb 完整性）、远程槽位管理
-//! （`slots`/`unbind`）、`export`/`remove`/`import_device_dir` 不在本模块（见 TODO.md）。
+//! 范围说明：远程槽位管理（`slots`/`unbind`）、`export`/`import_device_dir` 的打包
+//! 细节、`new`（需网络供应）不在本模块（见 TODO.md）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,9 +14,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use reprise_auth::identity::{DEVICE_ID_LEN, GUID_LEN, STORE_GUID_LEN};
+use reprise_auth::identity::{
+    android_id_from_username, device_id_from_android_id, f4_from_android_id,
+    hardware_hash_from_android_id, DEVICE_ID_LEN, GUID_LEN, STORE_GUID_LEN,
+};
 use reprise_auth::profile::DeviceProfile;
-use reprise_auth::store::describe_profile_kind;
+use reprise_auth::state_file::parse_state_file;
+use reprise_auth::store::{describe_profile_kind, DEFAULT_STOREFRONT};
 use reprise_net::error::{Error, Result};
 
 use crate::session::expanduser;
@@ -570,6 +576,699 @@ pub fn remove_device(device_dir: &str, yes: bool, now_unix: f64) -> Result<Value
         "files_backed_up": backup_count,
     }))
 }
+/// 记录一项检查（hiro `verify_device` 的 `record`）；失败时追加到 errors。
+fn record(checks: &mut Vec<Value>, errors: &mut Vec<String>, name: &str, ok: bool, detail: String) {
+    checks.push(json!({ "name": name, "ok": ok, "detail": detail }));
+    if !ok {
+        errors.push(format!("{name}: {detail}"));
+    }
+}
+
+/// 定长 hex 校验（hiro `_HEX16_LOWER_RE`/`_HEX12_RE`/`_HEX40_RE`）。
+fn is_hex_n(value: &str, n: usize, lowercase: bool) -> bool {
+    if value.len() != n {
+        return false;
+    }
+    value.bytes().all(|c| {
+        if lowercase {
+            c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+        } else {
+            c.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn hex_decode(value: &str) -> Option<Vec<u8>> {
+    if value.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(value.len() / 2);
+    let b = value.as_bytes();
+    for pair in b.chunks(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Some(out)
+}
+
+/// 暂存 identity.json + adi 文件并走 [`crate::port::import_state_directory`] 验证 tag/解密
+/// （hiro `_authenticate_adi_via_port`）。ADI 密钥由 hardware_hash + envelope prefix + 文件名
+/// profile hash 派生，与 guid/device_id 无关；后两者仅用于构造返回的 DeviceProfile。
+fn stage_and_verify_adi(
+    adi_path: &Path,
+    hardware_hash: &[u8],
+    device_id: &str,
+    guid: Option<&str>,
+) -> Result<DeviceProfile> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging = std::env::temp_dir().join(format!(
+        "reprise-adi-verify-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&staging).map_err(|e| Error::new(format!("stage dir: {e}")))?;
+    let result = (|| -> Result<DeviceProfile> {
+        let effective_dev = if is_uuid36(device_id) {
+            device_id.to_owned()
+        } else {
+            "00000000-0000-0000-0000-000000000000".to_owned()
+        };
+        let mut identity = json!({
+            "version": 1,
+            "device_id": effective_dev,
+            "hardware_hash": hex_encode(hardware_hash),
+        });
+        if let Some(g) = guid {
+            if is_hex_n(g, 12, false) {
+                identity["guid"] = json!(g.to_uppercase());
+            }
+        }
+        fs::write(
+            staging.join(IDENTITY_NAME),
+            serde_json::to_vec(&identity).map_err(|e| Error::new(format!("stage identity: {e}")))?,
+        )
+        .map_err(|e| Error::new(format!("write staged identity: {e}")))?;
+        let adi_name = adi_path.file_name().unwrap_or_default();
+        fs::copy(adi_path, staging.join(adi_name))
+            .map_err(|e| Error::new(format!("copy adi: {e}")))?;
+        crate::port::import_state_directory(
+            &staging.to_string_lossy(),
+            &adi_name.to_string_lossy(),
+            DEFAULT_STOREFRONT,
+        )
+        .map(|(profile, _)| profile)
+    })();
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+/// 校验设备目录完整性（hiro `verify_device`）：device.json / identity.json /
+/// store-identity.json 字段格式 + 跨文件一致性 + adi*.pb envelope/tag/解密。
+/// 全离线（ADI 验证复用 [`crate::port::import_state_directory`]，无网络）。
+pub fn verify_device(device_dir: &str, adi_name: Option<&str>) -> Result<Value> {
+    let target = expanduser(device_dir);
+    let mut checks: Vec<Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let warnings: Vec<Value> = Vec::new();
+
+    if !target.exists() || !target.is_dir() {
+        record(
+            &mut checks,
+            &mut errors,
+            "directory",
+            false,
+            format!("not an existing directory: {device_dir}"),
+        );
+        return Ok(verify_payload(false, &target, "unknown", checks, errors, warnings));
+    }
+    let layout = detect_directory_layout(&target);
+    if !is_device_directory(&target) {
+        record(
+            &mut checks,
+            &mut errors,
+            "directory",
+            false,
+            "no device identity files found".to_owned(),
+        );
+        return Ok(verify_payload(false, &target, layout, checks, errors, warnings));
+    }
+
+    // 1. device.json
+    let mut profile: Option<DeviceProfile> = None;
+    let device_path = target.join(DEVICE_FILE);
+    if device_path.is_file() {
+        let (dev_data, err) = read_json_dict(&device_path);
+        match dev_data {
+            Some(dev_data) => match DeviceProfile::from_dict(&dev_data) {
+                Ok(p) => {
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        "device.json",
+                        true,
+                        format!(
+                            "valid {} profile (platform={})",
+                            describe_profile_kind(&p),
+                            p.platform_name
+                        ),
+                    );
+                    profile = Some(p);
+                }
+                Err(e) => record(
+                    &mut checks,
+                    &mut errors,
+                    "device.json",
+                    false,
+                    format!("invalid DeviceProfile/StateBody: {e}"),
+                ),
+            },
+            None => record(
+                &mut checks,
+                &mut errors,
+                "device.json",
+                false,
+                err.unwrap_or_else(|| "unreadable".to_owned()),
+            ),
+        }
+    }
+    if let Some(p) = profile.as_ref() {
+        if !p.android_id.is_empty() && !is_hex_n(&p.android_id, 16, true) {
+            record(
+                &mut checks,
+                &mut errors,
+                "device.android_id",
+                false,
+                "android_id must be 16 lowercase hex characters".to_owned(),
+            );
+        }
+        if !p.store_guid.is_empty() && !is_hex_n(&p.store_guid, 12, false) {
+            record(
+                &mut checks,
+                &mut errors,
+                "device.store_guid",
+                false,
+                "store_guid must be 12 hex characters".to_owned(),
+            );
+        }
+        if !p.device_id.is_empty() && !is_uuid36(&p.device_id) {
+            record(
+                &mut checks,
+                &mut errors,
+                "device.device_id",
+                false,
+                "device_id must be a 36-character UUID".to_owned(),
+            );
+        }
+        if !p.android_id.is_empty() && classify_guid_shape(&p.guid) == "wrapper-111" {
+            let seg4 = p.guid.split('.').nth(3).unwrap_or("");
+            if seg4 != f4_from_android_id(&p.android_id) {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    "device.guid_f4",
+                    false,
+                    "wrapper GUID segment 4 does not match android_id".to_owned(),
+                );
+            }
+        }
+    }
+
+    // 2. identity.json（reference 或 hiro 两种 schema）
+    let mut ref_identity: Option<reprise_auth::state_import::StoreIdentity> = None;
+    let mut hiro_identity: Option<Value> = None;
+    let mut hardware_hash_bytes: Option<Vec<u8>> = None;
+    let mut hardware_hash_source = String::new();
+    let ident_path = target.join(IDENTITY_NAME);
+    if ident_path.is_file() {
+        let (data, err) = read_json_dict(&ident_path);
+        match data {
+            Some(data) => {
+                if is_reference_identity_dict(&data) {
+                    match reprise_auth::state_import::parse_store_identity(&data) {
+                        Ok(ri) => {
+                            record(
+                                &mut checks,
+                                &mut errors,
+                                "identity.json",
+                                true,
+                                format!("valid reference identity (version={})", ri.version),
+                            );
+                            hardware_hash_bytes = Some(ri.hardware_hash.clone());
+                            hardware_hash_source = IDENTITY_NAME.to_owned();
+                            ref_identity = Some(ri);
+                        }
+                        Err(e) => record(
+                            &mut checks,
+                            &mut errors,
+                            "identity.json",
+                            false,
+                            format!("invalid reference identity: {e}"),
+                        ),
+                    }
+                } else if data.get("username").is_some() || data.get("android_id").is_some() {
+                    let mut sub_errors: Vec<String> = Vec::new();
+                    let aid = data.get("android_id").and_then(|v| v.as_str());
+                    let iguid = data.get("guid").and_then(|v| v.as_str());
+                    let idev = data.get("device_id").and_then(|v| v.as_str());
+                    let uname = data.get("username").and_then(|v| v.as_str());
+                    match aid {
+                        Some(a) if is_hex_n(a, 16, true) => {}
+                        _ => sub_errors
+                            .push("android_id must be 16 lowercase hex characters".to_owned()),
+                    }
+                    match iguid {
+                        Some(g)
+                            if classify_guid_shape(g) == "wrapper-111"
+                                || classify_guid_shape(g) == "store-12hex" => {}
+                        _ => sub_errors.push("guid has unexpected shape".to_owned()),
+                    }
+                    if let Some(d) = idev {
+                        if !is_uuid36(d) {
+                            sub_errors.push("device_id must be a 36-character UUID".to_owned());
+                        }
+                    }
+                    if let Some(a) = aid {
+                        if is_hex_n(a, 16, true) {
+                            if let Some(u) = uname {
+                                if !u.is_empty()
+                                    && android_id_from_username(u).ok().as_deref() != Some(a)
+                                {
+                                    sub_errors.push("username does not derive android_id".to_owned());
+                                }
+                            }
+                            if let Some(d) = idev {
+                                if !d.is_empty()
+                                    && d.to_lowercase() != device_id_from_android_id(a).to_lowercase()
+                                {
+                                    sub_errors
+                                        .push("device_id does not match android_id derivation".to_owned());
+                                }
+                            }
+                            if let Some(g) = iguid {
+                                if classify_guid_shape(g) == "wrapper-111" {
+                                    let seg4 = g.split('.').nth(3).unwrap_or("");
+                                    if seg4 != f4_from_android_id(a) {
+                                        sub_errors
+                                            .push("wrapper guid f4 does not match android_id".to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if sub_errors.is_empty() {
+                        record(
+                            &mut checks,
+                            &mut errors,
+                            "identity.json",
+                            true,
+                            "valid Hiro identity".to_owned(),
+                        );
+                        hiro_identity = Some(data);
+                    } else {
+                        record(
+                            &mut checks,
+                            &mut errors,
+                            "identity.json",
+                            false,
+                            sub_errors.join("; "),
+                        );
+                    }
+                } else {
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        "identity.json",
+                        false,
+                        "unrecognized identity.json schema".to_owned(),
+                    );
+                }
+            }
+            None => record(
+                &mut checks,
+                &mut errors,
+                "identity.json",
+                false,
+                err.unwrap_or_else(|| "unreadable".to_owned()),
+            ),
+        }
+    }
+
+    // 3. store-identity.json
+    let mut store_identity_data: Option<Value> = None;
+    let si_path = target.join(STORE_IDENTITY_FILE);
+    if si_path.is_file() {
+        let (data, err) = read_json_dict(&si_path);
+        match data {
+            Some(data) => {
+                store_identity_data = Some(data.clone());
+                let mut si_errors: Vec<String> = Vec::new();
+                let sguid = data.get("guid").and_then(|v| v.as_str());
+                let sdev = data.get("device_id").and_then(|v| v.as_str());
+                let shw = data.get("hardware_hash").and_then(|v| v.as_str());
+                match sguid {
+                    Some(g) if is_hex_n(g, 12, false) => {}
+                    _ => si_errors.push("guid must be 12 hex characters".to_owned()),
+                }
+                match sdev {
+                    Some(d) if is_uuid36(d) => {}
+                    _ => si_errors.push("device_id must be a 36-character UUID".to_owned()),
+                }
+                match shw {
+                    Some(h) if is_hex_n(h, 40, false) => {
+                        if hardware_hash_bytes.is_none() {
+                            hardware_hash_bytes = hex_decode(h);
+                            hardware_hash_source = STORE_IDENTITY_FILE.to_owned();
+                        }
+                    }
+                    _ => si_errors
+                        .push("hardware_hash must be 20 bytes (40 hex characters)".to_owned()),
+                }
+                if si_errors.is_empty() {
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        "store-identity.json",
+                        true,
+                        "valid store-identity metadata".to_owned(),
+                    );
+                } else {
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        "store-identity.json",
+                        false,
+                        si_errors.join("; "),
+                    );
+                }
+            }
+            None => record(
+                &mut checks,
+                &mut errors,
+                "store-identity.json",
+                false,
+                err.unwrap_or_else(|| "unreadable".to_owned()),
+            ),
+        }
+    }
+
+    // 4. 跨文件一致性
+    if let (Some(p), Some(hi)) = (profile.as_ref(), hiro_identity.as_ref()) {
+        let mut mismatches: Vec<String> = Vec::new();
+        if let Some(a) = hi.get("android_id").and_then(|v| v.as_str()) {
+            if !a.is_empty() && p.android_id != a {
+                mismatches.push("android_id mismatch".to_owned());
+            }
+        }
+        if let Some(g) = hi.get("guid").and_then(|v| v.as_str()) {
+            if !g.is_empty() && p.guid != g {
+                mismatches.push("guid mismatch".to_owned());
+            }
+        }
+        if let Some(d) = hi.get("device_id").and_then(|v| v.as_str()) {
+            if !p.device_id.is_empty()
+                && !d.is_empty()
+                && p.device_id.to_lowercase() != d.to_lowercase()
+            {
+                mismatches.push("device_id mismatch".to_owned());
+            }
+        }
+        record(
+            &mut checks,
+            &mut errors,
+            "consistency.hiro_identity",
+            mismatches.is_empty(),
+            if mismatches.is_empty() {
+                "matches device.json".to_owned()
+            } else {
+                mismatches.join("; ")
+            },
+        );
+    }
+    if let (Some(p), Some(ri)) = (profile.as_ref(), ref_identity.as_ref()) {
+        let mut mismatches: Vec<String> = Vec::new();
+        if !p.device_id.is_empty() && p.device_id.to_lowercase() != ri.device_id.to_lowercase() {
+            mismatches.push("device_id mismatch".to_owned());
+        }
+        if p.store_guid.to_uppercase() != ri.guid.to_uppercase() {
+            mismatches.push("store_guid mismatch".to_owned());
+        }
+        record(
+            &mut checks,
+            &mut errors,
+            "consistency.reference_identity",
+            mismatches.is_empty(),
+            if mismatches.is_empty() {
+                "matches device.json".to_owned()
+            } else {
+                mismatches.join("; ")
+            },
+        );
+    }
+    if let (Some(p), Some(si)) = (profile.as_ref(), store_identity_data.as_ref()) {
+        let mut mismatches: Vec<String> = Vec::new();
+        if let Some(d) = si.get("device_id").and_then(|v| v.as_str()) {
+            if !p.device_id.is_empty() && p.device_id.to_lowercase() != d.to_lowercase() {
+                mismatches.push("device_id mismatch".to_owned());
+            }
+        }
+        if let Some(g) = si.get("guid").and_then(|v| v.as_str()) {
+            if p.store_guid.to_uppercase() != g.to_uppercase() {
+                mismatches.push("store_guid mismatch".to_owned());
+            }
+        }
+        record(
+            &mut checks,
+            &mut errors,
+            "consistency.store_identity",
+            mismatches.is_empty(),
+            if mismatches.is_empty() {
+                "matches device.json".to_owned()
+            } else {
+                mismatches.join("; ")
+            },
+        );
+    }
+
+    // 5. adi.pb / adi-XXXXXXXX.pb envelope + tag/解密 + state body
+    let adi_paths: Vec<PathBuf> = match adi_name {
+        Some(n) => {
+            let p = target.join(n);
+            if !p.is_file() {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("adi:{n}"),
+                    false,
+                    "specified ADI state file not found".to_owned(),
+                );
+                Vec::new()
+            } else {
+                vec![p]
+            }
+        }
+        None => find_adi_files(&target),
+    };
+    for adi_path in &adi_paths {
+        let fname = adi_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let prefix = format!("adi:{fname}");
+        if !is_adi_state_filename(&fname) {
+            record(
+                &mut checks,
+                &mut errors,
+                &format!("{prefix}.name"),
+                false,
+                "invalid ADI state-file name".to_owned(),
+            );
+            continue;
+        }
+        let raw = match fs::read(adi_path) {
+            Ok(b) => b,
+            Err(e) => {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("{prefix}.read"),
+                    false,
+                    e.to_string(),
+                );
+                continue;
+            }
+        };
+        let env = match parse_state_file(&raw) {
+            Ok(env) => {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("{prefix}.envelope"),
+                    true,
+                    format!(
+                        "version={}, prefix={}B, ciphertext={}B, total={}B",
+                        env.version,
+                        env.prefix.len(),
+                        env.ciphertext.len(),
+                        raw.len()
+                    ),
+                );
+                env
+            }
+            Err(e) => {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("{prefix}.envelope"),
+                    false,
+                    e.to_string(),
+                );
+                continue;
+            }
+        };
+        let _ = env;
+
+        // hardware_hash 候选：identity.json / store-identity.json / 由 android_id 派生。
+        let (hw_candidate, hw_src) = if let Some(hw) = hardware_hash_bytes.clone() {
+            (Some(hw), hardware_hash_source.clone())
+        } else if let Some(p) = profile.as_ref() {
+            if !p.android_id.is_empty() {
+                match hardware_hash_from_android_id(&p.android_id) {
+                    Ok(hw) => (Some(hw.to_vec()), "derived(android_id)".to_owned()),
+                    Err(_) => (None, String::new()),
+                }
+            } else {
+                (None, String::new())
+            }
+        } else if let Some(hi) = hiro_identity.as_ref() {
+            match hi.get("android_id").and_then(|v| v.as_str()) {
+                Some(a) if is_hex_n(a, 16, true) => {
+                    match hardware_hash_from_android_id(a) {
+                        Ok(hw) => (Some(hw.to_vec()), "derived(identity.android_id)".to_owned()),
+                        Err(_) => (None, String::new()),
+                    }
+                }
+                _ => (None, String::new()),
+            }
+        } else {
+            (None, String::new())
+        };
+        let hw = match hw_candidate {
+            Some(hw) => hw,
+            None => {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("{prefix}.tag"),
+                    false,
+                    "missing hardware_hash (identity.json/store-identity.json) to authenticate adi state file".to_owned(),
+                );
+                continue;
+            }
+        };
+
+        let dev_id_hint = store_identity_data
+            .as_ref()
+            .and_then(|s| s.get("device_id").and_then(|v| v.as_str()))
+            .map(|s| s.to_owned())
+            .or_else(|| profile.as_ref().map(|p| p.device_id.clone()))
+            .unwrap_or_default();
+        let guid_hint = store_identity_data
+            .as_ref()
+            .and_then(|s| s.get("guid").and_then(|v| v.as_str()))
+            .map(|s| s.to_owned())
+            .or_else(|| {
+                profile.as_ref().and_then(|p| {
+                    if p.store_guid.is_empty() {
+                        None
+                    } else {
+                        Some(p.store_guid.clone())
+                    }
+                })
+            });
+
+        match stage_and_verify_adi(adi_path, &hw, &dev_id_hint, guid_hint.as_deref()) {
+            Ok(decoded) => {
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("{prefix}.tag"),
+                    true,
+                    format!("tag verified (key source={hw_src})"),
+                );
+                record(
+                    &mut checks,
+                    &mut errors,
+                    &format!("{prefix}.body"),
+                    true,
+                    format!(
+                        "decoded {} state body (secondary={}B)",
+                        describe_profile_kind(&decoded),
+                        decoded.state.secondary.len()
+                    ),
+                );
+                if let Some(p) = profile.as_ref() {
+                    let same = p.state == decoded.state;
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        &format!("{prefix}.consistency"),
+                        same,
+                        if same {
+                            "state body matches device.json".to_owned()
+                        } else {
+                            "decoded adi state differs from device.json".to_owned()
+                        },
+                    );
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.to_lowercase().contains("authentication") {
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        &format!("{prefix}.tag"),
+                        false,
+                        format!("ADI authentication tag mismatch (key source={hw_src}): {msg}"),
+                    );
+                } else {
+                    record(
+                        &mut checks,
+                        &mut errors,
+                        &format!("{prefix}.body"),
+                        false,
+                        format!("state body decode/validation failed: {msg}"),
+                );
+                }
+            }
+        }
+    }
+
+    // 6. 最低充分性：device.json 或（reference identity + adi 文件）至少其一。
+    if !device_path.is_file() && !(ref_identity.is_some() && !adi_paths.is_empty()) {
+        record(
+            &mut checks,
+            &mut errors,
+            "sufficiency",
+            false,
+            "incomplete device directory: requires device.json or both reference identity.json and adi*.pb".to_owned(),
+        );
+    }
+
+    let ok = errors.is_empty() && !checks.is_empty();
+    Ok(verify_payload(ok, &target, layout, checks, errors, warnings))
+}
+
+fn verify_payload(
+    ok: bool,
+    target: &Path,
+    layout: &str,
+    checks: Vec<Value>,
+    errors: Vec<String>,
+    warnings: Vec<Value>,
+) -> Value {
+    json!({
+        "ok": ok,
+        "state_dir": target.to_string_lossy(),
+        "layout": layout,
+        "checks": checks,
+        "errors": errors,
+        "warnings": warnings,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

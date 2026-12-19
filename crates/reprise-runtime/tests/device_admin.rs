@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
-use reprise_runtime::device_admin::{list_devices, remove_device, show_device};
+use reprise_runtime::device_admin::{list_devices, remove_device, show_device, verify_device};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -268,4 +268,194 @@ fn remove_collision_gets_suffix() {
     let backup_name = result["backup"].as_str().unwrap();
     assert!(backup_name.ends_with("dev2.removed-1700000000-1"), "{backup_name}");
     assert!(!dev.exists());
+}
+
+// ---------------------------------------------------------------------------
+// verify_device
+// ---------------------------------------------------------------------------
+
+fn fixture_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// 能通过 verify_device 格式检查的合法 profile：android_id 16 位小写 hex、
+/// guid/store_guid 12 位 hex（store-12hex，避开 wrapper-111 的 f4 检查）、device_id UUID36。
+fn valid_profile() -> DeviceProfile {
+    let mut p = DeviceProfile::new(
+        "0123456789abcdef",
+        "abcdef123456",
+        StateBody {
+            profile: PROFILE_STORE,
+            profile_data: vec![7u8; 60],
+            secondary: vec![0u8; 272],
+            encrypted_seed: vec![0u8; 32],
+            extra_data: vec![0u8; 8],
+            option: None,
+        },
+    );
+    p.store_guid = "abcdef123456".to_owned();
+    p.device_id = "11111111-2222-3333-4444-555555555555".to_owned();
+    p
+}
+
+/// ref_store_adi.pb 加密所用的 hardware_hash（与 phase1.rs 一致：pattern(20, 0x61, 7)）。
+fn fixture_hw_hash() -> Vec<u8> {
+    (0..20).map(|i| ((0x61 + i as u32 * 7) & 0xFF) as u8).collect()
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn has_error(result: &Value, needle: &str) -> bool {
+    result["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e.as_str().unwrap().contains(needle))
+}
+
+#[test]
+fn verify_device_missing_dir() {
+    let result = verify_device("/nonexistent/dir/xyz", None).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(has_error(&result, "directory"));
+}
+
+#[test]
+fn verify_device_non_device_dir() {
+    let dir = temp_dir("verify-nondevice");
+    fs::write(dir.join("random.txt"), b"hello").unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(has_error(&result, "no device identity files"));
+}
+
+#[test]
+fn verify_device_valid_device_json() {
+    let dir = temp_dir("verify-valid");
+    let profile = valid_profile();
+    fs::write(
+        dir.join("device.json"),
+        serde_json::to_vec(&profile.to_dict()).unwrap(),
+    )
+    .unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], true, "errors: {}", result["errors"]);
+    let checks = result["checks"].as_array().unwrap();
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "device.json" && c["ok"] == true));
+}
+
+#[test]
+fn verify_device_bad_field_formats() {
+    let dir = temp_dir("verify-badfmt");
+    let mut p = valid_profile();
+    p.android_id = "XYZ".to_owned();
+    p.store_guid = "short".to_owned();
+    p.device_id = "not-a-uuid".to_owned();
+    fs::write(
+        dir.join("device.json"),
+        serde_json::to_vec(&p.to_dict()).unwrap(),
+    )
+    .unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(has_error(&result, "android_id"));
+    assert!(has_error(&result, "store_guid"));
+    assert!(has_error(&result, "device_id"));
+}
+
+#[test]
+fn verify_device_reference_identity_with_adi() {
+    let dir = temp_dir("verify-refadi");
+    let hw = fixture_hw_hash();
+    let identity = serde_json::json!({
+        "version": 3,
+        "device_id": "11111111-2222-3333-4444-555555555555",
+        "hardware_hash": to_hex(&hw),
+        "guid": "abcdef123456",
+    });
+    fs::write(
+        dir.join("identity.json"),
+        serde_json::to_vec(&identity).unwrap(),
+    )
+    .unwrap();
+    fs::copy(fixture_path("ref_store_adi.pb"), dir.join("adi.pb")).unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], true, "errors: {}", result["errors"]);
+    let checks = result["checks"].as_array().unwrap();
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "adi:adi.pb.tag" && c["ok"] == true));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"] == "adi:adi.pb.body" && c["ok"] == true));
+}
+
+#[test]
+fn verify_device_adi_missing_hardware_hash() {
+    let dir = temp_dir("verify-adi-nohw");
+    // device.json 的 android_id 为空 → 无法派生 hardware_hash；也无 identity/store-identity。
+    let mut p = valid_profile();
+    p.android_id = String::new();
+    fs::write(
+        dir.join("device.json"),
+        serde_json::to_vec(&p.to_dict()).unwrap(),
+    )
+    .unwrap();
+    fs::copy(fixture_path("ref_store_adi.pb"), dir.join("adi.pb")).unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(has_error(&result, "missing hardware_hash"));
+}
+
+#[test]
+fn verify_device_truncated_adi() {
+    let dir = temp_dir("verify-adi-trunc");
+    let hw = fixture_hw_hash();
+    let identity = serde_json::json!({
+        "version": 3,
+        "device_id": "11111111-2222-3333-4444-555555555555",
+        "hardware_hash": to_hex(&hw),
+    });
+    fs::write(
+        dir.join("identity.json"),
+        serde_json::to_vec(&identity).unwrap(),
+    )
+    .unwrap();
+    // 截断的 adi.pb（低于最小长度）→ envelope 检查失败。
+    fs::write(dir.join("adi.pb"), vec![0u8; 10]).unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(has_error(&result, "adi:adi.pb.envelope"));
+}
+
+#[test]
+fn verify_device_consistency_mismatch() {
+    let dir = temp_dir("verify-consistency");
+    let profile = valid_profile();
+    fs::write(
+        dir.join("device.json"),
+        serde_json::to_vec(&profile.to_dict()).unwrap(),
+    )
+    .unwrap();
+    // reference identity 的 device_id/guid 与 device.json 不一致 → 一致性错误。
+    let hw = fixture_hw_hash();
+    let ident = serde_json::json!({
+        "version": 3,
+        "device_id": "99999999-4999-4999-4999-999999999999",
+        "hardware_hash": to_hex(&hw),
+        "guid": "999999999999",
+    });
+    fs::write(dir.join("identity.json"), serde_json::to_vec(&ident).unwrap()).unwrap();
+    let result = verify_device(&dir.to_string_lossy(), None).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(has_error(
+        &result,
+        "consistency.reference_identity"
+    ));
 }

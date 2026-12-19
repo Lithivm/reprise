@@ -91,6 +91,8 @@ CLI 设计原则（先定接口再实现）：
 - [x] WP6-3（部分）：`classic media-d80`（`commands::classic::media_d80`：`--set` 安装 384/512B seed 校验后写 `<state>/media_d80.bin`；show 诊断动态 IC-Info.sids+device.json → 静态 → env，报告 source/fallback_seed/seed hex）；`tests/binary.rs` 14 项二进制级测试（`CARGO_BIN_EXE_reprise`、stdin 置 null 非交互：version/help→0、无 URL→1、未知命令→2、缺/坏 config→2、session show 缺失→1 / --json 成功→0、derive/repair 缺失→1、login 无密码不挂起→1）。
 - [ ] WP6-3 余项：`--dry-run`/`--list-variants` inspect 模式 —— **推迟**：输出路径规划与 `run_collection`/`run_single` 模板/dir 逻辑深度交织，干净实现需先抽取「规划半段」（风险高）；属打磨特性非核心。
 - [ ] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线。
+  - `device_admin` 库层进度：`show_device`/`list_devices`/`remove_device`（WP5 块 1/2，CLI `device list/show/remove` 已接线）+ `verify_device`（WP5-2：device.json/identity.json/store-identity.json 字段格式 + 跨文件一致性 + adi*.pb envelope/tag/解密，全离线，ADI 验证复用 `import_state_directory`；8 项集成测试含真实 fixture 解密）。
+  - 待做：`export_device`/`import_device_dir`（依赖 verify_device，离线可做）、`device verify` CLI 接线；`slots`/`unbind`（远程 store API）、`new`（需网络供应）、`doctor` 留在线阶段。
 - 与 hiro 的差异（已记录）：
   - `--cacert`/`--insecure`/`timeout`/`retries`：UreqClient 暂不支持，警告后忽略；
   - `--subtitles`/`--duration`/`--limit`：radio 未实现（后续可选），警告后忽略；
@@ -108,6 +110,9 @@ CLI 设计原则（先定接口再实现）：
 - [ ] GUI 冒烟测试
 
 ### 阶段 8：端到端集成与收尾
+- [ ] **前置调研（在线测试前必做）**：登录与 Apple ID 风控 —— 详细调研参考项目（hiro / kotone / AppleMusicDecrypt）各自登录怎么做的、有无 Apple ID 风控（异常登录验证/封号风险）。**登录一律用户亲自操作**（agent 不经手密码）；状态目录不提交 git。
+  - 已知：AppleMusicDecrypt 登录态**不可复用**（账号在 QEMU VM qcow2 里 + 下载用页面抠的公共 JWT + Widevine，与 reprised 的 SAP/ADI 设备身份 + session 不兼容）。
+  - 阻塞点：reprised `run` 强依赖 device.json + session（SAP/ADI）；首次初始化需「设备供应 + 登录」——`device new` 未实现、`login` 为 fast-fail（自举已回退）。在线测试前需选一条初始化路径（重启登录自举 / 实现 device new / 用户从真实 hiro 安装拷贝状态）。
 - [ ] 端到端集成测试与收尾；全部完成后删除本文件
 
 ## 后续可选（不进当前排期）
