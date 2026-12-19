@@ -16,7 +16,7 @@ use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_crypto::classic_seed::ClassicSeedContext;
 use reprise_net::http::{HttpAll, HttpError, HttpGet, HttpPost, HttpResponse, HttpStream};
 use reprise_net::net::Clock;
-use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource};
+use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource, SessionCore};
 use reprise_runtime::runtime::Runtime;
 use reprise_runtime::session::{
     check_session_online, precheck_subscription, SessionCheckOptions, PrecheckOptions,
@@ -499,17 +499,24 @@ fn run_ctx(state_dir: &Path, http: RouteMock, skip_precheck: bool) -> RunContext
         session_path: Some(state_dir.join("session.json").to_string_lossy().into_owned()),
         traced_http: traced,
         client,
-        session: session_with_account(json!({})),
-        session_file_path: None,
+        session_core: Mutex::new(SessionCore {
+            session: Arc::new(session_with_account(json!({}))),
+            session_file_path: None,
+            certificate: Some(vec![0x30, 0x82, 0x01, 0x0a]),
+            cert_info: Some(json!({"source": "test"})),
+            developer_token: None,
+            api_token: None,
+            media_user_token: None,
+            media_user_token_source: None,
+            amp_token_attempted: false,
+            amp_token_error: None,
+            relogin_attempted: false,
+            relogged_in: false,
+            generation: 0,
+        }),
+        relogin_gate: Mutex::new(()),
+        token_gate: Mutex::new(()),
         cert_path: None,
-        certificate: Some(vec![0x30, 0x82, 0x01, 0x0a]),
-        cert_info: Some(json!({"source": "test"})),
-        developer_token: None,
-        api_token: None,
-        media_user_token: None,
-        media_user_token_source: None,
-        amp_token_attempted: false,
-        amp_token_error: None,
         artwork_cache: Default::default(),
         meta_cache: Default::default(),
         lyrics_format: "plain".to_owned(),
@@ -531,8 +538,6 @@ fn run_ctx(state_dir: &Path, http: RouteMock, skip_precheck: bool) -> RunContext
             password_provider: None,
             two_factor: None,
         },
-        relogin_attempted: false,
-        relogged_in: false,
         skip_precheck,
         precheck: None,
         lease_enabled: false,

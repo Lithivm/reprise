@@ -17,7 +17,7 @@ use reprise_net::http::{HttpAll, HttpError, HttpGet, HttpPost, HttpResponse, Htt
 use reprise_net::net::Clock;
 use reprise_runtime::media_outputs::MediaOutputs;
 use reprise_runtime::run::{write_batch_playlist, write_collection_cover};
-use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource};
+use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource, SessionCore};
 use reprise_runtime::traced_http::TracedHttp;
 use serde_json::json;
 
@@ -165,24 +165,31 @@ fn run_ctx(state_dir: &Path, http: Arc<RouteMock>) -> RunContext {
         session_path: Some(state_dir.join("session.json").to_string_lossy().into_owned()),
         traced_http: traced,
         client,
-        session: StoreSession {
-            guid: "session-guid".to_owned(),
-            user_agent: "session-ua".to_owned(),
-            machine_id: String::new(),
-            storefront: "143441-1,29".to_owned(),
-            cookies: Default::default(),
-            account: json!({"dsPersonId": "123"}),
-        },
-        session_file_path: None,
+        session_core: Mutex::new(SessionCore {
+            session: Arc::new(StoreSession {
+                guid: "session-guid".to_owned(),
+                user_agent: "session-ua".to_owned(),
+                machine_id: String::new(),
+                storefront: "143441-1,29".to_owned(),
+                cookies: Default::default(),
+                account: json!({"dsPersonId": "123"}),
+            }),
+            session_file_path: None,
+            certificate: Some(vec![0x30, 0x82, 0x01, 0x0a]),
+            cert_info: Some(json!({"source": "test"})),
+            developer_token: None,
+            api_token: None,
+            media_user_token: None,
+            media_user_token_source: None,
+            amp_token_attempted: false,
+            amp_token_error: None,
+            relogin_attempted: false,
+            relogged_in: false,
+            generation: 0,
+        }),
+        relogin_gate: Mutex::new(()),
+        token_gate: Mutex::new(()),
         cert_path: None,
-        certificate: Some(vec![0x30, 0x82, 0x01, 0x0a]),
-        cert_info: Some(json!({"source": "test"})),
-        developer_token: None,
-        api_token: None,
-        media_user_token: None,
-        media_user_token_source: None,
-        amp_token_attempted: false,
-        amp_token_error: None,
         artwork_cache: Default::default(),
         meta_cache: Default::default(),
         lyrics_format: "plain".to_owned(),
@@ -204,8 +211,6 @@ fn run_ctx(state_dir: &Path, http: Arc<RouteMock>) -> RunContext {
             password_provider: None,
             two_factor: None,
         },
-        relogin_attempted: false,
-        relogged_in: false,
         skip_precheck: false,
         precheck: None,
         lease_enabled: false,

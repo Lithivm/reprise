@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
@@ -19,7 +19,7 @@ use reprise_net::net::Clock;
 use reprise_runtime::resilience::{
     inspect_relogin_readiness, LoginOptions, ReadinessOptions, SessionExpired,
 };
-use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource};
+use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource, SessionCore};
 use reprise_runtime::runtime::Runtime;
 use reprise_runtime::traced_http::TracedHttp;
 use serde_json::{json, Value};
@@ -101,24 +101,31 @@ fn run_ctx(state_dir: &Path, relogin: bool) -> RunContext {
         session_path: Some(state_dir.join("session.json").to_string_lossy().into_owned()),
         traced_http: traced,
         client,
-        session: StoreSession {
-            guid: "session-guid".to_owned(),
-            user_agent: String::new(),
-            machine_id: String::new(),
-            storefront: "143441-1,29".to_owned(),
-            cookies: Default::default(),
-            account: json!({"dsPersonId": "123"}),
-        },
-        session_file_path: None,
+        session_core: Mutex::new(SessionCore {
+            session: Arc::new(StoreSession {
+                guid: "session-guid".to_owned(),
+                user_agent: String::new(),
+                machine_id: String::new(),
+                storefront: "143441-1,29".to_owned(),
+                cookies: Default::default(),
+                account: json!({"dsPersonId": "123"}),
+            }),
+            session_file_path: None,
+            certificate: None,
+            cert_info: None,
+            developer_token: None,
+            api_token: None,
+            media_user_token: None,
+            media_user_token_source: None,
+            amp_token_attempted: false,
+            amp_token_error: None,
+            relogin_attempted: false,
+            relogged_in: false,
+            generation: 0,
+        }),
+        relogin_gate: Mutex::new(()),
+        token_gate: Mutex::new(()),
         cert_path: None,
-        certificate: None,
-        cert_info: None,
-        developer_token: None,
-        api_token: None,
-        media_user_token: None,
-        media_user_token_source: None,
-        amp_token_attempted: false,
-        amp_token_error: None,
         artwork_cache: Default::default(),
         meta_cache: Default::default(),
         lyrics_format: "plain".to_owned(),
@@ -140,8 +147,6 @@ fn run_ctx(state_dir: &Path, relogin: bool) -> RunContext {
             password_provider: None,
             two_factor: None,
         },
-        relogin_attempted: false,
-        relogged_in: false,
         skip_precheck: false,
         precheck: None,
         lease_enabled: false,
@@ -421,7 +426,7 @@ fn expired_after_attempt_is_exhausted() {
     let dir = temp_dir("expired-exhausted");
     let runtime = test_runtime(dir.clone());
     let mut ctx = run_ctx(&dir, true);
-    ctx.relogin_attempted = true;
+    ctx.session_core.lock().unwrap().relogin_attempted = true;
     let err = runtime
         .handle_session_expired(&mut ctx, &failure_info(), None, None)
         .unwrap_err();
@@ -442,13 +447,13 @@ fn expired_refreshed_session_elsewhere_retries() {
     // 失败会话与 ctx 当前会话不同 → 视为别处已刷新，直接重试。
     let stale = StoreSession {
         guid: "other-guid".to_owned(),
-        ..ctx.session.clone()
+        ..ctx.session_core.lock().unwrap().session.as_ref().clone()
     };
     let retried = runtime
         .handle_session_expired(&mut ctx, &failure_info(), None, Some(&stale))
         .unwrap();
     assert!(retried);
-    assert!(!ctx.relogin_attempted);
+    assert!(!ctx.session_core.lock().unwrap().relogin_attempted);
 }
 
 #[test]

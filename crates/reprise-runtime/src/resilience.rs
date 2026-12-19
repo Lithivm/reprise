@@ -28,7 +28,7 @@ use reprise_net::error::{Error, Result};
 use reprise_net::HttpResponse;
 
 use crate::port;
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::runtime::Runtime;
 use crate::session::{
     build_relogin_command, expanduser, format_session_expired_guidance, resolve_session_target,
@@ -560,8 +560,10 @@ impl Runtime {
         failed_session: Option<&StoreSession>,
     ) -> std::result::Result<bool, SessionExpired> {
         // hiro 用对象同一性判断「别处已刷新」；顺序执行下按 (guid, dsid) 比较。
+        // （步骤 4 将换成会话代际检查：relogin 不改变 guid/dsid。）
         if let Some(failed) = failed_session {
-            if failed.guid != ctx.session.guid || failed.dsid() != ctx.session.dsid() {
+            let core = lock_mutex(&ctx.session_core);
+            if failed.guid != core.session.guid || failed.dsid() != core.session.dsid() {
                 return Ok(true);
             }
         }
@@ -587,7 +589,7 @@ impl Runtime {
             ));
         }
 
-        if ctx.relogin_attempted {
+        if lock_mutex(&ctx.session_core).relogin_attempted {
             let reason = failure_info
                 .get("reason")
                 .and_then(Value::as_str)
@@ -656,7 +658,7 @@ impl Runtime {
             Some(path) => expanduser(path),
             None => session_path_for(&self.path("store.json").to_string_lossy()),
         };
-        ctx.relogin_attempted = true;
+        lock_mutex(&ctx.session_core).relogin_attempted = true;
         // ReloginOptions.two_factor 是静态码（见模块注释）；hiro 传 callable。
         let code = opts.two_factor.clone();
         let mut two_factor_provider = || code.clone().unwrap_or_default();
@@ -682,17 +684,23 @@ impl Runtime {
         if new_session.guid.is_empty() && !ctx.store_profile.guid.is_empty() {
             new_session.guid = ctx.store_profile.guid.clone();
         }
-        ctx.session = new_session;
-        ctx.developer_token = None;
-        ctx.api_token = None;
-        ctx.media_user_token = None;
-        ctx.media_user_token_source = None;
-        ctx.amp_token_attempted = false;
-        ctx.amp_token_error = None;
-        if target_session.is_file() {
-            ctx.session_file_path = Some(target_session);
+        {
+            let mut core = lock_mutex(&ctx.session_core);
+            core.session = Arc::new(new_session);
+            core.developer_token = None;
+            core.api_token = None;
+            core.media_user_token = None;
+            core.media_user_token_source = None;
+            core.amp_token_attempted = false;
+            core.amp_token_error = None;
+            if target_session.is_file() {
+                core.session_file_path = Some(target_session);
+            }
+            core.relogged_in = true;
+            // Bump the generation so concurrent workers can detect that the
+            // session was refreshed elsewhere (step 4 wires the check).
+            core.generation += 1;
         }
-        ctx.relogged_in = true;
         Ok(true)
     }
 }

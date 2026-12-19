@@ -375,7 +375,7 @@ impl Runtime {
         // hiro saves/restores the auth clock offset around the lookup so a
         // failed scrape cannot leave the clock skewed.
         let saved_offset = self.clock.offset();
-        let dev_token = ctx.developer_token.clone();
+        let dev_token = lock_mutex(&ctx.session_core).developer_token.clone();
         let get_dev_token = || -> Option<String> {
             scrape_developer_token(&RefHttp(&self.http)).ok()
         };
@@ -387,7 +387,7 @@ impl Runtime {
             Some(&get_dev_token),
         );
         if let Some(token) = token.filter(|value| !value.is_empty()) {
-            ctx.developer_token = Some(token);
+            lock_mutex(&ctx.session_core).developer_token = Some(token);
         }
         self.clock.set_offset(saved_offset);
         track
@@ -402,20 +402,21 @@ impl Runtime {
         force_refresh: bool,
     ) -> (Option<String>, Option<String>, Option<String>) {
         if !force_refresh {
-            if let Some(existing) = ctx
+            if let Some(existing) = lock_mutex(&ctx.session_core)
                 .media_user_token
                 .clone()
                 .filter(|value| !value.is_empty())
             {
-                let mut dev_tok = ctx
-                    .api_token
-                    .clone()
-                    .or_else(|| ctx.developer_token.clone());
+                let mut dev_tok = {
+                    let core = lock_mutex(&ctx.session_core);
+                    core.api_token.clone().or_else(|| core.developer_token.clone())
+                };
                 if dev_tok.as_deref().map(str::is_empty).unwrap_or(true) {
                     let saved_offset = self.clock.offset();
                     match scrape_developer_token(&RefHttp(&self.http)) {
                         Ok(token) => {
-                            ctx.developer_token = Some(token.clone());
+                            lock_mutex(&ctx.session_core).developer_token =
+                                Some(token.clone());
                             dev_tok = Some(token);
                         }
                         Err(_) => dev_tok = None,
@@ -424,13 +425,18 @@ impl Runtime {
                 }
                 return (dev_tok, Some(existing), None);
             }
-            if ctx.amp_token_attempted {
-                let reason = ctx
-                    .amp_token_error
-                    .clone()
-                    .unwrap_or_else(|| "unavailable".to_owned());
+            if lock_mutex(&ctx.session_core).amp_token_attempted {
+                let (reason, dev_tok) = {
+                    let core = lock_mutex(&ctx.session_core);
+                    (
+                        core.amp_token_error
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_owned()),
+                        core.developer_token.clone(),
+                    )
+                };
                 return (
-                    ctx.developer_token.clone(),
+                    dev_tok,
                     None,
                     Some(format!(
                         "skipped: requires Media-User-Token ({reason})"
@@ -439,7 +445,7 @@ impl Runtime {
             }
         }
 
-        ctx.amp_token_attempted = true;
+        lock_mutex(&ctx.session_core).amp_token_attempted = true;
         // hiro's `acquire_amp_tokens(..., open_sap=...)` opens a SAP session
         // when the client has no signer yet; the token chain signs its requests.
         let opened: Result<()> = if !ctx.client.has_sap() {
@@ -449,10 +455,11 @@ impl Runtime {
         } else {
             Ok(())
         };
+        let session = lock_mutex(&ctx.session_core).session.clone();
         let tokens: reprise_crypto::Result<AmpTokens> = match opened {
             Ok(()) => acquire_amp_tokens(
-                &mut ctx.client,
-                &mut ctx.session,
+                &ctx.client,
+                &session,
                 Some(self.clock.now()),
                 CLIENT_ID,
                 1,
@@ -463,12 +470,16 @@ impl Runtime {
         };
         match tokens {
             Ok(tokens) => {
-                ctx.api_token = Some(tokens.api_token.clone());
-                ctx.developer_token = Some(tokens.api_token.clone());
-                ctx.media_user_token = Some(tokens.media_user_token.clone());
-                ctx.media_user_token_source = Some("live".to_owned());
-                ctx.amp_token_error = None;
-                if let Some(session_file) = ctx.session_file_path.as_ref() {
+                {
+                    let mut core = lock_mutex(&ctx.session_core);
+                    core.api_token = Some(tokens.api_token.clone());
+                    core.developer_token = Some(tokens.api_token.clone());
+                    core.media_user_token = Some(tokens.media_user_token.clone());
+                    core.media_user_token_source = Some("live".to_owned());
+                    core.amp_token_error = None;
+                }
+                let session_file = lock_mutex(&ctx.session_core).session_file_path.clone();
+                if let Some(session_file) = session_file {
                     let _ = update_session_amp_tokens(
                         &session_file.to_string_lossy(),
                         &tokens.media_user_token,
@@ -485,13 +496,17 @@ impl Runtime {
             }
             Err(error) => {
                 let reason = error.to_string();
-                ctx.amp_token_error = Some(reason.clone());
-                if force_refresh {
-                    ctx.media_user_token = None;
-                    ctx.media_user_token_source = None;
-                }
+                let dev_tok = {
+                    let mut core = lock_mutex(&ctx.session_core);
+                    core.amp_token_error = Some(reason.clone());
+                    if force_refresh {
+                        core.media_user_token = None;
+                        core.media_user_token_source = None;
+                    }
+                    core.developer_token.clone()
+                };
                 (
-                    ctx.developer_token.clone(),
+                    dev_tok,
                     None,
                     Some(format!(
                         "skipped: requires Media-User-Token ({reason})"
@@ -569,7 +584,10 @@ impl Runtime {
         let mut lyrics_status = "disabled".to_owned();
         if fetch_lyrics {
             let (dev_tok, mut_token, skip_reason) = self.ensure_amp_lyrics_tokens(ctx, false);
-            let used_cached_token = ctx.media_user_token_source.as_deref() == Some("cache");
+            let used_cached_token = lock_mutex(&ctx.session_core)
+                .media_user_token_source
+                .as_deref()
+                == Some("cache");
             match (dev_tok, mut_token) {
                 (Some(_dev), Some(_mut)) => {
                     let storefront = resolve_storefront(ctx, options.link);
@@ -580,8 +598,11 @@ impl Runtime {
                     // carry no type, so any failure triggers the refresh when a
                     // cached token was used (hiro scopes this to FpsError).
                     if lyric_doc.is_err() && used_cached_token {
-                        let stale = ctx.media_user_token_source.as_deref() == Some("cache")
-                            && ctx.media_user_token.as_deref() == Some(_mut.as_str());
+                        let stale = {
+                            let core = lock_mutex(&ctx.session_core);
+                            core.media_user_token_source.as_deref() == Some("cache")
+                                && core.media_user_token.as_deref() == Some(_mut.as_str())
+                        };
                         let (dev_tok2, mut2, skip_reason2) =
                             self.ensure_amp_lyrics_tokens(ctx, stale);
                         match (dev_tok2, mut2) {
@@ -715,5 +736,7 @@ pub fn resolve_storefront(ctx: &RunContext, link: &StoreLink) -> String {
         .as_deref()
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| storefront_country_code(Some(&ctx.session.storefront), ""))
+        .unwrap_or_else(|| {
+            storefront_country_code(Some(&lock_mutex(&ctx.session_core).session.storefront), "")
+        })
 }

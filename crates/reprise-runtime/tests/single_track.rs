@@ -17,7 +17,7 @@ use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_crypto::classic_seed::ClassicSeedContext;
 use reprise_net::http::{HttpAll, HttpGet, HttpPost, HttpResponse, HttpStream, HttpError};
 use reprise_net::net::Clock;
-use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource};
+use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource, SessionCore};
 use reprise_runtime::runtime::Runtime;
 use reprise_runtime::single_track::{ExecuteTrackOptions, PrefetchedTrack, TrackError};
 use reprise_runtime::traced_http::TracedHttp;
@@ -241,24 +241,31 @@ fn run_ctx(state_dir: &Path, source: RunSource, http: Arc<RouteMock>) -> RunCont
         session_path: Some(state_dir.join("session.json").to_string_lossy().into_owned()),
         traced_http: traced,
         client,
-        session: StoreSession {
-            guid: "session-guid".to_owned(),
-            user_agent: "session-ua".to_owned(),
-            machine_id: String::new(),
-            storefront: "143441-1,29".to_owned(),
-            cookies: Default::default(),
-            account: json!({"dsPersonId": "123"}),
-        },
-        session_file_path: None,
+        session_core: Mutex::new(SessionCore {
+            session: Arc::new(StoreSession {
+                guid: "session-guid".to_owned(),
+                user_agent: "session-ua".to_owned(),
+                machine_id: String::new(),
+                storefront: "143441-1,29".to_owned(),
+                cookies: Default::default(),
+                account: json!({"dsPersonId": "123"}),
+            }),
+            session_file_path: None,
+            certificate: Some(vec![0x30, 0x82, 0x01, 0x0a]),
+            cert_info: Some(json!({"source": "test"})),
+            developer_token: None,
+            api_token: None,
+            media_user_token: None,
+            media_user_token_source: None,
+            amp_token_attempted: false,
+            amp_token_error: None,
+            relogin_attempted: false,
+            relogged_in: false,
+            generation: 0,
+        }),
+        relogin_gate: Mutex::new(()),
+        token_gate: Mutex::new(()),
         cert_path: None,
-        certificate: Some(vec![0x30, 0x82, 0x01, 0x0a]),
-        cert_info: Some(json!({"source": "test"})),
-        developer_token: None,
-        api_token: None,
-        media_user_token: None,
-        media_user_token_source: None,
-        amp_token_attempted: false,
-        amp_token_error: None,
         artwork_cache: Default::default(),
         meta_cache: Default::default(),
         lyrics_format: "plain".to_owned(),
@@ -280,8 +287,6 @@ fn run_ctx(state_dir: &Path, source: RunSource, http: Arc<RouteMock>) -> RunCont
             password_provider: None,
             two_factor: None,
         },
-        relogin_attempted: false,
-        relogged_in: false,
         skip_precheck: false,
         precheck: None,
         lease_enabled: false,
@@ -512,7 +517,7 @@ fn enhanced_hls_acquires_tokens_and_reports_missing_key() {
     let runtime = test_runtime(dir.clone(), Arc::clone(&http));
     let mut ctx = run_ctx(&dir, RunSource::EnhancedHls, Arc::clone(&http));
     // 预置 developer token：跳过 apiToken 抓取路径。
-    ctx.developer_token = Some("dev-token".to_owned());
+    ctx.session_core.lock().unwrap().developer_token = Some("dev-token".to_owned());
     let link = store_link();
     let target = dir.join("out.m4a");
     let err = runtime
@@ -522,7 +527,7 @@ fn enhanced_hls_acquires_tokens_and_reports_missing_key() {
     assert_eq!(http.call_count("createMusicToken"), 1);
     assert_eq!(http.call_count("webPlayback"), 1);
     assert_eq!(http.call_count("cdn.example/master"), 1);
-    assert_eq!(ctx.media_user_token.as_deref(), Some("media-token"));
+    assert_eq!(ctx.session_core.lock().unwrap().media_user_token.as_deref(), Some("media-token"));
 }
 
 #[test]

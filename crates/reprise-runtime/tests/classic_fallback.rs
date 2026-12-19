@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
@@ -19,7 +19,7 @@ use reprise_net::classic::ClassicAsset;
 use reprise_net::http::{UreqClient};
 use reprise_net::net::Clock;
 use reprise_runtime::classic_fallback::{ClassicRunOptions, TargetResolver};
-use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource};
+use reprise_runtime::run_context::{ReloginOptions, RunContext, RunSource, SessionCore};
 use reprise_runtime::runtime::Runtime;
 use reprise_net::urls::StoreLink;
 
@@ -111,24 +111,31 @@ fn run_ctx(guid: &str, dsid: &str) -> RunContext {
         session_path: None,
         traced_http: traced,
         client,
-        session: StoreSession {
-            guid: "session-guid".to_owned(),
-            user_agent: String::new(),
-            machine_id: String::new(),
-            storefront: "143441-1,29".to_owned(),
-            cookies: Default::default(),
-            account: serde_json::json!({"dsPersonId": dsid}),
-        },
-        session_file_path: None,
+        session_core: Mutex::new(SessionCore {
+            session: Arc::new(StoreSession {
+                guid: "session-guid".to_owned(),
+                user_agent: String::new(),
+                machine_id: String::new(),
+                storefront: "143441-1,29".to_owned(),
+                cookies: Default::default(),
+                account: serde_json::json!({"dsPersonId": dsid}),
+            }),
+            session_file_path: None,
+            certificate: None,
+            cert_info: None,
+            developer_token: None,
+            api_token: None,
+            media_user_token: None,
+            media_user_token_source: None,
+            amp_token_attempted: false,
+            amp_token_error: None,
+            relogin_attempted: false,
+            relogged_in: false,
+            generation: 0,
+        }),
+        relogin_gate: Mutex::new(()),
+        token_gate: Mutex::new(()),
         cert_path: None,
-        certificate: None,
-        cert_info: None,
-        developer_token: None,
-        api_token: None,
-        media_user_token: None,
-        media_user_token_source: None,
-        amp_token_attempted: false,
-        amp_token_error: None,
         artwork_cache: std::collections::HashMap::new(),
         meta_cache: Default::default(),
         lyrics_format: "plain".to_owned(),
@@ -150,8 +157,6 @@ fn run_ctx(guid: &str, dsid: &str) -> RunContext {
             password_provider: None,
             two_factor: None,
         },
-        relogin_attempted: false,
-        relogged_in: false,
         skip_precheck: false,
         precheck: None,
         lease_enabled: false,

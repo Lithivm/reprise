@@ -147,7 +147,7 @@ fn prepare_sets_profile_session_and_defaults() {
 
     assert_eq!(ctx.normalized_source, RunSource::Subplayback);
     assert_eq!(ctx.store_profile.guid, "store-guid");
-    assert_eq!(ctx.session.guid, "session-guid");
+    assert_eq!(ctx.session_core.lock().unwrap().session.guid, "session-guid");
     // hiro ctx defaults.
     assert_eq!(ctx.muxer, "none");
     assert!(ctx.progressive);
@@ -159,10 +159,10 @@ fn prepare_sets_profile_session_and_defaults() {
     assert!(!ctx.lease_enabled);
     assert!(!ctx.skip_precheck);
     assert!(!ctx.relogin_options.enabled);
-    assert!(ctx.certificate.is_none());
-    assert!(ctx.developer_token.is_none());
+    assert!(ctx.session_core.lock().unwrap().certificate.is_none());
+    assert!(ctx.session_core.lock().unwrap().developer_token.is_none());
     // No session.json alongside => no cached AMP tokens.
-    assert!(ctx.media_user_token.is_none());
+    assert!(ctx.session_core.lock().unwrap().media_user_token.is_none());
     assert_eq!(ctx.traced_http.media_request_count(), 0);
 }
 
@@ -196,7 +196,7 @@ fn prepare_falls_back_to_profile_guid() {
         })
         .unwrap();
     assert_eq!(
-        ctx.session.guid, "store-guid",
+        ctx.session_core.lock().unwrap().session.guid, "store-guid",
         "empty session guid falls back to the store profile guid"
     );
 }
@@ -221,11 +221,11 @@ fn prepare_seeds_cached_amp_tokens_when_fresh() {
         })
         .unwrap();
 
-    assert_eq!(ctx.media_user_token.as_deref(), Some("MUT-1"));
-    assert_eq!(ctx.media_user_token_source.as_deref(), Some("cache"));
-    assert_eq!(ctx.api_token.as_deref(), Some("API-1"));
-    assert_eq!(ctx.developer_token.as_deref(), Some("API-1"));
-    assert!(ctx.session_file_path.is_some());
+    assert_eq!(ctx.session_core.lock().unwrap().media_user_token.as_deref(), Some("MUT-1"));
+    assert_eq!(ctx.session_core.lock().unwrap().media_user_token_source.as_deref(), Some("cache"));
+    assert_eq!(ctx.session_core.lock().unwrap().api_token.as_deref(), Some("API-1"));
+    assert_eq!(ctx.session_core.lock().unwrap().developer_token.as_deref(), Some("API-1"));
+    assert!(ctx.session_core.lock().unwrap().session_file_path.is_some());
 }
 
 #[test]
@@ -247,12 +247,12 @@ fn prepare_skips_stale_api_token() {
         })
         .unwrap();
 
-    assert_eq!(ctx.media_user_token.as_deref(), Some("MUT-1"));
+    assert_eq!(ctx.session_core.lock().unwrap().media_user_token.as_deref(), Some("MUT-1"));
     assert!(
-        ctx.api_token.is_none(),
+        ctx.session_core.lock().unwrap().api_token.is_none(),
         "expired api_token must not be promoted"
     );
-    assert!(ctx.developer_token.is_none());
+    assert!(ctx.session_core.lock().unwrap().developer_token.is_none());
 }
 
 #[test]
@@ -269,8 +269,8 @@ fn prepare_explicit_session_path_overrides() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(ctx.session.guid, "custom-guid");
-    assert_eq!(ctx.session_file_path, Some(session_file));
+    assert_eq!(ctx.session_core.lock().unwrap().session.guid, "custom-guid");
+    assert_eq!(ctx.session_core.lock().unwrap().session_file_path, Some(session_file));
 }
 
 #[test]

@@ -646,17 +646,22 @@ impl Runtime {
         ctx: &mut RunContext,
         link: &StoreLink,
     ) -> Result<CatalogCollection> {
-        let session_storefront = if ctx.session.storefront.is_empty() {
-            None
-        } else {
-            Some(ctx.session.storefront.as_str())
+        let session_storefront = {
+            let core = lock_mutex(&ctx.session_core);
+            if core.session.storefront.is_empty() {
+                None
+            } else {
+                Some(core.session.storefront.clone())
+            }
         };
         let storefront = link
             .storefront
             .as_deref()
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| storefront_country_code(session_storefront, "us"));
+            .unwrap_or_else(|| {
+                storefront_country_code(session_storefront.as_deref(), "us")
+            });
         if link.storefront.is_some() {
             let (_language, warning) =
                 resolve_storefront_language(link.storefront.as_deref(), "en-US");
@@ -685,11 +690,11 @@ impl Runtime {
             &link.kind,
             &link.resource_id,
             Some(storefront),
-            ctx.developer_token.as_deref(),
+            lock_mutex(&ctx.session_core).developer_token.as_deref(),
             None,
         )?;
         if let Some(token) = token {
-            ctx.developer_token = Some(token);
+            lock_mutex(&ctx.session_core).developer_token = Some(token);
         }
         Ok(collection)
     }
@@ -708,7 +713,8 @@ impl Runtime {
         }
         let log = get_logger("runtime");
         loop {
-            let identity = sbsync_identity(&ctx.store_profile, &ctx.session)?;
+            let session = lock_mutex(&ctx.session_core).session.clone();
+            let identity = sbsync_identity(&ctx.store_profile, &session)?;
             let options = LeaseRequestOptions {
                 sync_type: SYNC_TYPE_LEASE,
                 guid: None,
@@ -766,7 +772,8 @@ impl Runtime {
         }
         let log = get_logger("runtime");
         loop {
-            let identity = sbsync_identity(&ctx.store_profile, &ctx.session)?;
+            let session = lock_mutex(&ctx.session_core).session.clone();
+            let identity = sbsync_identity(&ctx.store_profile, &session)?;
             let options = LeaseRequestOptions {
                 sync_type: SYNC_TYPE_LEASE,
                 guid: None,
@@ -982,8 +989,9 @@ impl Runtime {
         self.run_subscription_precheck(&mut ctx)
             .map_err(|error| Error::new(error.to_string()))?;
         if let Some(token) = &options.media_user_token {
-            ctx.media_user_token = Some(token.clone());
-            ctx.media_user_token_source = Some("explicit".to_owned());
+            let mut core = lock_mutex(&ctx.session_core);
+            core.media_user_token = Some(token.clone());
+            core.media_user_token_source = Some("explicit".to_owned());
         }
 
         let validated = ValidatedRun {
@@ -1447,6 +1455,10 @@ impl Runtime {
         if let Some(cover) = &playlist_cover {
             collection_dict.insert("artwork_sidecar".to_owned(), json!(cover));
         }
+        let (relogged_in, fps_cert) = {
+            let core = lock_mutex(&ctx.session_core);
+            (core.relogged_in, core.cert_info.clone())
+        };
         Ok(json!({
             "mode": "batch",
             "source": ctx.normalized_source.as_str(),
@@ -1463,7 +1475,7 @@ impl Runtime {
             "concurrency": validated.concurrency,
             // B1 顺序执行；B3 接入 scoped 线程后报真实 song_concurrency。
             "song_concurrency": 1,
-            "relogged_in": ctx.relogged_in,
+            "relogged_in": relogged_in,
             "precheck": ctx.precheck,
             "lease": lease_summary.unwrap_or(Value::Null),
             "playlist": playlist_path,
@@ -1474,7 +1486,7 @@ impl Runtime {
                 "status": request.status,
             })).collect::<Vec<_>>(),
             "media_request_count": ctx.traced_http.media_request_count(),
-            "fps_cert": ctx.cert_info,
+            "fps_cert": fps_cert,
         }))
     }
 
@@ -1687,8 +1699,9 @@ impl Runtime {
         ctx.resume = options.resume;
         ctx.fsync = options.fsync;
         if let Some(token) = &options.media_user_token {
-            ctx.media_user_token = Some(token.clone());
-            ctx.media_user_token_source = Some("explicit".to_owned());
+            let mut core = lock_mutex(&ctx.session_core);
+            core.media_user_token = Some(token.clone());
+            core.media_user_token_source = Some("explicit".to_owned());
         }
 
         // URL 解析：解析失败直接进 failed（hiro 3776-3802）。
@@ -2327,6 +2340,10 @@ impl Runtime {
             failed.len(),
             out_dir.display(),
         ));
+        let (relogged_in, fps_cert) = {
+            let core = lock_mutex(&ctx.session_core);
+            (core.relogged_in, core.cert_info.clone())
+        };
         Ok(json!({
             "mode": "batch",
             "source": ctx.normalized_source.as_str(),
@@ -2343,7 +2360,7 @@ impl Runtime {
             "concurrency": validated.concurrency,
             // B3c 顺序执行；B3b 接入 scoped 线程后报真实值。
             "song_concurrency": 1,
-            "relogged_in": ctx.relogged_in,
+            "relogged_in": relogged_in,
             "precheck": ctx.precheck,
             "lease": lease_summary.unwrap_or(Value::Null),
             "playlist": playlist_path,
@@ -2354,7 +2371,7 @@ impl Runtime {
                 "status": request.status,
             })).collect::<Vec<_>>(),
             "media_request_count": ctx.traced_http.media_request_count(),
-            "fps_cert": ctx.cert_info,
+            "fps_cert": fps_cert,
         }))
     }
 }

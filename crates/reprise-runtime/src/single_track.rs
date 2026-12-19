@@ -216,7 +216,7 @@ impl Runtime {
         let mut active_prefetched = options.prefetched;
         let mut amd_retried = false;
         loop {
-            let session = ctx.session.clone();
+            let session = lock_mutex(&ctx.session_core).session.clone();
             let cur_prefetched = active_prefetched
                 .filter(|prefetched| prefetched.source == normalized_source);
             active_prefetched = None;
@@ -452,15 +452,15 @@ impl Runtime {
                 } else {
                     ctx.store_profile.store_id()?
                 };
-                let cert_der = ctx
+                let cert_der = lock_mutex(&ctx.session_core)
                     .certificate
                     .clone()
                     .ok_or_else(|| TrackError::Net(Error::new("missing FPS certificate")))?;
                 let mut materials: BTreeMap<String, KeyMaterial> = BTreeMap::new();
                 let mut ckc_error: Option<Error> = None;
                 {
-                    let client = &mut ctx.client;
-                    let session_ref = &mut ctx.session;
+                    let client = &ctx.client;
+                    let session_ref = &session;
                     for uri in &unique_uris {
                         let inline = disp_ckc
                             .as_deref()
@@ -652,6 +652,10 @@ impl Runtime {
                     .filter(|uri| materials.contains_key(*uri))
                     .cloned()
                     .collect();
+                let (relogged_in, fps_cert) = {
+                    let core = lock_mutex(&ctx.session_core);
+                    (core.relogged_in, core.cert_info.clone())
+                };
                 return Ok(json!({
                     "source": normalized_source,
                     "link": options.link.to_json(),
@@ -676,7 +680,7 @@ impl Runtime {
                     })),
                     "faststart": options.faststart,
                     "concurrency": options.concurrency,
-                    "relogged_in": ctx.relogged_in,
+                    "relogged_in": relogged_in,
                     "precheck": ctx.precheck.clone(),
                     "verification": Value::Object(verification.to_dict()),
                     "control_requests": ctx.traced_http.control_requests().iter().map(|request| json!({
@@ -686,7 +690,7 @@ impl Runtime {
                         "status": request.status,
                     })).collect::<Vec<_>>(),
                     "media_request_count": ctx.traced_http.media_request_count(),
-                    "fps_cert": ctx.cert_info.clone(),
+                    "fps_cert": fps_cert,
                 }));
             }
 
@@ -759,7 +763,7 @@ impl Runtime {
                 if media.map_uri.is_empty() { "" } else { " (+init)" },
             ));
 
-            let cert_der = ctx
+            let cert_der = lock_mutex(&ctx.session_core)
                 .certificate
                 .clone()
                 .ok_or_else(|| TrackError::Net(Error::new("missing FPS certificate")))?;
@@ -768,8 +772,9 @@ impl Runtime {
             let mut material: Option<KeyMaterial> = None;
             let mut ckc_error: Option<Error> = None;
             {
-                let client = &mut ctx.client;
-                let session_ref = &mut ctx.session;
+                let client = &ctx.client;
+                let session = lock_mutex(&ctx.session_core).session.clone();
+                let session_ref = &session;
                 match request_ckc(
                     client,
                     session_ref,
@@ -905,6 +910,10 @@ impl Runtime {
                 format_bytes(out_bytes as u64),
                 out_bytes
             ));
+            let (relogged_in, fps_cert) = {
+                let core = lock_mutex(&ctx.session_core);
+                (core.relogged_in, core.cert_info.clone())
+            };
             return Ok(json!({
                 "source": normalized_source,
                 "link": options.link.to_json(),
@@ -929,7 +938,7 @@ impl Runtime {
                 })),
                 "faststart": options.faststart,
                 "concurrency": options.concurrency,
-                "relogged_in": ctx.relogged_in,
+                "relogged_in": relogged_in,
                 "precheck": ctx.precheck.clone(),
                 "verification": Value::Object(verification.to_dict()),
                 "control_requests": ctx.traced_http.control_requests().iter().map(|request| json!({
@@ -939,7 +948,7 @@ impl Runtime {
                     "status": request.status,
                 })).collect::<Vec<_>>(),
                 "media_request_count": ctx.traced_http.media_request_count(),
-                "fps_cert": ctx.cert_info.clone(),
+                "fps_cert": fps_cert,
             }));
         }
     }
@@ -956,23 +965,21 @@ impl Runtime {
     ) -> Result<(Variant, String)> {
         let log = get_logger("runtime");
         let saved_offset = self.clock.offset();
-        let developer_token = match ctx.developer_token.clone() {
+        let developer_token = match lock_mutex(&ctx.session_core).developer_token.clone() {
             Some(token) => Ok(token),
             None => {
-                let client = &mut ctx.client;
-                let session = &mut ctx.session;
-                request_developer_token(client, session)
+                let session = lock_mutex(&ctx.session_core).session.clone();
+                request_developer_token(&ctx.client, &session)
             }
         };
         self.clock.set_offset(saved_offset);
         let developer_token = developer_token?;
-        ctx.developer_token = Some(developer_token.clone());
+        lock_mutex(&ctx.session_core).developer_token = Some(developer_token.clone());
         let media_token = {
-            let client = &mut ctx.client;
-            let session = &mut ctx.session;
-            request_media_user_token(client, session, &developer_token, self.clock.now())?
+            let session = lock_mutex(&ctx.session_core).session.clone();
+            request_media_user_token(&ctx.client, &session, &developer_token, self.clock.now())?
         };
-        ctx.media_user_token = Some(media_token.clone());
+        lock_mutex(&ctx.session_core).media_user_token = Some(media_token.clone());
         log.info(&format!("dispatch: developer/media tokens acquired (id={})", adam_id));
         let master_url = {
             let http = &ctx.traced_http;

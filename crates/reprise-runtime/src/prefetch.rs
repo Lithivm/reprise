@@ -29,7 +29,7 @@ use reprise_net::urls::{
     select_collection_stream_tags, stream_template_rank, stream_template_tags, StoreLink,
 };
 
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::runtime::Runtime;
 use crate::session::classify_session_failure;
 use crate::single_track::{PrefetchedTrack, TrackError};
@@ -105,7 +105,7 @@ impl Runtime {
         let is_subplayback = normalized_source == "subplayback";
         let mut amd_retried = false;
         loop {
-            let session = ctx.session.clone();
+            let session = lock_mutex(&ctx.session_core).session.clone();
             if is_subplayback {
                 let mut cdn_headers = BTreeMap::new();
                 let user_agent = if session.user_agent.is_empty() {
@@ -245,26 +245,26 @@ impl Runtime {
             // ---- enhanced-hls 分支 ----
             // hiro 在 developer token 获取前后保存/恢复 clock offset。
             let saved_offset = self.clock.offset();
-            let developer_token = match ctx.developer_token.clone() {
+            let developer_token = match lock_mutex(&ctx.session_core).developer_token.clone() {
                 Some(token) if !token.is_empty() => token,
                 _ => {
-                    let acquired = request_developer_token(&mut ctx.client, &mut ctx.session)
+                    let acquired = request_developer_token(&ctx.client, &session)
                         .map_err(|error| TrackError::Net(Error::new(error.to_string())))?;
                     self.clock.set_offset(saved_offset);
                     acquired
                 }
             };
-            if ctx.developer_token.is_none() {
-                ctx.developer_token = Some(developer_token.clone());
+            if lock_mutex(&ctx.session_core).developer_token.is_none() {
+                lock_mutex(&ctx.session_core).developer_token = Some(developer_token.clone());
             }
             let media_token = request_media_user_token(
-                &mut ctx.client,
-                &mut ctx.session,
+                &ctx.client,
+                &session,
                 &developer_token,
                 self.clock.now(),
             )
             .map_err(|error| TrackError::Net(Error::new(error.to_string())))?;
-            ctx.media_user_token = Some(media_token.clone());
+            lock_mutex(&ctx.session_core).media_user_token = Some(media_token.clone());
             let master_url = request_master_playlist(
                 &ctx.traced_http,
                 &developer_token,

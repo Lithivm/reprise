@@ -106,6 +106,30 @@ impl Default for PrepareRunContextOptions<'_> {
     }
 }
 
+/// Session-derived state shared by concurrent per-track workers (part of hiro's
+/// `ctx` dict). Guarded by [`RunContext::session_core`].
+///
+/// Hiro held these on a dict under the GIL; here they live behind one `Mutex` so
+/// workers can share `&RunContext`. `session` is an `Arc` so a relogin can swap
+/// it while workers hold a snapshot (cookie updates flow through its internal
+/// `Mutex<CookieJar>`); `generation` bumps on every relogin so
+/// `handle_session_expired` can tell "already refreshed elsewhere."
+pub struct SessionCore {
+    pub session: Arc<StoreSession>,
+    pub session_file_path: Option<PathBuf>,
+    pub certificate: Option<Vec<u8>>,
+    pub cert_info: Option<Value>,
+    pub developer_token: Option<String>,
+    pub api_token: Option<String>,
+    pub media_user_token: Option<String>,
+    pub media_user_token_source: Option<String>,
+    pub amp_token_attempted: bool,
+    pub amp_token_error: Option<String>,
+    pub relogin_attempted: bool,
+    pub relogged_in: bool,
+    pub generation: u64,
+}
+
 /// The mutable state bag for a download run (hiro's `ctx` dict).
 pub struct RunContext {
     pub normalized_source: RunSource,
@@ -119,18 +143,15 @@ pub struct RunContext {
     pub traced_http: TracedHttp,
     pub client: StoreClient<TracedHttp>,
 
-    pub session: StoreSession,
-    pub session_file_path: Option<PathBuf>,
+    /// Session-derived state shared by concurrent per-track workers.
+    pub session_core: Mutex<SessionCore>,
+    /// Serializes relogin attempts (hiro `relogin_lock`).
+    pub relogin_gate: Mutex<()>,
+    /// Serializes slow-path AMP token / SAP acquisition; the cached-token fast
+    /// path does not take it.
+    pub token_gate: Mutex<()>,
 
     pub cert_path: Option<String>,
-    pub certificate: Option<Vec<u8>>,
-    pub cert_info: Option<Value>,
-    pub developer_token: Option<String>,
-    pub api_token: Option<String>,
-    pub media_user_token: Option<String>,
-    pub media_user_token_source: Option<String>,
-    pub amp_token_attempted: bool,
-    pub amp_token_error: Option<String>,
 
     /// Artwork/meta caches. Hiro guarded these with per-context locks for
     /// concurrent prefetch; the caches shared by concurrent runs now sit behind
@@ -164,8 +185,6 @@ pub struct RunContext {
     pub fsync: bool,
 
     pub relogin_options: ReloginOptions,
-    pub relogin_attempted: bool,
-    pub relogged_in: bool,
 
     pub skip_precheck: bool,
     pub precheck: Option<Value>,
@@ -212,8 +231,9 @@ impl RunContext {
         adam_id: &str,
         bootstrap: bool,
     ) -> Result<(plist::Value, Vec<u8>)> {
+        let session = lock_mutex(&self.session_core).session.clone();
         let (body, packet) = {
-            let identity = sbsync_identity(&self.store_profile, &self.session)?;
+            let identity = sbsync_identity(&self.store_profile, &session)?;
             build_track_dispatch(
                 &identity,
                 adam_id,
@@ -227,7 +247,7 @@ impl RunContext {
         headers.insert("Content-Type".to_owned(), "application/x-apple-plist".to_owned());
         headers.insert("Accept".to_owned(), "*/*".to_owned());
         let response = self.client.request(
-            &self.session,
+            &session,
             DISPATCH_URL,
             &body,
             "POST",
@@ -291,29 +311,41 @@ impl Runtime {
         // Session load. Hiro falls back to `_handle_session_expired` (relogin)
         // on a ConfigError when relogin is enabled; that path lands with the
         // resilience branches, so errors propagate for now.
-        let session = match options.session_path {
+        let mut session = match options.session_path {
             Some(path) => port::load_store_session(&expanduser(path).to_string_lossy())?,
             None => self.store_session()?,
         };
+        // Session guid falls back to the store profile's guid (hiro). Done
+        // before the session is shared via `Arc` inside `SessionCore`.
+        if session.guid.is_empty() && !store_profile.guid.is_empty() {
+            session.guid = store_profile.guid.clone();
+        }
 
-        let mut ctx = RunContext {
+        let ctx = RunContext {
             normalized_source,
             store_profile: store_profile.clone(),
             store_state: options.store_state.map(|s| s.to_owned()),
             session_path: options.session_path.map(|s| s.to_owned()),
             traced_http: traced_http.clone(),
             client,
-            session,
-            session_file_path: None,
+            session_core: Mutex::new(SessionCore {
+                session: Arc::new(session),
+                session_file_path: None,
+                certificate: None,
+                cert_info: None,
+                developer_token: None,
+                api_token: None,
+                media_user_token: None,
+                media_user_token_source: None,
+                amp_token_attempted: false,
+                amp_token_error: None,
+                relogin_attempted: false,
+                relogged_in: false,
+                generation: 0,
+            }),
+            relogin_gate: Mutex::new(()),
+            token_gate: Mutex::new(()),
             cert_path: options.cert_path.map(|s| s.to_owned()),
-            certificate: None,
-            cert_info: None,
-            developer_token: None,
-            api_token: None,
-            media_user_token: None,
-            media_user_token_source: None,
-            amp_token_attempted: false,
-            amp_token_error: None,
             artwork_cache: HashMap::new(),
             meta_cache: Mutex::new(HashMap::new()),
             lyrics_format: "plain".to_owned(),
@@ -335,8 +367,6 @@ impl Runtime {
                 password_provider: options.password_provider.clone(),
                 two_factor: options.two_factor.map(|s| s.to_owned()),
             },
-            relogin_attempted: false,
-            relogged_in: false,
             skip_precheck: options.skip_precheck,
             precheck: None,
             lease_enabled: options.lease,
@@ -345,27 +375,23 @@ impl Runtime {
             lease_renew_buffer: DEFAULT_LEASE_RENEW_BUFFER_SECONDS,
         };
 
-        // Session guid falls back to the store profile's guid (hiro).
-        if ctx.session.guid.is_empty() && !ctx.store_profile.guid.is_empty() {
-            ctx.session.guid = ctx.store_profile.guid.clone();
-        }
-
         // Seed cached AMP tokens from the candidate session file (hiro).
         let candidate_session_file = match options.session_path {
             Some(path) => expanduser(path),
             None => session_path_for(&self.path("store.json").to_string_lossy()),
         };
         if candidate_session_file.is_file() {
-            ctx.session_file_path = Some(candidate_session_file.clone());
             let cached_amp =
                 read_session_amp_tokens(&candidate_session_file.to_string_lossy())?;
+            let mut core = lock_mutex(&ctx.session_core);
+            core.session_file_path = Some(candidate_session_file.clone());
             let media_user_token = cached_amp
                 .get("media_user_token")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
             if let Some(token) = media_user_token {
-                ctx.media_user_token = Some(token.to_owned());
-                ctx.media_user_token_source = Some("cache".to_owned());
+                core.media_user_token = Some(token.to_owned());
+                core.media_user_token_source = Some("cache".to_owned());
                 let api_token = cached_amp
                     .get("api_token")
                     .and_then(Value::as_str)
@@ -378,8 +404,8 @@ impl Runtime {
                     Some(self.clock.now()),
                     DEFAULT_TOKEN_EXPIRY_SKEW,
                 ) {
-                    ctx.api_token = api_token.clone();
-                    ctx.developer_token = api_token;
+                    core.api_token = api_token.clone();
+                    core.developer_token = api_token;
                 }
             }
         }

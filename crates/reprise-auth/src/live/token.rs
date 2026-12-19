@@ -421,8 +421,8 @@ pub fn exchange_media_user_token<H: HttpGet + HttpPost>(
 
 /// Request a `media-user-token` using default bundle constants and `developer_token`.
 pub fn request_media_user_token<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
     developer_token: &str,
     seconds: f64,
 ) -> Result<String> {
@@ -439,8 +439,8 @@ pub fn request_media_user_token<H: HttpGet + HttpPost>(
 
 /// Request an AMP developer API token using the default client identifier.
 pub fn request_api_token<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
     version: u32,
 ) -> Result<String> {
     exchange_api_token(client, session, CLIENT_ID, version, None)
@@ -448,8 +448,8 @@ pub fn request_api_token<H: HttpGet + HttpPost>(
 
 /// Obtain a developer token via signed `apiToken` exchange, falling back to web scraping.
 pub fn request_developer_token<H: HttpGet + HttpPost>(
-    client: &mut StoreClient<H>,
-    session: &mut StoreSession,
+    client: &StoreClient<H>,
+    session: &StoreSession,
 ) -> Result<String> {
     match request_api_token(client, session, 1) {
         Ok(token) => Ok(token),

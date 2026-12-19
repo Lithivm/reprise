@@ -100,7 +100,7 @@ impl Runtime {
         }
         let bound_result = (|| -> Result<bool> {
             let mid18 = reprise_crypto::sbsync::machine_id18_from_guid(&ctx.store_profile.guid)?;
-            let dsid_text = ctx.session.dsid();
+            let dsid_text = lock_mutex(&ctx.session_core).session.dsid();
             let dsid = dsid_text.trim().parse::<u64>().map_err(|_| {
                 Error::new(format!("session dsid is not numeric: {dsid_text}"))
             })?;
@@ -353,6 +353,12 @@ impl Runtime {
         ));
 
         let chunk_verification = download.chunk_verification.as_ref();
+        // Batch-read the session_core fields used in the JSON below; holding a
+        // guard across the `json!` macro would deadlock on the second lock.
+        let (relogged_in, fps_cert) = {
+            let core = lock_mutex(&ctx.session_core);
+            (core.relogged_in, core.cert_info.clone())
+        };
         Ok(json!({
             "source": ctx.normalized_source.as_str(),
             "protocol": "classic",
@@ -401,7 +407,7 @@ impl Runtime {
             "artwork_sidecar": sidecars.artwork_sidecar,
             "faststart": download.faststart,
             "concurrency": options.concurrency,
-            "relogged_in": ctx.relogged_in,
+            "relogged_in": relogged_in,
             "precheck": ctx.precheck,
             "verification": {
                 "ok": chunk_verification.map(|report| report.ok).unwrap_or(true),
@@ -420,7 +426,7 @@ impl Runtime {
                 "status": entry.status,
             })).collect::<Vec<_>>(),
             "media_request_count": ctx.traced_http.media_request_count(),
-            "fps_cert": ctx.cert_info,
+            "fps_cert": fps_cert,
         }))
     }
 }

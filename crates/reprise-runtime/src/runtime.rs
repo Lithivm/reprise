@@ -26,7 +26,7 @@ use reprise_net::log::get_logger;
 use reprise_net::net::Clock;
 
 use crate::port;
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::session::{expanduser, format_subscription_error, precheck_subscription, PrecheckOptions};
 use crate::single_track::TrackError;
 
@@ -243,20 +243,26 @@ impl Runtime {
     /// `cert_path`, the on-disk cache, or the network (hiro
     /// `_ensure_run_certificate`). Populates `ctx.certificate` / `ctx.cert_info`
     /// on first use; later calls are no-ops.
-    pub fn ensure_run_certificate(&self, ctx: &mut RunContext) -> Result<()> {
-        if ctx.certificate.is_none() {
-            let (certificate, cert_info) = resolve_fps_certificate(
-                &self.state_dir,
-                &self.user_agent,
-                &self.clock,
-                ctx.cert_path.as_deref(),
-                &ctx.traced_http,
-            )?;
-            if let Some(source) = cert_info.get("source").and_then(Value::as_str) {
-                get_logger("runtime").info(&format!("fps: certificate source={source}"));
+    pub fn ensure_run_certificate(&self, ctx: &RunContext) -> Result<()> {
+        // Double-checked under `token_gate` so concurrent workers resolve the
+        // certificate only once (the per-track call stays idempotent).
+        if lock_mutex(&ctx.session_core).certificate.is_none() {
+            let _gate = lock_mutex(&ctx.token_gate);
+            if lock_mutex(&ctx.session_core).certificate.is_none() {
+                let (certificate, cert_info) = resolve_fps_certificate(
+                    &self.state_dir,
+                    &self.user_agent,
+                    &self.clock,
+                    ctx.cert_path.as_deref(),
+                    &ctx.traced_http,
+                )?;
+                if let Some(source) = cert_info.get("source").and_then(Value::as_str) {
+                    get_logger("runtime").info(&format!("fps: certificate source={source}"));
+                }
+                let mut core = lock_mutex(&ctx.session_core);
+                core.certificate = Some(certificate);
+                core.cert_info = Some(cert_info);
             }
-            ctx.certificate = Some(certificate);
-            ctx.cert_info = Some(cert_info);
         }
         Ok(())
     }
@@ -296,9 +302,18 @@ impl Runtime {
                 max_requests: 2,
             };
             let result = {
-                let client = &mut ctx.client;
-                let session = &mut ctx.session;
-                precheck_subscription(client, session, &options)
+                let client = &ctx.client;
+                let mut core = lock_mutex(&ctx.session_core);
+                // Precheck runs during serial setup before workers clone the
+                // session, so it normally has exclusive access; fall back to a
+                // throwaway clone if it is somehow already shared.
+                match Arc::get_mut(&mut core.session) {
+                    Some(session) => precheck_subscription(client, session, &options),
+                    None => {
+                        let mut owned = core.session.as_ref().clone();
+                        precheck_subscription(client, &mut owned, &options)
+                    }
+                }
             };
             if result
                 .get("session_expired")
