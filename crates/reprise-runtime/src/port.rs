@@ -11,13 +11,19 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use reprise_auth::profile::DeviceProfile;
 use reprise_auth::state_import::{load_state_directory, profile_from, StoreIdentity};
-use reprise_auth::store::{validate_store_profile, StoreSession, DEFAULT_AGENT, DEFAULT_STOREFRONT};
+use reprise_auth::store::{
+    validate_store_profile, StoreClient, StoreSession, StoreSigner, DEFAULT_AGENT,
+    DEFAULT_STOREFRONT,
+};
 use reprise_net::error::{Error, Result};
+use reprise_net::http::{HttpGet, HttpPost};
+use reprise_net::net::Clock;
 
 use crate::session::expanduser;
 
@@ -56,4 +62,30 @@ pub fn import_state_directory(
     let (identity, state) = load_state_directory(&dir, name, false)?;
     let profile = profile_from(&identity, state, storefront);
     Ok((profile, identity))
+}
+
+/// Build a [`StoreClient`] from a [`DeviceProfile`] (hiro's `make_store_client`).
+///
+/// Rust `DeviceProfile` always carries a validated [`StateBody`], so the
+/// store-profile branch of hiro's factory is the only one needed here; the
+/// reference-session branch (device proofs in the session file) has no
+/// equivalent profile shape yet and is deferred.
+pub fn make_store_client<H>(
+    http: H,
+    profile: &DeviceProfile,
+    sap: Option<Box<dyn StoreSigner>>,
+    clock: Option<Arc<Clock>>,
+    user_agent: &str,
+) -> Result<StoreClient<H>>
+where
+    H: HttpGet + HttpPost,
+{
+    let clock_box = clock.map(|clock| {
+        Box::new(move || clock.now()) as Box<dyn Fn() -> f64 + Send + Sync>
+    });
+    let mut client = StoreClient::from_profile(http, profile.clone(), sap, clock_box)?;
+    if !user_agent.is_empty() {
+        client.user_agent = user_agent.to_owned();
+    }
+    Ok(client)
 }

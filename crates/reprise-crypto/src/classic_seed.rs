@@ -285,6 +285,11 @@ impl ClassicSeedContext {
         self.account_material.is_some() || self.account_fields.is_some()
     }
 
+    /// Whether an instance-scoped fallback media seed is bound.
+    pub fn has_fallback_seed(&self) -> bool {
+        self.fallback_seed.is_some()
+    }
+
     /// Bind direct `(x16, C384, mid60)` account fields derived from h3.
     pub fn set_account_fields(
         &mut self,

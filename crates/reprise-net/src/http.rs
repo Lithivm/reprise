@@ -92,6 +92,40 @@ impl<T: HttpPost + ?Sized> HttpPost for &T {
     }
 }
 
+impl<T: HttpGet + ?Sized> HttpGet for std::sync::Arc<T> {
+    fn get(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        range: Option<(u64, u64)>,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        T::get(&**self, url, headers, range)
+    }
+}
+
+impl<T: HttpPost + ?Sized> HttpPost for std::sync::Arc<T> {
+    fn post(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        body: &[u8],
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        T::post(&**self, url, headers, body)
+    }
+}
+
+impl<T: HttpStream + ?Sized> HttpStream for std::sync::Arc<T> {
+    fn stream_from(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+    ) -> std::result::Result<u64, HttpError> {
+        T::stream_from(&**self, url, headers, start, writer)
+    }
+}
+
 fn response_headers(response: &ureq::http::Response<ureq::Body>) -> Vec<(String, String)> {
     response
         .headers()
