@@ -1255,9 +1255,9 @@ impl Runtime {
                     .collect::<HashMap<_, _>>();
             }
 
-            // B1：顺序循环（B3 换 scoped 线程 + mpsc 并发）。
-            for (pos, track) in selected.iter().enumerate() {
-                self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
+            // B3b：per-track 工作提取为 run_one 闭包（共享状态按引用捕获），
+            // 串行循环与 scoped 线程共用（B3b 并发）。
+            let run_one = |pos: usize, track: &CatalogTrack, ctx: &RunContext| -> (bool, Value) {
                 let resolved_holder = RefCell::new(Vec::new());
                 let track_link = &probe_links[pos];
                 let mut resolver: Option<Box<TargetResolver<'_>>> = None;
@@ -1379,7 +1379,7 @@ impl Runtime {
                 };
                 match self.execute_with_fallback(ctx, base_options, validated.quality_priority)
                 {
-                    Ok(result) => succeeded.push(track_success_payload(pos + 1, track, &result)),
+                    Ok(result) => (true, track_success_payload(pos + 1, track, &result)),
                     Err(error) => {
                         log.error(&format!(
                             "track {}/{} failed (id={}): {}",
@@ -1393,7 +1393,7 @@ impl Runtime {
                             .last()
                             .map(|path| path.to_string_lossy().into_owned())
                             .unwrap_or_else(|| target.to_string_lossy().into_owned());
-                        failed.push(json!({
+                        (false, json!({
                             "index": pos + 1,
                             "adam_id": track.adam_id,
                             "title": track.title,
@@ -1403,8 +1403,18 @@ impl Runtime {
                                 TrackError::Session(_) => "SessionExpired",
                             },
                             "error": error.to_string(),
-                        }));
+                        }))
                     }
+                }
+            };
+            // 串行路径：lease 启用、song_concurrency<=1 或仅一首（hiro `_run_song_jobs` 守卫）。
+            for (pos, track) in selected.iter().enumerate() {
+                self.renew_lease_if_needed(ctx, Some(&track.adam_id))?;
+                let (ok, payload) = run_one(pos, track, ctx);
+                if ok {
+                    succeeded.push(payload);
+                } else {
+                    failed.push(payload);
                 }
             }
             Ok(())
