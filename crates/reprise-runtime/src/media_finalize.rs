@@ -19,7 +19,7 @@ use reprise_crypto::m3u8::Variant;
 use reprise_crypto::pipeline::write_mp4_freeform_tag;
 use reprise_net::log::get_logger;
 
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::song_meta::MediaMetaInfo;
 
 /// Result of the sidecar-writing pass (hiro `_write_track_sidecars`'s dict).
@@ -158,12 +158,14 @@ fn write_cover_sidecar(
         "cover{}",
         cover_sidecar_extension(&meta_info.artwork_mime)
     ));
-    // hiro serializes cover writes with a per-context lock; sequential runs
-    // need no lock. Only explicit replacement honors the input order.
+    // hiro serializes cover writes with a per-context lock; the cover-position
+    // maps sit behind `Mutex` (lock_mutex). Only explicit replacement honors
+    // the input order.
     if overwrite {
-        let position = ctx.cover_positions.get(path).copied().unwrap_or(0);
-        if let Some(written) = ctx.written_cover_positions.get(&sidecar) {
-            if *written > position {
+        let position = lock_mutex(&ctx.cover_positions).get(path).copied().unwrap_or(0);
+        let written = lock_mutex(&ctx.written_cover_positions).get(&sidecar).copied();
+        if let Some(written) = written {
+            if written > position {
                 return None;
             }
         }
@@ -171,8 +173,8 @@ fn write_cover_sidecar(
     match write_sidecar_bytes(&sidecar, data, overwrite, ctx.fsync) {
         WriteOutcome::Written => {
             if overwrite {
-                let position = ctx.cover_positions.get(path).copied().unwrap_or(0);
-                ctx.written_cover_positions.insert(sidecar.clone(), position);
+                let position = lock_mutex(&ctx.cover_positions).get(path).copied().unwrap_or(0);
+                lock_mutex(&ctx.written_cover_positions).insert(sidecar.clone(), position);
             }
             log.info(&format!("cover sidecar: {}", sidecar.display()));
             Some(sidecar.to_string_lossy().into_owned())

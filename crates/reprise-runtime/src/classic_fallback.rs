@@ -23,7 +23,7 @@ use reprise_net::urls::{stream_template_tags, StoreLink};
 
 use crate::media_finalize::write_track_sidecars;
 use crate::media_outputs::{media_outputs_from_flags, MediaOutputs};
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::runtime::Runtime;
 use crate::song_meta::{
     enrich_track_metadata, extract_track_title, merge_catalog_tracks,
@@ -317,7 +317,7 @@ impl Runtime {
                 }
             }
             if let Some(position) = options.cover_position {
-                ctx.cover_positions.insert(resolved_target.clone(), position);
+                lock_mutex(&ctx.cover_positions).insert(resolved_target.clone(), position);
             }
         }
 

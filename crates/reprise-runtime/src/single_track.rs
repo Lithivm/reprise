@@ -43,7 +43,7 @@ use crate::classic_fallback::{ClassicRunOptions, TargetResolver};
 use crate::media_finalize::{finalize_alac_output, write_track_sidecars};
 use crate::media_outputs::{media_outputs_from_flags, MediaOutputs};
 use crate::resilience::SessionExpired;
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::runtime::Runtime;
 use crate::session::classify_session_failure;
 use crate::song_meta::{
@@ -553,7 +553,7 @@ impl Runtime {
                             let _ = fs::create_dir_all(parent);
                         }
                         if let Some(position) = options.cover_position {
-                            ctx.cover_positions.insert(path.clone(), position);
+                            lock_mutex(&ctx.cover_positions).insert(path.clone(), position);
                         }
                         path
                     }
@@ -826,7 +826,7 @@ impl Runtime {
                         let _ = fs::create_dir_all(parent);
                     }
                     if let Some(position) = options.cover_position {
-                        ctx.cover_positions.insert(path.clone(), position);
+                        lock_mutex(&ctx.cover_positions).insert(path.clone(), position);
                     }
                     path
                 }

@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 
 use crate::media_outputs::{media_outputs_from_flags, MediaOutputs};
 use crate::port;
-use crate::run_context::RunContext;
+use crate::run_context::{lock_mutex, RunContext};
 use crate::runtime::Runtime;
 use crate::session::update_session_amp_tokens;
 
@@ -354,11 +354,14 @@ impl Runtime {
     ) -> Option<CatalogTrack> {
         let storefront = resolve_storefront(ctx, link);
         let key = format!("{storefront}:{adam_id}");
-        if let Some(cached) = ctx.meta_cache.get(&key) {
-            return cached.clone();
+        {
+            let guard = lock_mutex(&ctx.meta_cache);
+            if let Some(cached) = guard.get(&key) {
+                return cached.clone();
+            }
         }
         let result = self.resolve_song_meta_uncached(ctx, link, adam_id);
-        ctx.meta_cache.insert(key, result.clone());
+        lock_mutex(&ctx.meta_cache).insert(key, result.clone());
         result
     }
 

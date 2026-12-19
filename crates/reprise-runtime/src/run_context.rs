@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use reprise_auth::live::catalog::CatalogTrack;
 use serde_json::Value;
@@ -28,6 +28,12 @@ use crate::port;
 use crate::runtime::Runtime;
 use crate::session::{expanduser, read_session_amp_tokens, session_path_for};
 use crate::traced_http::TracedHttp;
+
+/// Lock a shared mutex, recovering from poisoning so one failed track cannot
+/// wedge the whole run (mirrors `TracedHttp`'s internal lock).
+pub(crate) fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Playback source (hiro `_normalize_run_source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,12 +133,13 @@ pub struct RunContext {
     pub amp_token_error: Option<String>,
 
     /// Artwork/meta caches. Hiro guarded these with per-context locks for
-    /// concurrent prefetch; reprise runs tracks sequentially for now, so plain
-    /// maps suffice (locking lands with concurrent metadata fetching).
+    /// concurrent prefetch; the caches shared by concurrent runs now sit behind
+    /// `Mutex` (see [`lock_mutex`]). `artwork_cache` is vestigial — the live
+    /// artwork cache is the process-global `cover_cache()`.
     pub artwork_cache: HashMap<String, Vec<u8>>,
     /// Resolved song metadata per `(storefront, adam_id)` (hiro `meta_cache`,
-    /// keyed by the same tuple; sequential runs need no in-flight coalescing).
-    pub meta_cache: HashMap<String, Option<CatalogTrack>>,
+    /// keyed by the same tuple). Behind `Mutex` for concurrent runs.
+    pub meta_cache: Mutex<HashMap<String, Option<CatalogTrack>>>,
 
     /// Lyrics sidecar/embed format (hiro `ctx['lyrics_format']`).
     pub lyrics_format: String,
@@ -143,10 +150,11 @@ pub struct RunContext {
     /// Legacy switch feeding [`crate::media_outputs::media_outputs_from_flags`].
     pub save_sidecars: bool,
     /// Input-order position per track output path (hiro `cover_positions`),
-    /// used by the cover sidecar overwrite rules in batch runs.
-    pub cover_positions: HashMap<PathBuf, i64>,
+    /// used by the cover sidecar overwrite rules in batch runs. Behind `Mutex`.
+    pub cover_positions: Mutex<HashMap<PathBuf, i64>>,
     /// Last written cover position per sidecar path (hiro `written_cover_positions`).
-    pub written_cover_positions: HashMap<PathBuf, i64>,
+    /// Behind `Mutex`.
+    pub written_cover_positions: Mutex<HashMap<PathBuf, i64>>,
 
     pub quality_priority: Vec<String>,
     pub save_playlist: bool,
@@ -307,13 +315,13 @@ impl Runtime {
             amp_token_attempted: false,
             amp_token_error: None,
             artwork_cache: HashMap::new(),
-            meta_cache: HashMap::new(),
+            meta_cache: Mutex::new(HashMap::new()),
             lyrics_format: "plain".to_owned(),
             alac_repair: true,
             ffmpeg_verify: false,
             save_sidecars: false,
-            cover_positions: HashMap::new(),
-            written_cover_positions: HashMap::new(),
+            cover_positions: Mutex::new(HashMap::new()),
+            written_cover_positions: Mutex::new(HashMap::new()),
             quality_priority: Vec::new(),
             save_playlist: false,
             muxer: "none".to_owned(),

@@ -43,7 +43,7 @@ use crate::classic_fallback::TargetResolver;
 use crate::media_finalize::cover_sidecar_extension;
 use crate::media_outputs::MediaOutputs;
 use crate::prefetch::{dir_group_key, PrefetchGroupItem};
-use crate::run_context::{sbsync_identity, PrepareRunContextOptions, RunContext, RunSource};
+use crate::run_context::{lock_mutex, sbsync_identity, PrepareRunContextOptions, RunContext, RunSource};
 use crate::runtime::Runtime;
 use crate::session::{classify_session_failure, expanduser};
 use crate::single_track::{ExecuteTrackOptions, PrefetchedTrack, TrackError};
@@ -1236,7 +1236,7 @@ impl Runtime {
                     .collect::<Result<Vec<PathBuf>>>()?
             };
             if options.overwrite && !needs_stream_tags {
-                ctx.cover_positions = targets
+                *lock_mutex(&ctx.cover_positions) = targets
                     .iter()
                     .enumerate()
                     .map(|(pos, path)| (path.clone(), pos as i64))
@@ -2068,7 +2068,7 @@ impl Runtime {
                 }
             }
             if options.overwrite && !batch_needs_stream_tags {
-                ctx.cover_positions = targets
+                *lock_mutex(&ctx.cover_positions) = targets
                     .iter()
                     .enumerate()
                     .map(|(pos, path)| (path.clone(), pos as i64))
