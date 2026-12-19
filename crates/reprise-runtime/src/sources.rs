@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+pub mod qobuz;
+
 /// 支持的音乐源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {

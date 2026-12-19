@@ -173,7 +173,7 @@ pub fn derive_key(ekey: &str) -> Result<Vec<u8>> {
 
 /// Map 流：`key[(offset² + 71214) % len]` 循环左移 `((idx & 7) + 4) % 8` 位后异或。
 #[derive(Debug)]
-struct MapCipher {
+pub struct MapCipher {
     key: Vec<u8>,
     size: usize,
 }
@@ -200,7 +200,7 @@ impl MapCipher {
 /// 分段 RC4 流：前 128 字节走 `seg_skip` 密钥流，之后按 5120 字节分段，
 /// 每段以独立 RC4 盒展开（盒状态每段重置）。
 #[derive(Debug)]
-struct Rc4Cipher {
+pub struct Rc4Cipher {
     key: Vec<u8>,
     n: usize,
     box_state: Vec<u8>,
@@ -310,7 +310,7 @@ impl Rc4Cipher {
 
 /// 静态流：固定 256 字节盒，`BOX[(period² + 27) & 0xff]` 异或（period 超 0x7FFF 取模）。
 #[derive(Debug)]
-struct StaticCipher;
+pub struct StaticCipher;
 
 impl StaticCipher {
     fn decrypt(&self, buf: &mut [u8], offset: usize) {

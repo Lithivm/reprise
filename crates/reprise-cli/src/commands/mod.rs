@@ -5,6 +5,7 @@ pub mod device;
 pub mod decrypt;
 pub mod doctor;
 pub mod login;
+pub mod qobuz;
 pub mod repair_alac;
 pub mod run;
 pub mod session;

@@ -131,6 +131,9 @@ fn run(argv: Vec<String>) -> i32 {
             }
         },
         Command::Doctor(args) => reprise_cli::commands::doctor::doctor(args),
+        Command::Qobuz(args) => {
+            reprise_cli::commands::qobuz::execute(args, &config, cli.json, quiet)
+        }
     };
     match result {
         Ok(code) => code,

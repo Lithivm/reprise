@@ -54,6 +54,8 @@ pub enum Command {
     Login(LoginArgs),
     /// 管理设备身份与 ADI 状态目录（阶段 5 实现）
     Device(DeviceArgs),
+    /// Qobuz 源：登录 / 搜索 / 专辑与单曲下载
+    Qobuz(QobuzArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -700,4 +702,94 @@ pub struct DeviceSelectArgs {
     /// 账号状态目录（默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
+}
+
+// ---------------------------------------------------------------------------
+// qobuz（M3：Qobuz 源）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct QobuzArgs {
+    #[command(subcommand)]
+    pub command: QobuzCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum QobuzCommand {
+    /// 邮箱 + 密码登录并持久化会话（<state>/qobuz.json）
+    Login(QobuzLoginArgs),
+    /// 搜索曲目（--albums 改为搜索专辑）
+    Search(QobuzSearchArgs),
+    /// 下载整张专辑（音质回退链 + lofty 打标）
+    Album(QobuzDownloadArgs),
+    /// 下载单曲（音质回退链 + lofty 打标）
+    Track(QobuzDownloadArgs),
+}
+
+/// 各 qobuz 子命令共享的连接参数。
+#[derive(Args, Debug)]
+pub struct QobuzCommon {
+    /// Qobuz app id（缺省取环境变量 QOBUZ_APP_ID 或 <state>/qobuz.json）
+    #[arg(long)]
+    pub app_id: Option<String>,
+    /// Qobuz app secret（缺省取环境变量 QOBUZ_APP_SECRET 或 <state>/qobuz.json）
+    #[arg(long)]
+    pub app_secret: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct QobuzLoginArgs {
+    #[command(flatten)]
+    pub common: QobuzCommon,
+    /// Qobuz 账号邮箱（缺省取环境变量 QOBUZ_EMAIL）
+    #[arg(long)]
+    pub email: Option<String>,
+    /// 含密码的文件（缺省依次取环境变量 QOBUZ_PASSWORD、stdin 一行）
+    #[arg(long)]
+    pub password_file: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct QobuzSearchArgs {
+    /// 搜索词
+    #[arg(value_name = "QUERY")]
+    pub query: String,
+    /// 返回条数上限（默认 10）
+    #[arg(long, default_value_t = 10)]
+    pub limit: u32,
+    /// 搜索专辑而非曲目
+    #[arg(long)]
+    pub albums: bool,
+    #[command(flatten)]
+    pub common: QobuzCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct QobuzDownloadArgs {
+    /// 专辑/单曲的 Qobuz id 或 URL（www.qobuz.com/album/… 或 open.qobuz.com/track/…）
+    #[arg(value_name = "ID_OR_URL")]
+    pub target: String,
+    /// 目标类型（album|track；缺省按 URL/纯数字启发式判定）
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// 输出目录（默认 downloads）
+    #[arg(long, default_value = "downloads")]
+    pub out: String,
+    /// 音质：best（默认，24/192→24/96→16/44→mp3）| hires | cd | mp3
+    #[arg(long, default_value = "best")]
+    pub quality: String,
+    /// 不嵌入封面
+    #[arg(long)]
+    pub no_cover: bool,
+    /// 覆盖已存在文件（缺省断点续传）
+    #[arg(long)]
+    pub overwrite: bool,
+    #[command(flatten)]
+    pub common: QobuzCommon,
 }
