@@ -24,7 +24,7 @@ static SEQ: AtomicUsize = AtomicUsize::new(0);
 fn ctx() -> RunContext {
     use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
     use reprise_auth::profile::DeviceProfile;
-    use reprise_auth::store::{CookieJar, StoreClient, StoreSession};
+    use reprise_auth::store::{StoreClient, StoreSession};
     use reprise_net::http::UreqClient;
     use reprise_net::net::Clock;
     use reprise_runtime::traced_http::TracedHttp;
@@ -63,7 +63,7 @@ fn ctx() -> RunContext {
             user_agent: String::new(),
             machine_id: String::new(),
             storefront: "143441-1,29".to_owned(),
-            cookies: CookieJar::new(),
+            cookies: Default::default(),
             account: serde_json::json!({"dsPersonId": "123"}),
         },
         session_file_path: None,

@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
-use reprise_auth::store::{CookieJar, StoreSession};
+use reprise_auth::store::StoreSession;
 use reprise_net::http::{HttpError, HttpResponse};
 use reprise_runtime::run_context::{
     normalize_run_source, sbsync_identity, PrepareRunContextOptions, RunSource,
@@ -323,7 +323,7 @@ fn test_session(dsid: &str) -> StoreSession {
         user_agent: String::new(),
         machine_id: String::new(),
         storefront: "143441-1,29".to_owned(),
-        cookies: CookieJar::new(),
+        cookies: Default::default(),
         account: json!({"dsPersonId": dsid}),
     }
 }

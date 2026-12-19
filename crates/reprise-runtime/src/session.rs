@@ -1846,6 +1846,8 @@ pub fn check_session_online(
                 .with_clock(move || clock_for_client.now())
         }
     };
+    // 预加载 URL bag（相对端点如 account-flags 经 bag 解析）；加载失败时由下面的 request 报错。
+    let _ = client.load_bag(None);
 
     let mut headers = BTreeMap::new();
     headers.insert("Accept".to_owned(), "application/json, text/xml, */*".to_owned());
@@ -1972,6 +1974,8 @@ pub fn precheck_subscription<H: HttpGet + HttpPost>(
 
     let mut requests_used = 0usize;
     if requests_used < options.max_requests {
+        // 预加载 URL bag（相对端点经 bag 解析）；加载失败时下面的 request 会报错并被忽略。
+        let _ = client.load_bag(None);
         let mut headers = BTreeMap::new();
         headers.insert("Accept".to_owned(), "application/json, text/xml, */*".to_owned());
         if let Ok(response) = client.request(

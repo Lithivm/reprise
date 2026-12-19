@@ -3,7 +3,7 @@
 //! Rust port of hiro/auth/windows_session.py (AGPL-3.0, reimplemented).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -1617,7 +1617,7 @@ pub fn login_windows_store_with_pet<'a, H: HttpGet + HttpPost>(
                 user_agent: client.user_agent.clone(),
                 machine_id: client.machine_id_header.clone(),
                 storefront,
-                cookies: jar,
+                cookies: Mutex::new(jar),
                 account: result.clone(),
             };
             return Ok((client, session));

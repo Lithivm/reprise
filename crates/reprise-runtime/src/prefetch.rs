@@ -114,8 +114,7 @@ impl Runtime {
                     session.user_agent.as_str()
                 };
                 cdn_headers.insert("User-Agent".to_owned(), user_agent.to_owned());
-                let cookie_hdr: Vec<String> = session
-                    .cookies
+                let cookie_hdr: Vec<String> = crate::run_context::lock_mutex(&session.cookies)
                     .cookies
                     .iter()
                     .map(|cookie| format!("{}={}", cookie.name, cookie.value))

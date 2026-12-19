@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -159,6 +160,12 @@ fn parse_cookie_time(value: &str) -> Option<f64> {
     Some((days * 86400 + hour * 3600 + minute * 60 + second) as f64)
 }
 
+/// Lock a shared mutex, recovering from poisoning so one failed request cannot
+/// wedge the whole session (mirrors the runtime's `lock_mutex`).
+fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Minimal in-memory cookie jar supporting `Set-Cookie` updates and header formatting.
 #[derive(Debug, Clone, Default)]
 pub struct CookieJar {
@@ -279,14 +286,27 @@ impl CookieJar {
 }
 
 /// Authenticated store session carrying device headers, cookies, and account metadata.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct StoreSession {
     pub guid: String,
     pub user_agent: String,
     pub machine_id: String,
     pub storefront: String,
-    pub cookies: CookieJar,
+    pub cookies: Mutex<CookieJar>,
     pub account: Value,
+}
+
+impl Clone for StoreSession {
+    fn clone(&self) -> Self {
+        Self {
+            guid: self.guid.clone(),
+            user_agent: self.user_agent.clone(),
+            machine_id: self.machine_id.clone(),
+            storefront: self.storefront.clone(),
+            cookies: Mutex::new(lock_mutex(&self.cookies).clone()),
+            account: self.account.clone(),
+        }
+    }
 }
 
 impl StoreSession {
@@ -309,7 +329,7 @@ impl StoreSession {
             "user_agent": self.user_agent,
             "machine_id": self.machine_id,
             "storefront": self.storefront,
-            "cookies": Value::Array(self.cookies.to_list()),
+            "cookies": Value::Array(lock_mutex(&self.cookies).to_list()),
             "account": self.account,
         })
     }
@@ -351,7 +371,7 @@ impl StoreSession {
             user_agent,
             machine_id,
             storefront,
-            cookies,
+            cookies: Mutex::new(cookies),
             account,
         })
     }
@@ -969,7 +989,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
                     user_agent: self.user_agent.clone(),
                     machine_id: self.machine_id_header.clone(),
                     storefront,
-                    cookies: jar,
+                    cookies: Mutex::new(jar),
                     account: result,
                 };
             }
@@ -1020,8 +1040,8 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
     /// Send an authenticated store request, optionally signing payload/headers with SAP.
     #[allow(clippy::too_many_arguments)]
     pub fn request(
-        &mut self,
-        session: &mut StoreSession,
+        &self,
+        session: &StoreSession,
         url: &str,
         body: &[u8],
         method: &str,
@@ -1031,7 +1051,12 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
     ) -> Result<HttpResponse> {
         let mut url = url.to_owned();
         if !url.contains("://") {
-            let bag = self.load_bag(None)?;
+            let bag = self
+                .bag
+                .as_ref()
+                .ok_or_else(|| {
+                    Error::new("store bag not loaded; preload the bag before requesting relative endpoints")
+                })?;
             let target = bag
                 .get(&url)
                 .and_then(Value::as_str)
@@ -1072,7 +1097,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
             "X-Apple-Store-Front".to_owned(),
             session.storefront.clone(),
         );
-        let cookie_header = session.cookies.header_for(&url, None);
+        let cookie_header = lock_mutex(&session.cookies).header_for(&url, None);
         if !cookie_header.is_empty() {
             final_headers.insert("Cookie".to_owned(), cookie_header);
         }
@@ -1090,8 +1115,7 @@ impl<H: HttpGet + HttpPost> StoreClient<H> {
         } else {
             return Err(Error::new(format!("unsupported store HTTP method: {method}")));
         };
-        session
-            .cookies
+        lock_mutex(&session.cookies)
             .update_from_headers(&url, response.headers.clone());
         Ok(response)
     }

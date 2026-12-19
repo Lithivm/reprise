@@ -190,7 +190,7 @@ pub fn inspect_session_state(state_dir: &str) -> Value {
     };
     let has_dsid = !session.dsid().is_empty();
     let has_password_token = !session.password_token().is_empty();
-    let has_cookies = !session.cookies.cookies.is_empty();
+    let has_cookies = !crate::run_context::lock_mutex(&session.cookies).cookies.is_empty();
     json!({
         "path": path,
         "exists": true,

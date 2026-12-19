@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
-use reprise_auth::store::{CookieJar, StoreClient, StoreSession};
+use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_crypto::classic_seed::ClassicSeedContext;
 use reprise_net::http::{HttpAll, HttpError, HttpGet, HttpPost, HttpResponse, HttpStream};
 use reprise_net::net::Clock;
@@ -326,7 +326,7 @@ fn session_with_account(account: serde_json::Value) -> StoreSession {
         user_agent: "session-ua".to_owned(),
         machine_id: String::new(),
         storefront: "143441-1,29".to_owned(),
-        cookies: CookieJar::new(),
+        cookies: Default::default(),
         account,
     }
 }

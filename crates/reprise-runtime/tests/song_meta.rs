@@ -210,7 +210,7 @@ fn enrich_track_metadata_sort_fields_and_none_meta() {
 fn ctx_with_storefront(storefront: &str) -> RunContext {
     use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
     use reprise_auth::profile::DeviceProfile;
-    use reprise_auth::store::{CookieJar, StoreClient, StoreSession};
+    use reprise_auth::store::{StoreClient, StoreSession};
     use reprise_net::http::UreqClient;
     use reprise_net::net::Clock;
     use reprise_runtime::run_context::{RunSource, ReloginOptions};
@@ -250,7 +250,7 @@ fn ctx_with_storefront(storefront: &str) -> RunContext {
             user_agent: String::new(),
             machine_id: String::new(),
             storefront: storefront.to_owned(),
-            cookies: CookieJar::new(),
+            cookies: Default::default(),
             account: serde_json::json!({"dsPersonId": "123"}),
         },
         session_file_path: None,

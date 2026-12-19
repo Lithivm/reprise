@@ -227,7 +227,7 @@ impl RunContext {
         headers.insert("Content-Type".to_owned(), "application/x-apple-plist".to_owned());
         headers.insert("Accept".to_owned(), "*/*".to_owned());
         let response = self.client.request(
-            &mut self.session,
+            &self.session,
             DISPATCH_URL,
             &body,
             "POST",

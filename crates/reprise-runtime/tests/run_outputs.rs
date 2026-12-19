@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::live::catalog::CatalogCollection;
 use reprise_auth::profile::DeviceProfile;
-use reprise_auth::store::{CookieJar, StoreClient, StoreSession};
+use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_net::http::{HttpAll, HttpError, HttpGet, HttpPost, HttpResponse, HttpStream};
 use reprise_net::net::Clock;
 use reprise_runtime::media_outputs::MediaOutputs;
@@ -170,7 +170,7 @@ fn run_ctx(state_dir: &Path, http: Arc<RouteMock>) -> RunContext {
             user_agent: "session-ua".to_owned(),
             machine_id: String::new(),
             storefront: "143441-1,29".to_owned(),
-            cookies: CookieJar::new(),
+            cookies: Default::default(),
             account: json!({"dsPersonId": "123"}),
         },
         session_file_path: None,

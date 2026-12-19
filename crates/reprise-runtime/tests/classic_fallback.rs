@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
-use reprise_auth::store::{CookieJar, StoreClient, StoreSession};
+use reprise_auth::store::{StoreClient, StoreSession};
 use reprise_crypto::classic_seed::ClassicSeedContext;
 use reprise_net::classic::ClassicAsset;
 use reprise_net::http::{UreqClient};
@@ -116,7 +116,7 @@ fn run_ctx(guid: &str, dsid: &str) -> RunContext {
             user_agent: String::new(),
             machine_id: String::new(),
             storefront: "143441-1,29".to_owned(),
-            cookies: CookieJar::new(),
+            cookies: Default::default(),
             account: serde_json::json!({"dsPersonId": dsid}),
         },
         session_file_path: None,

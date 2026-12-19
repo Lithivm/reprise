@@ -321,6 +321,8 @@ fn successful_login_records_headers_cookies_and_payload() {
     assert_eq!(session.storefront, "143462-1,31");
     assert!(session
         .cookies
+        .lock()
+        .unwrap()
         .header_for("https://buy.example/", None)
         .contains("mz_s=abc"));
     let seen = client.http.seen();
