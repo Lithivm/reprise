@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reprise_crypto::media::{
@@ -13,6 +15,7 @@ use reprise_crypto::pipeline::finalize_m4a_file;
 
 use crate::error::{Error, Result};
 use crate::http::HttpGet;
+use crate::log::{format_bytes, get_logger};
 
 pub const DEFAULT_CONCURRENCY: usize = 4;
 pub const MIN_CONCURRENCY: usize = 1;
@@ -243,6 +246,15 @@ where
             init.to_vec()
         };
         let init_delta = init_out.len() as i64 - init.len() as i64;
+        // Progress reporting: hiro carries the total through a contextvar
+        // (`segment_progress_context`); the Rust port passes it explicitly via
+        // `WriteOptions::total_segments`.
+        let log = get_logger("media");
+        let total = options.total_segments.filter(|total| *total > 0);
+        let step = total.map_or(5, |total| ((total + 3) / 4).max(1));
+        let mut written_bytes = init_out.len() as u64;
+        let mut count = 0usize;
+        let mut last_logged = 0usize;
         let mut handle = File::create(&part).map_err(|e| io_error("create part file", e))?;
         handle
             .write_all(&init_out)
@@ -272,6 +284,25 @@ where
                 .write_all(&plain)
                 .map_err(|e| io_error("write media segment", e))?;
             handle.flush().map_err(|e| io_error("flush part file", e))?;
+            count += 1;
+            written_bytes += plain.len() as u64;
+            if let Some(total) = total {
+                if count % step == 0 || count == total {
+                    let pct = ((count as f64 * 100.0) / total as f64).round() as usize;
+                    log.info(&format!(
+                        "segments: {count}/{total} ({}%, {})",
+                        pct.min(100),
+                        format_bytes(written_bytes)
+                    ));
+                    last_logged = count;
+                }
+            } else if count % step == 0 {
+                log.info(&format!(
+                    "segments: {count} downloaded/decrypted ({})",
+                    format_bytes(written_bytes)
+                ));
+                last_logged = count;
+            }
         }
         handle.flush().map_err(|e| io_error("flush part file", e))?;
         if options.fsync {
@@ -292,6 +323,21 @@ where
             )?;
         }
         commit_part(&part, &target, options.overwrite)?;
+        if count > 0 && count != last_logged {
+            if let Some(total) = total {
+                let pct = ((count as f64 * 100.0) / total as f64).round() as usize;
+                log.info(&format!(
+                    "segments: {count}/{total} ({}%, {})",
+                    pct.min(100),
+                    format_bytes(written_bytes)
+                ));
+            } else {
+                log.info(&format!(
+                    "segments: {count} downloaded/decrypted ({})",
+                    format_bytes(written_bytes)
+                ));
+            }
+        }
         Ok(())
     })();
     if let Err(e) = result {
@@ -619,4 +665,338 @@ pub fn download_and_decrypt_segments(
             total_segments: Some(parts.len()),
         },
     )
+}
+
+/// Muxer backend selected by the CLI/config `muxer` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuxerBackend {
+    /// Pure-Rust fragmented muxer (`reprise-crypto::mux`).
+    Python,
+    /// Legacy ffmpeg stream-copy muxer.
+    Ffmpeg,
+    /// Prefer [`MuxerBackend::Python`], fall back to [`MuxerBackend::Ffmpeg`] on failure.
+    Auto,
+}
+
+impl MuxerBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// Map a CLI/config muxer value to an internal backend (hiro `resolve_muxer`).
+///
+/// `none`/`python` select the pure-Rust muxer, `ffmpeg` the legacy stream-copy
+/// backend, `auto` prefers the pure-Rust muxer and falls back to ffmpeg on
+/// failure. Unknown values are rejected.
+pub fn resolve_muxer(value: &str) -> Result<MuxerBackend> {
+    match value.trim().to_lowercase().as_str() {
+        "" | "none" | "python" | "py" => Ok(MuxerBackend::Python),
+        "ffmpeg" => Ok(MuxerBackend::Ffmpeg),
+        "auto" => Ok(MuxerBackend::Auto),
+        _ => Err(Error::new(format!("unsupported muxer: {value}"))),
+    }
+}
+
+/// Legacy ffmpeg stream-copy mux into the given part path (hiro `_mux_av_tracks_ffmpeg`).
+fn mux_av_tracks_ffmpeg(
+    video_path: &Path,
+    audio_path: &Path,
+    part: &Path,
+    faststart: bool,
+    ffmpeg_bin: &str,
+) -> Result<()> {
+    let mut command = Command::new(ffmpeg_bin);
+    command
+        .arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(video_path)
+        .arg("-i")
+        .arg(audio_path)
+        .arg("-map")
+        .arg("0:v:0")
+        .arg("-map")
+        .arg("1:a:0")
+        .arg("-c")
+        .arg("copy");
+    if faststart {
+        command.arg("-movflags").arg("+faststart");
+    }
+    command.arg("-f").arg("mp4").arg(part);
+    let output = command.output().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Error::new(format!(
+                "ffmpeg is required to mux dual-track HLS media: binary={ffmpeg_bin}"
+            ))
+        } else {
+            Error::new(format!(
+                "ffmpeg is required to mux dual-track HLS media: {error}"
+            ))
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr: String = stderr.trim().chars().take(400).collect();
+        return Err(Error::new(format!(
+            "ffmpeg failed while muxing video and audio tracks: returncode={:?}, stderr={stderr}",
+            output.status.code()
+        )));
+    }
+    Ok(())
+}
+
+fn mux_av_tracks_python(video_path: &Path, audio_path: &Path, part: &Path) -> Result<()> {
+    reprise_crypto::mux::mux_av_fmp4_files(video_path, audio_path, part, 1, 2, None)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub struct MuxTracksOptions<'a> {
+    pub overwrite: bool,
+    pub faststart: bool,
+    pub muxer: &'a str,
+    pub ffmpeg_bin: &'a str,
+}
+
+impl Default for MuxTracksOptions<'_> {
+    fn default() -> Self {
+        Self {
+            overwrite: false,
+            faststart: true,
+            muxer: "python",
+            ffmpeg_bin: "ffmpeg",
+        }
+    }
+}
+
+/// Remux separate decrypted video and audio MP4 tracks into one container
+/// (hiro `mux_av_tracks`).
+pub fn mux_av_tracks(
+    video_path: &Path,
+    audio_path: &Path,
+    out_path: &Path,
+    options: &MuxTracksOptions<'_>,
+) -> Result<PathBuf> {
+    let target = out_path.to_path_buf();
+    check_output_target(&target, options.overwrite)?;
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| io_error("create output dir", e))?;
+        }
+    }
+    let part = part_path_for(&target);
+    let result = (|| -> Result<()> {
+        let backend = resolve_muxer(options.muxer)?;
+        match backend {
+            MuxerBackend::Python => mux_av_tracks_python(video_path, audio_path, &part)?,
+            MuxerBackend::Ffmpeg => {
+                mux_av_tracks_ffmpeg(
+                    video_path,
+                    audio_path,
+                    &part,
+                    options.faststart,
+                    options.ffmpeg_bin,
+                )?
+            }
+            MuxerBackend::Auto => {
+                if let Err(error) = mux_av_tracks_python(video_path, audio_path, &part) {
+                    get_logger("media").warning(&format!(
+                        "pure-Python muxer failed ({error}); retrying with ffmpeg"
+                    ));
+                    cleanup_part(&part);
+                    mux_av_tracks_ffmpeg(
+                        video_path,
+                        audio_path,
+                        &part,
+                        options.faststart,
+                        options.ffmpeg_bin,
+                    )?;
+                }
+            }
+        }
+        commit_part(&part, &target, options.overwrite)
+    })();
+    if let Err(error) = result {
+        cleanup_part(&part);
+        return Err(error);
+    }
+    Ok(target)
+}
+
+static DUAL_HLS_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// RAII temp directory removed on drop (hiro `tempfile.TemporaryDirectory`).
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn unique_temp_dir(parent: &Path, prefix: &str) -> Result<TempDirGuard> {
+    for _ in 0..100 {
+        let dir = parent.join(format!(
+            "{prefix}_{}_{}",
+            std::process::id(),
+            DUAL_HLS_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(TempDirGuard(dir)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(io_error("create temp dir", error)),
+        }
+    }
+    Err(Error::new("could not create temp directory after 100 attempts"))
+}
+
+fn segment_count(media: &MediaPlaylist) -> usize {
+    if media.parts.is_empty() {
+        media.segments.len()
+    } else {
+        media.parts.len()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DualHlsOptions<'a> {
+    pub video_iv: Option<&'a [u8]>,
+    pub audio_iv: Option<&'a [u8]>,
+    pub video_keys_by_uri: Option<&'a BTreeMap<String, SegmentKey>>,
+    pub audio_keys_by_uri: Option<&'a BTreeMap<String, SegmentKey>>,
+    pub headers: &'a BTreeMap<String, String>,
+    pub overwrite: bool,
+    pub faststart: bool,
+    pub concurrency: usize,
+    pub retry: RetryPolicy,
+    pub ffmpeg_bin: &'a str,
+    pub muxer: &'a str,
+}
+
+impl Default for DualHlsOptions<'_> {
+    fn default() -> Self {
+        static EMPTY: std::sync::LazyLock<BTreeMap<String, String>> =
+            std::sync::LazyLock::new(BTreeMap::new);
+        Self {
+            video_iv: None,
+            audio_iv: None,
+            video_keys_by_uri: None,
+            audio_keys_by_uri: None,
+            headers: &EMPTY,
+            overwrite: false,
+            faststart: true,
+            concurrency: DEFAULT_CONCURRENCY,
+            retry: RetryPolicy::default(),
+            ffmpeg_bin: "ffmpeg",
+            muxer: "python",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DualHlsInfo {
+    pub video_segments: usize,
+    pub audio_segments: usize,
+    pub video_bytes: u64,
+    pub audio_bytes: u64,
+    pub total_bytes: u64,
+    pub faststart: bool,
+    pub muxer: String,
+}
+
+/// Download and decrypt separate HLS video and audio tracks with cbcs, then mux
+/// into one MP4 (hiro `download_and_decrypt_dual_hls`).
+#[allow(clippy::too_many_arguments)]
+pub fn download_and_decrypt_dual_hls(
+    http: &dyn HttpGet,
+    video_media: &MediaPlaylist,
+    video_base_url: &str,
+    video_key: &[u8],
+    audio_media: &MediaPlaylist,
+    audio_base_url: &str,
+    audio_key: &[u8],
+    out_path: &Path,
+    options: &DualHlsOptions<'_>,
+) -> Result<(PathBuf, DualHlsInfo)> {
+    let target = out_path.to_path_buf();
+    check_output_target(&target, options.overwrite)?;
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    fs::create_dir_all(&parent).map_err(|e| io_error("create output dir", e))?;
+    let tmp = unique_temp_dir(&parent, "reprise_dual_hls")?;
+    let video_tmp = tmp.0.join("video.mp4");
+    let audio_tmp = tmp.0.join("audio.m4a");
+    let result = (|| -> Result<(PathBuf, DualHlsInfo)> {
+        let download = DownloadOptions {
+            overwrite: true,
+            faststart: false,
+            concurrency: options.concurrency,
+            retry: options.retry.clone(),
+            ..DownloadOptions::default()
+        };
+        download_and_decrypt_segments(
+            http,
+            video_media,
+            video_key,
+            options.video_iv,
+            video_base_url,
+            &video_tmp,
+            options.headers,
+            options.video_keys_by_uri,
+            &download,
+        )?;
+        download_and_decrypt_segments(
+            http,
+            audio_media,
+            audio_key,
+            options.audio_iv,
+            audio_base_url,
+            &audio_tmp,
+            options.headers,
+            options.audio_keys_by_uri,
+            &download,
+        )?;
+        mux_av_tracks(
+            &video_tmp,
+            &audio_tmp,
+            &target,
+            &MuxTracksOptions {
+                overwrite: options.overwrite,
+                faststart: options.faststart,
+                muxer: options.muxer,
+                ffmpeg_bin: options.ffmpeg_bin,
+            },
+        )?;
+        let video_bytes = fs::metadata(&video_tmp)
+            .map_err(|e| io_error("stat video temp", e))?
+            .len();
+        let audio_bytes = fs::metadata(&audio_tmp)
+            .map_err(|e| io_error("stat audio temp", e))?
+            .len();
+        let total_bytes = fs::metadata(&target)
+            .map_err(|e| io_error("stat output file", e))?
+            .len();
+        Ok((
+            target.clone(),
+            DualHlsInfo {
+                video_segments: segment_count(video_media),
+                audio_segments: segment_count(audio_media),
+                video_bytes,
+                audio_bytes,
+                total_bytes,
+                faststart: options.faststart,
+                muxer: resolve_muxer(options.muxer)?.as_str().to_owned(),
+            },
+        ))
+    })();
+    result
 }

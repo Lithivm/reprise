@@ -4,16 +4,18 @@
 //! hiro/media_pipeline.py (AGPL-3.0, reimplemented).
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use reprise_crypto::classic::resolve_sinf_tracks;
 use reprise_crypto::mp4::{decrypt_classic_mp4, ClassicDecryptStats, TrackMetadata};
+use reprise_crypto::mp4stream::resume_offset;
 use reprise_crypto::pipeline::finalize_m4a_file;
 
 use crate::error::{Error, Result};
-use crate::http::HttpGet;
+use crate::http::{HttpGet, HttpStream};
+use crate::log::get_logger;
 use crate::pipeline::{
     check_output_target, cleanup_part, commit_part, fetch_range_with_retry, io_error, part_path_for,
     RetryPolicy,
@@ -486,6 +488,10 @@ pub struct ClassicDownloadOptions<'a> {
     pub patch_boxes: bool,
     pub retry: RetryPolicy,
     pub fsync: bool,
+    /// Resume a previous partial download from the last complete box boundary.
+    pub resume: bool,
+    /// Streaming client used when [`ClassicDownloadOptions::resume`] is set.
+    pub streamer: Option<&'a dyn HttpStream>,
 }
 
 impl Default for ClassicDownloadOptions<'_> {
@@ -503,6 +509,8 @@ impl Default for ClassicDownloadOptions<'_> {
             patch_boxes: true,
             retry: RetryPolicy::default(),
             fsync: true,
+            resume: false,
+            streamer: None,
         }
     }
 }
@@ -561,6 +569,69 @@ fn download_classic_bytes(
     fetch_range_with_retry(http, url, headers, None, "classic asset", retry)
 }
 
+/// Stream a Classic asset into `part` resuming at the last complete box
+/// boundary (hiro `_download_classic_bytes_resumable`).
+///
+/// When a previous attempt left a partial file, [`resume_offset`] yields a
+/// box-boundary restart point that never lands mid-box; any trailing
+/// incomplete box is truncated before the resumed range is appended. Any
+/// transport, size or box-completeness failure raises so the caller can fall
+/// back to a fresh, non-resumed download.
+fn download_classic_bytes_resumable(
+    streamer: &dyn HttpStream,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    part: &Path,
+    expected_size: Option<u64>,
+    fsync: bool,
+) -> Result<Vec<u8>> {
+    let mut start = 0u64;
+    if part.exists() {
+        start = resume_offset(part).unwrap_or(0);
+        let current = fs::metadata(part).map_err(|e| io_error("stat part file", e))?.len();
+        if start < current {
+            let handle = OpenOptions::new()
+                .write(true)
+                .open(part)
+                .map_err(|e| io_error("open part file for truncate", e))?;
+            handle
+                .set_len(start)
+                .map_err(|e| io_error("truncate part file", e))?;
+        } else if start > current {
+            start = 0;
+        }
+    }
+    let mut handle = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(start > 0)
+        .truncate(start == 0)
+        .open(part)
+        .map_err(|e| io_error("open part file for resume", e))?;
+    streamer
+        .stream_from(url, headers, start, &mut handle)
+        .map_err(|e| Error::new(format!("classic resume stream failed: {}", e.message)))?;
+    handle.flush().map_err(|e| io_error("flush part file", e))?;
+    if fsync {
+        handle.sync_all().map_err(|e| io_error("sync part file", e))?;
+    }
+    drop(handle);
+    let total = fs::metadata(part).map_err(|e| io_error("stat part file", e))?.len();
+    if let Some(expected) = expected_size {
+        if total != expected {
+            return Err(Error::new(format!(
+                "resumed classic download size mismatch: expected={expected}, actual={total}"
+            )));
+        }
+    }
+    if resume_offset(part).map_err(|e| Error::new(e.to_string()))? != total {
+        return Err(Error::new(
+            "resumed classic download left a truncated trailing box",
+        ));
+    }
+    fs::read(part).map_err(|e| io_error("read part file", e))
+}
+
 /// Download, verify, decrypt, finalize, and atomically commit a Classic asset.
 pub fn download_and_decrypt_classic(
     http: &dyn HttpGet,
@@ -578,13 +649,37 @@ pub fn download_and_decrypt_classic(
     }
     let part = part_path_for(&target);
     let result = (|| -> Result<ClassicDownloadResult> {
-        let raw = download_classic_bytes(
-            http,
-            &asset.url,
-            options.headers,
-            asset.file_size,
-            &options.retry,
-        )?;
+        let mut raw = None;
+        if options.resume {
+            if let Some(streamer) = options.streamer {
+                match download_classic_bytes_resumable(
+                    streamer,
+                    &asset.url,
+                    options.headers,
+                    &part,
+                    asset.file_size,
+                    options.fsync,
+                ) {
+                    Ok(bytes) => raw = Some(bytes),
+                    Err(error) => {
+                        get_logger("media").warning(&format!(
+                            "classic resume failed ({error}); re-downloading from scratch"
+                        ));
+                        cleanup_part(&part);
+                    }
+                }
+            }
+        }
+        let raw = match raw {
+            Some(bytes) => bytes,
+            None => download_classic_bytes(
+                http,
+                &asset.url,
+                options.headers,
+                asset.file_size,
+                &options.retry,
+            )?,
+        };
         let chunk_report = if options.verify_chunks {
             let report = verify_classic_chunks(
                 &raw,

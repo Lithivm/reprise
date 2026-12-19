@@ -48,6 +48,7 @@
 - [x] `live.py` 封面 URL/抓取缓存与歌词 TTML 解析渲染（`live/artwork.rs`、`live/lyrics.rs`，含封面格式/变体回退/CoverCache 并发去重/TTML 解析与 plain·lrc·karaoke 渲染/AMP 歌词抓取，20 项测试）
 - [x] `live.py` 下载校验元数据、chunk hash 与 MP4 artifact 检查（`live/verify.rs`，含 dispatch 验证元数据提取、分块 MD5 校验、fMP4/ALAC 流式检查与警告规则，6 项测试）
 - [x] Classic 周边：`classic_seed_expand.py`、`classic_sids.py`、`classic_seed.py`、`classic_keybag.py`（`reprise-crypto/src/classic_*.rs`，含 SIDS/h3 解码、种子展开/阶段账、subKeyBag 导入与上下文缓存，33 项测试；`md5` 移入 `reprise-crypto` 共用）
+- [x] `media_pipeline.py` 收尾（`reprise-net`）：补 `resolve_muxer`、`mux_av_tracks`（python/ffmpeg/auto 三后端，auto 失败回退 ffmpeg）、`download_and_decrypt_dual_hls`、分 segment 进度日志（对应 hiro `segment_progress_context`，Rust 用 `WriteOptions.total_segments` 显式传递）、`HttpStream` 开放 Range 流式下载与 Classic 断点续传（box 边界恢复、Range 失败告警回退全量）；新增对照测试 `tests/muxer.rs`（7 项）、`tests/classic_resume.rs`（3 项）；保留 hiro 怪癖：`_fragment_tfdt` 对普通 moof+mdat fragment 恒为 None，mux 时 fragment 按 kind 排序（video 先、audio 后）
 
 ### 阶段 5：上层编排与媒体功能
 - [ ] `session.py`（`reprise-runtime/src/session.rs`：纯序列化/文件 IO 核心已移植并过 20 项测试；在线探测 `check_session_online`/`precheck_subscription`/relogin 就绪待 `backends/port.py` 后补）

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::time::Duration;
 
 use ureq::tls::{TlsConfig, TlsProvider};
@@ -50,6 +51,23 @@ pub trait HttpPost: Send + Sync {
         headers: &BTreeMap<String, String>,
         body: &[u8],
     ) -> std::result::Result<HttpResponse, HttpError>;
+}
+
+/// Streaming GET with an open-ended `Range` header (resume support).
+///
+/// Ports hiro's `HttpClient.stream_bytes`: when `start > 0` the server must
+/// honour the range (a plain `200` response is an error); `416` writes nothing
+/// and succeeds with zero bytes.
+pub trait HttpStream: Send + Sync {
+    /// GET `url` from byte `start` onward, streaming the body into `writer`.
+    /// Returns the number of bytes written.
+    fn stream_from(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+    ) -> std::result::Result<u64, HttpError>;
 }
 
 impl<T: HttpGet + ?Sized> HttpGet for &T {
@@ -154,6 +172,61 @@ impl HttpPost for UreqClient {
         })
     }
 }
+
+impl HttpStream for UreqClient {
+    fn stream_from(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+    ) -> std::result::Result<u64, HttpError> {
+        let mut request = self.agent.get(url);
+        let mut has_accept_encoding = false;
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("accept-encoding") {
+                has_accept_encoding = true;
+            }
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if !has_accept_encoding {
+            request = request.header("Accept-Encoding", "identity");
+        }
+        if start > 0 {
+            request = request.header("Range", format!("bytes={start}-").as_str());
+        }
+        let mut response = request.call().map_err(|e| HttpError::new(e.to_string()))?;
+        let status = response.status().as_u16();
+        if start > 0 && status == 200 {
+            return Err(HttpError::new(format!(
+                "server ignored Range request: HTTP 200 for ranged resume, url={url}"
+            )));
+        }
+        if status == 416 {
+            return Ok(0);
+        }
+        if status != 200 && status != 206 {
+            return Err(HttpError::new(format!("stream HTTP {status}")));
+        }
+        let mut reader = response.body_mut().as_reader();
+        let mut buffer = vec![0u8; STREAM_CHUNK_BYTES];
+        let mut written = 0u64;
+        loop {
+            let count = std::io::Read::read(&mut reader, &mut buffer)
+                .map_err(|e| HttpError::new(format!("stream transport failure: {e}")))?;
+            if count == 0 {
+                break;
+            }
+            writer
+                .write_all(&buffer[..count])
+                .map_err(|e| HttpError::new(format!("stream write failure: {e}")))?;
+            written += count as u64;
+        }
+        Ok(written)
+    }
+}
+
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 impl HttpGet for UreqClient {
     fn get(
