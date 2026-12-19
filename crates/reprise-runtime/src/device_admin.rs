@@ -1269,6 +1269,299 @@ fn verify_payload(
     })
 }
 
+/// 为「目标不得位于源内」检查解析路径：绝对化后，找最深的存在前缀做 canonicalize
+/// （解符号链接与 ..，Windows 上会带 `\\?\` 前缀），再拼回缺失组件——保证 src 与 dst
+/// 的格式一致，`starts_with` 包含判断才可靠。
+fn canonical_or_absolute(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let components: Vec<_> = abs.components().collect();
+    for i in (1..=components.len()).rev() {
+        let prefix: PathBuf = components[..i].iter().collect();
+        if let Ok(canon) = std::fs::canonicalize(&prefix) {
+            let mut out = canon;
+            for comp in &components[i..] {
+                out.push(comp.as_os_str());
+            }
+            return out;
+        }
+    }
+    abs
+}
+
+fn verify_errors(result: &Value) -> Vec<String> {
+    result["errors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 导出设备身份文件（hiro `export_device`）：先 verify 源，再复制 identity root 文件
+/// （可选含 session 文件）到目标，最后 verify 目标。全离线。
+pub fn export_device(
+    source_dir: &str,
+    dest_dir: &str,
+    include_sessions: bool,
+    overwrite: bool,
+) -> Result<Value> {
+    let src = expanduser(source_dir);
+    let dst = expanduser(dest_dir);
+
+    let verification = verify_device(source_dir, None)?;
+    if verification["ok"] != Value::Bool(true) {
+        return Err(Error::new(format!(
+            "cannot export invalid device directory: {}",
+            verify_errors(&verification).join("; ")
+        )));
+    }
+
+    let src_resolved = canonical_or_absolute(&src);
+    let dst_resolved = canonical_or_absolute(&dst);
+    if dst_resolved == src_resolved || dst_resolved.starts_with(&src_resolved) {
+        return Err(Error::new(
+            "export destination must not be inside or equal to the source directory".to_owned(),
+        ));
+    }
+
+    if dst.exists() {
+        if !dst.is_dir() {
+            return Err(Error::new(format!(
+                "export destination exists and is not a directory: {dest_dir}"
+            )));
+        }
+        let has_entries = fs::read_dir(&dst)
+            .map(|rd| rd.count() > 0)
+            .unwrap_or(false);
+        if has_entries && !overwrite {
+            return Err(Error::new(format!(
+                "export destination is not empty (pass --overwrite): {dest_dir}"
+            )));
+        }
+    }
+
+    fs::create_dir_all(&dst).map_err(|e| Error::new(format!("create dest: {e}")))?;
+
+    let mut entries: Vec<PathBuf> = fs::read_dir(&src)
+        .map_err(|e| Error::new(format!("read src: {e}")))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+
+    let mut copied: Vec<Value> = Vec::new();
+    for entry in entries {
+        if !entry.is_file() {
+            continue;
+        }
+        let name = entry
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let is_identity = is_identity_root_filename(&name);
+        let is_session = include_sessions && SESSION_FILES.contains(&name.as_str());
+        if is_identity || is_session {
+            let target_file = dst.join(&name);
+            fs::copy(&entry, &target_file)
+                .map_err(|e| Error::new(format!("copy {name}: {e}")))?;
+            let size = fs::metadata(&target_file).map(|m| m.len()).unwrap_or(0);
+            copied.push(json!({
+                "name": name,
+                "size": size,
+                "sha256_prefix": sha256_prefix(&target_file, 8),
+                "role": file_role(&name),
+            }));
+        }
+    }
+
+    if copied.is_empty() {
+        return Err(Error::new(
+            "source directory contains no exportable device files".to_owned(),
+        ));
+    }
+
+    let post_check = verify_device(dest_dir, None)?;
+    if post_check["ok"] != Value::Bool(true) {
+        return Err(Error::new(format!(
+            "exported device failed verification: {}",
+            verify_errors(&post_check).join("; ")
+        )));
+    }
+
+    Ok(json!({
+        "source_dir": source_dir,
+        "dest_dir": dest_dir,
+        "include_sessions": include_sessions,
+        "files": copied,
+        "verified": true,
+    }))
+}
+
+/// 导入设备目录（hiro `import_device_dir`）：支持 reference ADI 目录或 hiro 设备/导出目录，
+/// 不修改源。生成目标 device.json（+ reference 源的 store-identity.json），最后 verify 目标。
+pub fn import_device_dir(
+    source_dir: &str,
+    target_state_dir: &str,
+    adi_name: &str,
+    storefront: Option<&str>,
+    overwrite: bool,
+) -> Result<Value> {
+    let src = expanduser(source_dir);
+    let dst = expanduser(target_state_dir);
+
+    if !src.exists() || !src.is_dir() {
+        return Err(Error::new(format!(
+            "source device directory does not exist: {source_dir}"
+        )));
+    }
+    let src_resolved = canonical_or_absolute(&src);
+    let dst_resolved = canonical_or_absolute(&dst);
+    if dst_resolved == src_resolved || dst_resolved.starts_with(&src_resolved) {
+        return Err(Error::new(
+            "target state directory must not be inside or equal to the source directory".to_owned(),
+        ));
+    }
+    if dst.exists() {
+        if !dst.is_dir() {
+            return Err(Error::new(format!(
+                "target state path is not a directory: {target_state_dir}"
+            )));
+        }
+        if !overwrite && dst.join(DEVICE_FILE).exists() {
+            return Err(Error::new(format!(
+                "target state directory already contains device.json (use --overwrite): {target_state_dir}"
+            )));
+        }
+    }
+
+    let has_device = src.join(DEVICE_FILE).is_file();
+    let has_adi = src.join(adi_name).is_file();
+    let mut is_ref_source = false;
+    let ident_path = src.join(IDENTITY_NAME);
+    if ident_path.is_file() && has_adi {
+        if let (Some(data), None) = read_json_dict(&ident_path) {
+            if is_reference_identity_dict(&data) {
+                is_ref_source = true;
+            }
+        }
+    }
+
+    if !has_device && !is_ref_source {
+        let ver = verify_device(source_dir, if has_adi { Some(adi_name) } else { None })?;
+        let errs = verify_errors(&ver);
+        let detail = if errs.is_empty() {
+            "unsupported layout".to_owned()
+        } else {
+            errs.join("; ")
+        };
+        return Err(Error::new(format!("cannot import state directory: {detail}")));
+    }
+
+    fs::create_dir_all(&dst).map_err(|e| Error::new(format!("create target: {e}")))?;
+
+    let profile: DeviceProfile;
+    let source_layout: String;
+    if has_device {
+        let ver = verify_device(source_dir, None)?;
+        if ver["ok"] != Value::Bool(true) {
+            return Err(Error::new(format!(
+                "source device directory failed verification: {}",
+                verify_errors(&ver).join("; ")
+            )));
+        }
+        let (dev_data, err) = read_json_dict(&src.join(DEVICE_FILE));
+        let mut dev_data = match dev_data {
+            Some(d) => d,
+            None => return Err(Error::new(err.unwrap_or_else(|| "cannot read device.json".to_owned()))),
+        };
+        if let Some(sf) = storefront {
+            dev_data["storefront"] = json!(sf);
+        }
+        profile = DeviceProfile::from_dict(&dev_data)
+            .map_err(|e| Error::new(format!("invalid device.json: {e}")))?;
+        source_layout = ver["layout"].as_str().unwrap_or("unknown").to_owned();
+
+        fs::write(
+            dst.join(DEVICE_FILE),
+            serde_json::to_vec_pretty(&profile.to_dict())
+                .map_err(|e| Error::new(format!("serialize device.json: {e}")))?,
+        )
+        .map_err(|e| Error::new(format!("write device.json: {e}")))?;
+
+        let mut entries: Vec<PathBuf> = fs::read_dir(&src)
+            .map_err(|e| Error::new(format!("read src: {e}")))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        for entry in entries {
+            if !entry.is_file() {
+                continue;
+            }
+            let name = entry
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            if name == DEVICE_FILE {
+                continue;
+            }
+            if is_identity_root_filename(&name) {
+                fs::copy(&entry, dst.join(&name))
+                    .map_err(|e| Error::new(format!("copy {name}: {e}")))?;
+            }
+        }
+    } else {
+        let effective_storefront = storefront.unwrap_or(DEFAULT_STOREFRONT);
+        let (p, identity) =
+            crate::port::import_state_directory(&src.to_string_lossy(), adi_name, effective_storefront)
+                .map_err(|e| Error::new(format!("state directory rejected: {e}")))?;
+        profile = p;
+        source_layout = "reference".to_owned();
+
+        fs::write(
+            dst.join(DEVICE_FILE),
+            serde_json::to_vec_pretty(&profile.to_dict())
+                .map_err(|e| Error::new(format!("serialize device.json: {e}")))?,
+        )
+        .map_err(|e| Error::new(format!("write device.json: {e}")))?;
+        fs::write(
+            dst.join(STORE_IDENTITY_FILE),
+            serde_json::to_vec_pretty(&json!({
+                "guid": identity.guid,
+                "device_id": identity.device_id,
+                "hardware_hash": hex_encode(&identity.hardware_hash),
+            }))
+            .map_err(|e| Error::new(format!("serialize store-identity: {e}")))?,
+        )
+        .map_err(|e| Error::new(format!("write store-identity.json: {e}")))?;
+    }
+
+    let post_ver = verify_device(target_state_dir, None)?;
+    if post_ver["ok"] != Value::Bool(true) {
+        return Err(Error::new(format!(
+            "imported state failed verification: {}",
+            verify_errors(&post_ver).join("; ")
+        )));
+    }
+
+    Ok(json!({
+        "state": target_state_dir,
+        "source_layout": source_layout,
+        "guid_shape": classify_guid_shape(&profile.guid),
+        "storefront": profile.storefront,
+        "profile": format!("{:x}", profile.state.profile),
+        "verified": true,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

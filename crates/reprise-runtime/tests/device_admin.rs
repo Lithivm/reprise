@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use reprise_auth::adi_state::{StateBody, PROFILE_STORE};
 use reprise_auth::profile::DeviceProfile;
-use reprise_runtime::device_admin::{list_devices, remove_device, show_device, verify_device};
+use reprise_runtime::device_admin::{
+    export_device, import_device_dir, list_devices, remove_device, show_device, verify_device,
+};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -458,4 +460,165 @@ fn verify_device_consistency_mismatch() {
         &result,
         "consistency.reference_identity"
     ));
+}
+
+// ---------------------------------------------------------------------------
+// export_device / import_device_dir
+// ---------------------------------------------------------------------------
+
+fn write_valid_device_json(dir: &Path) {
+    let profile = valid_profile();
+    fs::write(
+        dir.join("device.json"),
+        serde_json::to_vec(&profile.to_dict()).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn export_device_valid() {
+    let src = temp_dir("export-src");
+    let dst = temp_dir("export-dst");
+    write_valid_device_json(&src);
+    fs::write(src.join("store.json"), r#"{"dsid":"1"}"#).unwrap();
+
+    let result = export_device(&src.to_string_lossy(), &dst.to_string_lossy(), false, false).unwrap();
+    assert_eq!(result["verified"], true);
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["name"], "device.json");
+    assert!(dst.join("device.json").is_file());
+    // session 文件默认不导出。
+    assert!(!dst.join("store.json").exists());
+}
+
+#[test]
+fn export_device_include_sessions() {
+    let src = temp_dir("export-src-sess");
+    let dst = temp_dir("export-dst-sess");
+    write_valid_device_json(&src);
+    fs::write(src.join("store.json"), r#"{"dsid":"1"}"#).unwrap();
+
+    let result = export_device(&src.to_string_lossy(), &dst.to_string_lossy(), true, false).unwrap();
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(dst.join("store.json").is_file());
+}
+
+#[test]
+fn export_device_invalid_source_errors() {
+    let src = temp_dir("export-invalid");
+    fs::write(src.join("random.txt"), b"x").unwrap();
+    let dst = temp_dir("export-dst-invalid");
+    let err = export_device(&src.to_string_lossy(), &dst.to_string_lossy(), false, false).unwrap_err();
+    assert!(
+        err.to_string().contains("cannot export invalid device directory"),
+        "{err}"
+    );
+}
+
+#[test]
+fn export_device_dest_inside_source_errors() {
+    let src = temp_dir("export-inside-src");
+    write_valid_device_json(&src);
+    let dst = src.join("subdir");
+    let err = export_device(&src.to_string_lossy(), &dst.to_string_lossy(), false, false).unwrap_err();
+    assert!(
+        err.to_string().contains("must not be inside or equal"),
+        "{err}"
+    );
+}
+
+#[test]
+fn export_device_dest_not_empty_errors() {
+    let src = temp_dir("export-nonempty-src");
+    write_valid_device_json(&src);
+    let dst = temp_dir("export-nonempty-dst");
+    fs::write(dst.join("existing.txt"), b"x").unwrap();
+    let err = export_device(&src.to_string_lossy(), &dst.to_string_lossy(), false, false).unwrap_err();
+    assert!(err.to_string().contains("not empty"), "{err}");
+    // overwrite=true 应成功。
+    let result = export_device(&src.to_string_lossy(), &dst.to_string_lossy(), false, true).unwrap();
+    assert_eq!(result["verified"], true);
+}
+
+#[test]
+fn import_device_dir_from_device_json() {
+    let src = temp_dir("import-src");
+    let dst = temp_dir("import-dst");
+    write_valid_device_json(&src);
+
+    let result =
+        import_device_dir(&src.to_string_lossy(), &dst.to_string_lossy(), "adi.pb", None, false)
+            .unwrap();
+    assert_eq!(result["verified"], true, "errors present");
+    assert!(dst.join("device.json").is_file());
+    // 源不应被修改。
+    assert!(src.join("device.json").is_file());
+}
+
+#[test]
+fn import_device_dir_from_reference() {
+    let src = temp_dir("import-ref-src");
+    let dst = temp_dir("import-ref-dst");
+    let hw = fixture_hw_hash();
+    let identity = serde_json::json!({
+        "version": 3,
+        "device_id": "11111111-2222-3333-4444-555555555555",
+        "hardware_hash": to_hex(&hw),
+        "guid": "abcdef123456",
+    });
+    fs::write(
+        src.join("identity.json"),
+        serde_json::to_vec(&identity).unwrap(),
+    )
+    .unwrap();
+    fs::copy(fixture_path("ref_store_adi.pb"), src.join("adi.pb")).unwrap();
+
+    let result = import_device_dir(
+        &src.to_string_lossy(),
+        &dst.to_string_lossy(),
+        "adi.pb",
+        Some("143441"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["source_layout"], "reference");
+    assert!(dst.join("device.json").is_file());
+    assert!(dst.join("store-identity.json").is_file());
+}
+
+#[test]
+fn import_device_dir_overwrite_guard() {
+    let src = temp_dir("import-ow-src");
+    let dst = temp_dir("import-ow-dst");
+    write_valid_device_json(&src);
+    fs::write(dst.join("device.json"), b"{}").unwrap();
+    let err =
+        import_device_dir(&src.to_string_lossy(), &dst.to_string_lossy(), "adi.pb", None, false)
+            .unwrap_err();
+    assert!(
+        err.to_string().contains("already contains device.json"),
+        "{err}"
+    );
+    // overwrite=true 应成功。
+    let result =
+        import_device_dir(&src.to_string_lossy(), &dst.to_string_lossy(), "adi.pb", None, true)
+            .unwrap();
+    assert_eq!(result["verified"], true);
+}
+
+#[test]
+fn import_device_dir_invalid_source_errors() {
+    let src = temp_dir("import-invalid-src");
+    fs::write(src.join("random.txt"), b"x").unwrap();
+    let dst = temp_dir("import-invalid-dst");
+    let err =
+        import_device_dir(&src.to_string_lossy(), &dst.to_string_lossy(), "adi.pb", None, false)
+            .unwrap_err();
+    assert!(
+        err.to_string().contains("cannot import state directory"),
+        "{err}"
+    );
 }
