@@ -5,6 +5,7 @@
 //! Ported from hiro's `session.py` / `runtime.py` / `backends/port.py` (AGPL-3.0).
 
 pub mod classic_fallback;
+pub mod device_admin;
 pub mod media_finalize;
 pub mod media_outputs;
 pub mod port;

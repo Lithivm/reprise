@@ -94,7 +94,22 @@ fn run(argv: Vec<String>) -> i32 {
             reprise_cli::commands::repair_alac::execute(args, cli.json, quiet)
         }
         Command::Login(args) => reprise_cli::commands::login::execute(args, cli.json, quiet),
-        // doctor/device：阶段 5 接线
+        Command::Device(args) => match &args.command {
+            reprise_cli::cli::DeviceCommand::List(a) => {
+                reprise_cli::commands::device::list(a)
+            }
+            reprise_cli::cli::DeviceCommand::Show(a) => {
+                reprise_cli::commands::device::show(a)
+            }
+            other => {
+                eprintln!(
+                    "error: `device {}` 尚未实现（见 TODO.md 阶段规划）",
+                    device_command_name(other)
+                );
+                Ok(exit_codes::ACTION_FAILED)
+            }
+        },
+        // doctor：阶段 5 接线
         other => {
             eprintln!("error: `{}` 尚未实现（见 TODO.md 阶段规划）", command_name(other));
             Ok(exit_codes::ACTION_FAILED)
@@ -118,5 +133,19 @@ fn command_name(command: &Command) -> &'static str {
         Command::Doctor(_) => "doctor",
         Command::Login(_) => "login",
         Command::Device(_) => "device",
+    }
+}
+
+fn device_command_name(command: &reprise_cli::cli::DeviceCommand) -> &'static str {
+    match command {
+        reprise_cli::cli::DeviceCommand::New(_) => "new",
+        reprise_cli::cli::DeviceCommand::Import(_) => "import",
+        reprise_cli::cli::DeviceCommand::List(_) => "list",
+        reprise_cli::cli::DeviceCommand::Show(_) => "show",
+        reprise_cli::cli::DeviceCommand::Verify(_) => "verify",
+        reprise_cli::cli::DeviceCommand::Export(_) => "export",
+        reprise_cli::cli::DeviceCommand::Remove(_) => "remove",
+        reprise_cli::cli::DeviceCommand::Slots => "slots",
+        reprise_cli::cli::DeviceCommand::Unbind(_) => "unbind",
     }
 }

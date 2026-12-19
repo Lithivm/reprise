@@ -519,7 +519,7 @@ pub enum DeviceCommand {
     /// 从备份导入设备身份
     Import(DeviceImportArgs),
     /// 列出设备身份
-    List,
+    List(DeviceListArgs),
     /// 查看设备身份详情
     Show(DeviceSelectArgs),
     /// 校验设备身份
@@ -553,6 +553,13 @@ pub struct DeviceImportArgs {
     #[arg(long)]
     pub source: Option<String>,
     /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceListArgs {
+    /// 状态根目录（扫描其下的设备目录，默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
 }

@@ -10,3 +10,4 @@ reprise-net = { path = "../reprise-net" }
 reprise-auth = { path = "../reprise-auth" }
 serde_json = "1"
 plist = "1"
+sha2 = "0.10"

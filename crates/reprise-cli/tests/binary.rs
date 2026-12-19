@@ -157,3 +157,40 @@ fn config_run_section_applies_to_quality_validation() {
     let out = run_bin(&["--config", path.to_str().unwrap(), "run", "https://example.com/x"]);
     assert_eq!(out.status.code(), Some(2));
 }
+#[test]
+fn device_list_empty_state() {
+    let dir = temp_dir("device-list");
+    let out = run_bin(&["device", "list", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).expect("valid json");
+    assert_eq!(parsed["count"], 0);
+}
+
+#[test]
+fn device_show_missing_exits_1() {
+    let dir = temp_dir("device-show-missing");
+    let missing = dir.join("nope");
+    let out = run_bin(&["device", "show", "--state", missing.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("does not exist"), "{}", stderr_str(&out));
+}
+
+#[test]
+fn device_show_with_device_json() {
+    let dir = temp_dir("device-show");
+    // 最小 device.json：from_dict 会失败（缺 state）→ warning，但 show 仍成功。
+    fs::write(dir.join("device.json"), r#"{"android_id":"x","guid":"y"}"#).unwrap();
+    let out = run_bin(&["device", "show", "--state", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&out)).expect("valid json");
+    assert_eq!(parsed["layout"], "hiro");
+    assert!(parsed["warnings"].as_array().map(|w| !w.is_empty()).unwrap_or(false));
+}
+
+#[test]
+fn device_unimplemented_subcommand_exits_1() {
+    // device new/verify/export/remove/slots/unbind 尚未实现 → 退出 1。
+    let out = run_bin(&["device", "slots"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("尚未实现"), "{}", stderr_str(&out));
+}
