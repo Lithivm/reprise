@@ -46,6 +46,8 @@ pub enum Command {
     Classic(ClassicArgs),
     /// 扫描 ALAC MP4/M4A 并修复损坏的 escape 帧
     RepairAlac(RepairAlacArgs),
+    /// 解密中文平台本地缓存文件（NCM/KWM/KGM v3/KGE）为可播放音频
+    Decrypt(DecryptArgs),
     /// 检查本地能力或探测远端端点（阶段 5 实现）
     Doctor(DoctorArgs),
     /// 认证并刷新 store 会话
@@ -463,6 +465,23 @@ pub struct RepairAlacArgs {
     /// 跳过嵌入 ----:com.apple.iTunes:AlacBroken 诊断标签
     #[arg(long)]
     pub no_tag: bool,
+}
+
+/// `reprise decrypt`：解密中文平台本地缓存文件为可播放音频。
+///
+/// 业务逻辑在 `reprise_crypto::chinese`（纯计算）；本命令只是薄壳，
+/// 负责读取输入、调用解密、写出输出。
+#[derive(Args, Debug)]
+pub struct DecryptArgs {
+    /// 要解密的中文平台缓存文件（NCM/KWM/KGM v3/KGE）
+    #[arg(value_name = "INPUT", required = true)]
+    pub inputs: Vec<String>,
+    /// 将解密输出写到此目录（默认：各输入文件所在目录）
+    #[arg(short = 'o', long)]
+    pub out: Option<String>,
+    /// 目标输出文件已存在时允许覆盖
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Args, Debug)]

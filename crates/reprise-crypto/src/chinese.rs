@@ -284,6 +284,47 @@ fn ncm_key_box(key: &[u8]) -> [u8; 256] {
     out
 }
 
+/// 测试支撑（非业务 API，`#[doc(hidden)]`）：生成一个合成 NCM 文件
+/// （加密 key + RC4 音频，布局与 [`decrypt_ncm`] 解析一致），
+/// 供 CLI 集成测试做端到端解密验证。
+#[doc(hidden)]
+pub fn synthetic_ncm_for_test() -> Vec<u8> {
+    let rc4_key: &[u8] = b"#14ljk_!\\]&0U<'(netease";
+    let mut key_plain: Vec<u8> = b"neteasecloudmusic".to_vec();
+    key_plain.extend_from_slice(rc4_key);
+    let pad = 16 - key_plain.len() % 16;
+    key_plain.extend(std::iter::repeat(pad as u8).take(pad));
+    let mut key_blob = crate::aescrypto::aes128_ecb_encrypt(&NCM_CORE_KEY, &key_plain).unwrap();
+    for b in &mut key_blob {
+        *b ^= 0x64;
+    }
+    let boxv = ncm_key_box(rc4_key);
+    let plain: Vec<u8> = {
+        let mut v = b"fLaC\x00\x00\x00\x22".to_vec();
+        v.extend((0..512u32).map(|i| i as u8).collect::<Vec<_>>());
+        v
+    };
+    let audio: Vec<u8> = plain
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ boxv[i & 0xff])
+        .collect();
+    let image = [0xAAu8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut out = Vec::new();
+    out.extend_from_slice(b"CTENFDAM");
+    out.extend_from_slice(&[0u8, 0]);
+    out.extend_from_slice(&(key_blob.len() as u32).to_le_bytes());
+    out.extend_from_slice(&key_blob);
+    out.extend_from_slice(&0u32.to_le_bytes()); // 无元数据
+    out.extend_from_slice(&[0u8; 5]);
+    out.extend_from_slice(&((image.len() as u32 + 4) as u32).to_le_bytes());
+    out.extend_from_slice(&(image.len() as u32).to_le_bytes());
+    out.extend_from_slice(&image);
+    out.extend_from_slice(&0x12345678u32.to_le_bytes());
+    out.extend_from_slice(&audio);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -93,6 +93,9 @@ fn run(argv: Vec<String>) -> i32 {
         Command::RepairAlac(args) => {
             reprise_cli::commands::repair_alac::execute(args, cli.json, quiet)
         }
+        Command::Decrypt(args) => {
+            reprise_cli::commands::decrypt::execute(args, cli.json, quiet)
+        }
         Command::Login(args) => reprise_cli::commands::login::execute(args, cli.json, quiet),
         Command::Device(args) => match &args.command {
             reprise_cli::cli::DeviceCommand::List(a) => {

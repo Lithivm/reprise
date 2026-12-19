@@ -2,6 +2,7 @@
 
 pub mod classic;
 pub mod device;
+pub mod decrypt;
 pub mod doctor;
 pub mod login;
 pub mod repair_alac;
