@@ -59,12 +59,12 @@
   - [x] `RunContext` / `_prepare_run_context`：source 规范化、store profile 加载、session + AMP token 缓存播种（enhanced-hls 的 open_sap、relogin 回退待补）
   - [x] dispatch building blocks：`call_dispatch` / `dispatch_document_with_sbsync`（复用 reprise-net dispatch，返回 sbsync 原始包供 classic 绑定）
   - [x] FPS 证书：`ensure_run_certificate` / `resolve_fps_certificate` / `validate_der_certificate`（显式路径/缓存/网络抓取三路径 + clock offset 保护 + 原子写缓存）
-  - [ ] `_execute_single_track` subplayback 主路径组装（dispatch → variant → media → CKC → 下载 → verify）
+  - [x] `_execute_single_track` 主路径：`single_track.rs`（subplayback：dispatch→classic 回退→证书→master/variant→逐 key URI CKC（inline 优先）→下载→ALAC 收尾→sidecar→校验→结果字典；enhanced-hls：dev/media token→webPlayback→variant→单 CKC；AMD clock 重试、预取复用/忽略/失败重试、`TrackError` 结构化会话过期；7 项 mock 路由对照测试）
   - [x] 曲目元数据：`song_meta.rs`（`_resolve_song_meta`/`_resolve_song_meta_uncached`/`_merge_catalog_tracks`/`_enrich_track_metadata`/`_prepare_media_metadata`/`_ensure_amp_lyrics_tokens`/`resolve_storefront`；8 项对照测试）
   - [x] 输出收尾：`media_finalize.rs`（`_finalize_alac_output`/`_write_track_sidecars`/`_write_lyrics_sidecar`/`_write_cover_sidecar`/`_cover_sidecar_extension`/`_ffmpeg_decode_verify`/`_is_alac_quality`；8 项对照测试，含 ALAC 损坏帧修复 + `AlacBroken` 标签写盘）
   - [x] classic 回退：`classic_fallback.rs`（`_bind_classic_subkeybag`/`_try_execute_classic_assets`/`_execute_classic_track`；逐 sinf2 种子派生、资产回退顺序、HLS 兑底、结果字典；10 项对照测试，bind 成功路径受 fixture h3 长度限制在 crypto 层验证错误语义）
   - [x] resilience：`resilience.rs`（`inspect_relogin_readiness`/`_resolve_optional_store_profile`、`Runtime::login`（要求已有 store profile，自举登录留给 CLI）、`_reconcile_device_storefront`、`_handle_session_expired` + `SessionExpired` 结构化错误；15 项对照测试，login 成功路径待商店 mock 集成测试）
-  - [ ] 双轨 mux、AMD clock 重试、`_execute_single_track` 组装、`run`
+  - [ ] 双轨 mux（radio）、`run`/`run_radio` 编排（预取、并发、目录模板、playlist 写出）
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
 - [ ] 外围后端：`radio.py`、`doctor.py`、`device_admin.py`、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`open_sap`/`PortBackend` 待 `provision_store_from_challenge` 与私有 `bag_string_map` 适配）
 
