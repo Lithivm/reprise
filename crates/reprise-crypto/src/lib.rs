@@ -11,6 +11,7 @@ pub mod classic_seed_expand;
 pub mod classic_sids;
 mod classic_tables;
 pub mod ckc;
+pub mod chinese;
 pub mod container;
 pub mod defrag;
 pub mod device_auth;
