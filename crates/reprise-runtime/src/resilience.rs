@@ -65,7 +65,7 @@ pub(crate) fn resolve_optional_store_profile(
         let dev_file = expanduser(store_state).join("device.json");
         if !dev_file.is_file() {
             return Err(Error::new(format!(
-                "Store state directory is missing device.json: {}. Next: provision a store profile with `hiro device new` or pass --store-state <dir>.",
+                "Store state directory is missing device.json: {}. Next: provision a store profile with `reprise device new` or pass --store-state <dir>.",
                 dev_file.display()
             )));
         }
@@ -193,7 +193,7 @@ impl Runtime {
             None => {
                 return Err(Error::new(
                     "Missing dedicated store profile: reusing the primary device profile is not \
-                     allowed. Next: provision a store profile with `hiro device new` or pass \
+                     allowed. Next: provision a store profile with `reprise device new` or pass \
                      --store-state <dir>.",
                 ))
             }

@@ -29,8 +29,8 @@ const GUID_LEN: usize = 111;
 const STORE_GUID_LEN: usize = 12;
 const DEVICE_ID_LEN: usize = 36;
 
-pub const RELOGIN_GUIDANCE: &str = "Session expired or invalid. Next: run `hiro login --email <email> --state <state> --store-state <store_state>` to create a fresh session.json.";
-pub const INCOMPLETE_SESSION_GUIDANCE: &str = "Session file is missing required fields (dsid or passwordToken). Next: run `hiro login --email <email> --state <state> --store-state <store_state>` to generate a valid session.";
+pub const RELOGIN_GUIDANCE: &str = "Session expired or invalid. Next: run `reprise login --email <email> --state <state> --store-state <store_state>` to create a fresh session.json.";
+pub const INCOMPLETE_SESSION_GUIDANCE: &str = "Session file is missing required fields (dsid or passwordToken). Next: run `reprise login --email <email> --state <state> --store-state <store_state>` to generate a valid session.";
 
 pub const SESSION_EXPIRED_CODES: &[&str] = &[
     "2002", "2019", "2034", "2042", "2059", "5000", "5002", "9006", "9610", "-5000", "401",
@@ -772,7 +772,7 @@ pub fn summarize_session_file(path: &str, now: Option<f64>) -> Result<Value> {
     let target = expanduser(path);
     if !target.exists() {
         return Err(Error::new(format!(
-            "Store session file does not exist: {}. Next: run `hiro login` to generate session.json.",
+            "Store session file does not exist: {}. Next: run `reprise login` to generate session.json.",
             target.display()
         )));
     }
@@ -1024,14 +1024,14 @@ pub fn classify_session_failure(
     None
 }
 
-/// Build a copy-pasteable, credential-free `hiro login` command for relogin guidance.
+/// Build a copy-pasteable, credential-free `reprise login` command for relogin guidance.
 pub fn build_relogin_command(
     state: &str,
     store_state: Option<&str>,
     session_path: Option<&str>,
 ) -> String {
     let mut parts = vec![
-        "hiro login --email <email>".to_string(),
+        "reprise login --email <email>".to_string(),
         format!("--state {}", state),
     ];
     let effective_store = store_state.unwrap_or(state);
@@ -1067,7 +1067,7 @@ pub fn format_session_expired_guidance(
             .unwrap_or_else(|| "missing valid store device profile".to_string());
         return format!(
             "Session expired ({reason}) and no reusable store device profile was found ({detail}). \
-Next: prepare a store profile with `hiro device new` or `hiro device import`, then run \
+Next: prepare a store profile with `reprise device new` or `reprise device import`, then run \
 `{command}` to sign in again."
         );
     }
@@ -1510,7 +1510,7 @@ pub fn format_subscription_error(info: &Value) -> String {
     format!(
         "{headline} ({detail}); aborted before subPlaybackDispatch \
 (account/subscription eligibility failure, distinct from 3058 device slot limit or 5113 playback refusal). \
-Next: verify your subscription status and run `hiro login` to refresh the session, or pass `--skip-precheck` to bypass."
+Next: verify your subscription status and run `reprise login` to refresh the session, or pass `--skip-precheck` to bypass."
     )
 }
 

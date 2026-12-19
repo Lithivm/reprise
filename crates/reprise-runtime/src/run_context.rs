@@ -215,7 +215,7 @@ impl Runtime {
     pub fn require_store_profile(&self, store_state: Option<&str>) -> Result<DeviceProfile> {
         self.store_profile(store_state)?.ok_or_else(|| {
             Error::new(
-                "Missing dedicated store profile: reusing the primary device profile is not allowed. Next: provision a store profile with `hiro device new` or pass --store-state <dir>.",
+                "Missing dedicated store profile: reusing the primary device profile is not allowed. Next: provision a store profile with `reprise device new` or pass --store-state <dir>.",
             )
         })
     }

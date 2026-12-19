@@ -197,7 +197,7 @@ fn readiness_missing_everything() {
         vec!["store_profile", "email", "password"]
     );
     let command = readiness.get("command").and_then(Value::as_str).unwrap();
-    assert!(command.starts_with("hiro login --email <email>"), "{command}");
+    assert!(command.starts_with("reprise login --email <email>"), "{command}");
     assert!(command.contains(&format!("--state {}", state.display())), "{command}");
 }
 

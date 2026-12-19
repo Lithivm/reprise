@@ -187,7 +187,7 @@ impl Runtime {
         let target = store_dir.join("device.json");
         if !target.exists() {
             return Err(Error::new(format!(
-                "Store state directory is missing device.json: {}. Next: provision a store profile with `hiro device new` or pass --store-state <dir>.",
+                "Store state directory is missing device.json: {}. Next: provision a store profile with `reprise device new` or pass --store-state <dir>.",
                 target.display()
             )));
         }
@@ -205,7 +205,7 @@ impl Runtime {
         let session = self.store_session()?;
         if session.guid.is_empty() && session.machine_id.is_empty() {
             return Err(Error::new(
-                "Store session is missing. Next: run `hiro login` to sign in first.",
+                "Store session is missing. Next: run `reprise login` to sign in first.",
             ));
         }
         Ok(SessionProfile {

@@ -34,22 +34,22 @@ const SERVICE_ERROR_HINTS: [(&str, &str, &str); 8] = [
     (
         "-29004",
         "Invalid device state",
-        "Run `hiro device verify` to inspect the store profile under --store-state, and reprovision or import a valid profile if needed.",
+        "Run `reprise device verify` to inspect the store profile under --store-state, and reprovision or import a valid profile if needed.",
     ),
     (
         "3058",
         "Authorized device slot limit reached",
-        "Remove an unused device via `hiro device slots` / `hiro device unbind` to free a slot, or retry with an already-enrolled store profile.",
+        "Remove an unused device via `reprise device slots` / `reprise device unbind` to free a slot, or retry with an already-enrolled store profile.",
     ),
     (
         "AMD-Action:subPlaybackDispatch:SM",
         "AMD device/OTP verification rejected on subPlaybackDispatch",
-        "Check system clock synchronization (or stale CDN clock skew), run `hiro device verify` to inspect the store profile, or re-run `hiro login`.",
+        "Check system clock synchronization (or stale CDN clock skew), run `reprise device verify` to inspect the store profile, or re-run `reprise login`.",
     ),
     (
         "5113",
         "FairPlay subscription keybag/sbsync refresh refused",
-        "Verify that the store profile User-Agent carries (dt:66) matching sbsync/device state and that the account has an active subscription, then re-run `hiro login` to refresh the session.",
+        "Verify that the store profile User-Agent carries (dt:66) matching sbsync/device state and that the account has an active subscription, then re-run `reprise login` to refresh the session.",
     ),
     (
         "3077",
@@ -64,7 +64,7 @@ const SERVICE_ERROR_HINTS: [(&str, &str, &str); 8] = [
     (
         "3006",
         "Account authorization refused for playback",
-        "Re-run `hiro login` to refresh account credentials and verify subscription eligibility.",
+        "Re-run `reprise login` to refresh account credentials and verify subscription eligibility.",
     ),
 ];
 

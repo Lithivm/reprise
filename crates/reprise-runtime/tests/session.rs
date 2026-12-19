@@ -321,11 +321,11 @@ fn format_subscription_error_headlines() {
 #[test]
 fn build_relogin_command_string() {
     let cmd = build_relogin_command("state", None, None);
-    assert_eq!(cmd, "hiro login --email <email> --state state --store-state state");
+    assert_eq!(cmd, "reprise login --email <email> --state state --store-state state");
     let cmd = build_relogin_command("state", Some("sst"), Some("s.json"));
     assert_eq!(
         cmd,
-        "hiro login --email <email> --state state --store-state sst --session-out s.json"
+        "reprise login --email <email> --state state --store-state sst --session-out s.json"
     );
 }
 
