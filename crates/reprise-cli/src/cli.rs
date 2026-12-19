@@ -483,7 +483,7 @@ pub struct DoctorArgs {
 
 #[derive(Args, Debug)]
 pub struct LoginArgs {
-    /// 账号邮箱
+    /// Apple ID（邮箱或手机号）
     #[arg(long)]
     pub email: String,
     /// 含账号密码的文件（缺省时从 stdin 读一行）

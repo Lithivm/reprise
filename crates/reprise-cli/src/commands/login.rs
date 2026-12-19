@@ -3,9 +3,9 @@
 //! 直接登录商店（Android native）并持久化可复用会话。首启（store 目录为空）
 //! 时由 runtime 现场自举供应 ADI（见 `reprise-runtime`）。
 //!
-//! 与 hiro 的差异：密码经 `--password-file`、TTY 隐藏输入（getpass 等价）或 stdin
-//! 提供（agent 友好）；2FA `file:` 轮询消费文件、`cmd:` 经平台 shell 执行、未指定
-//! 通道且 TTY 下交互式提示。
+//! 与 hiro 的差异：密码经 `--password-file` 或 stdin 正常显示输入（hiro 用 getpass
+//! 隐藏，reprised 按用户偏好正常显示）；2FA `file:` 轮询消费文件、`cmd:` 经平台
+//! shell 执行、未指定通道且 TTY 下交互式提示。
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -31,20 +31,8 @@ fn read_password(args: &LoginArgs) -> Result<String> {
         })?;
         return Ok(text.trim().to_owned());
     }
-    // 无 --password-file：交互 TTY 隐藏输入（hiro getpass 等价，提示走 stderr 保持 stdout 干净）；
-    // 非 TTY（agent/管道）读 stdin。
-    if std::io::stdin().is_terminal() {
-        eprint!("account password: ");
-        let password = rpassword::read_password()
-            .map_err(|e| Error::new(format!("failed to read password: {e}")))?;
-        eprintln!();
-        if password.is_empty() {
-            return Err(Error::new(
-                "password is required (use --password-file or pipe it to stdin)",
-            ));
-        }
-        return Ok(password);
-    }
+    // 无 --password-file：提示 + 读 stdin（正常显示；hiro 用 getpass 隐藏，reprised 按用户偏好正常显示）。
+    eprint!("Apple ID password: ");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|e| {
         Error::new(format!("failed to read password from stdin: {e} (use --password-file)"))
