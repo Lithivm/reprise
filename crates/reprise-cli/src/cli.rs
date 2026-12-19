@@ -524,7 +524,7 @@ pub struct DeviceSlotsArgs {
     /// 账号状态目录（默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
-    /// Store 状态目录（可选）
+    /// store profile 目录（默认同 --state）
     #[arg(long)]
     pub store_state: Option<String>,
     /// 输出完整 guid（默认仅掩码预览）

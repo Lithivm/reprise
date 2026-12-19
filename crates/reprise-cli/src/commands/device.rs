@@ -72,20 +72,21 @@ pub fn verify(args: &DeviceVerifyArgs) -> Result<i32> {
 /// `reprise device slots`：查看账号绑定的远程设备槽位（hiro `_device_slots`，只读）。
 /// 业务逻辑在 `reprise_runtime::device_remote::list_device_slots`。
 pub fn slots(args: &DeviceSlotsArgs) -> Result<i32> {
+    // store profile（device.json）默认在 state 目录；--store-state 可覆盖。
+    let store_state = args.store_state.as_deref().unwrap_or(args.state.as_str());
     let runtime = Runtime::create_with(
         &args.state,
         &CreateOptions {
-            store_state: args.store_state.as_deref(),
+            store_state: Some(store_state),
             backend: "port",
             ..Default::default()
         },
     )?;
     let local_dirs = [
-        args.store_state.as_deref().map(std::path::Path::new),
+        Some(std::path::Path::new(store_state)),
         Some(std::path::Path::new(args.state.as_str())),
     ];
-    let report =
-        list_device_slots(&runtime, args.store_state.as_deref(), args.full_guid, &local_dirs)?;
+    let report = list_device_slots(&runtime, Some(store_state), args.full_guid, &local_dirs)?;
     print_json(&report);
     Ok(0)
 }
