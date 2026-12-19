@@ -197,7 +197,7 @@ impl Runtime {
     /// 复用其 doc/variant，媒体或 CKC 获取失败则丢弃预取用新 dispatch 重试。
     pub fn execute_single_track(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         options: ExecuteTrackOptions<'_>,
     ) -> std::result::Result<Value, TrackError> {
         let log = get_logger("runtime");
@@ -959,7 +959,7 @@ impl Runtime {
     /// 回退前后保存/恢复 clock offset。
     fn acquire_enhanced_stream(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         adam_id: &str,
         quality: &str,
     ) -> Result<(Variant, String)> {

@@ -95,7 +95,7 @@ impl Runtime {
     /// token → master playlist → variant 选择（clock offset 保护）。
     pub fn prefetch_track_stream(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         options: &PrefetchTrackOptions<'_>,
     ) -> std::result::Result<PrefetchedTrack, TrackError> {
         let log = get_logger("runtime");

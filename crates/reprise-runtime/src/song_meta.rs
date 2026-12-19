@@ -348,7 +348,7 @@ impl Runtime {
     /// `_resolve_song_meta`; sequential runs need no in-flight coalescing).
     pub fn resolve_song_meta(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         link: &StoreLink,
         adam_id: &str,
     ) -> Option<CatalogTrack> {
@@ -367,7 +367,7 @@ impl Runtime {
 
     fn resolve_song_meta_uncached(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         link: &StoreLink,
         adam_id: &str,
     ) -> Option<CatalogTrack> {
@@ -398,7 +398,7 @@ impl Runtime {
     /// `(developer_token, media_user_token, skip_reason)`.
     pub fn ensure_amp_lyrics_tokens(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         force_refresh: bool,
     ) -> (Option<String>, Option<String>, Option<String>) {
         if !force_refresh {
@@ -449,7 +449,7 @@ impl Runtime {
         // hiro's `acquire_amp_tokens(..., open_sap=...)` opens a SAP session
         // when the client has no signer yet; the token chain signs its requests.
         let opened: Result<()> = if !ctx.client.has_sap() {
-            port::open_sap_via_port(&self.http, &mut ctx.client, "android").map(|sap| {
+            port::open_sap_via_port(&self.http, &ctx.client, "android").map(|sap| {
                 ctx.client.set_sap(Box::new(sap));
             })
         } else {
@@ -521,7 +521,7 @@ impl Runtime {
     /// `_prepare_media_metadata`).
     pub fn prepare_media_metadata(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         track: Option<&CatalogTrack>,
         options: &PrepareMediaMetadataOptions<'_>,
     ) -> (Option<TrackMetadata>, MediaMetaInfo) {

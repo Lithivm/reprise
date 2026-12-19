@@ -554,7 +554,7 @@ impl Runtime {
     /// - 就绪 → 取密码、`login`、重载会话、重置 token 缓存，`Ok(true)` 重试。
     pub fn handle_session_expired(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         failure_info: &Value,
         source_error: Option<Error>,
         failed_session: Option<&StoreSession>,

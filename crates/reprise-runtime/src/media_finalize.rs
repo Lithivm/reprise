@@ -46,7 +46,7 @@ pub fn cover_sidecar_extension(mime: &str) -> &'static str {
 pub fn write_track_sidecars(
     path: &Path,
     meta_info: &MediaMetaInfo,
-    ctx: &mut RunContext,
+    ctx: &RunContext,
     outputs: crate::media_outputs::MediaOutputs,
     overwrite: bool,
 ) -> SidecarResult {
@@ -142,7 +142,7 @@ fn write_lyrics_sidecar(
 fn write_cover_sidecar(
     path: &Path,
     meta_info: &MediaMetaInfo,
-    ctx: &mut RunContext,
+    ctx: &RunContext,
     outputs: crate::media_outputs::MediaOutputs,
     overwrite: bool,
 ) -> Option<String> {
@@ -259,7 +259,7 @@ pub fn is_alac_quality(quality: &str, variant: Option<&Variant>) -> bool {
 pub fn finalize_alac_output(
     path: &Path,
     quality: &str,
-    ctx: &mut RunContext,
+    ctx: &RunContext,
     variant: Option<&Variant>,
     embed_metadata: bool,
 ) -> Option<AlacReport> {

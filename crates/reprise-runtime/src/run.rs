@@ -841,7 +841,7 @@ impl Runtime {
     /// 纯字符串，以 `select_variant` 的确定性消息前缀判定「质量不可用」。
     fn execute_with_fallback(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         base: ExecuteTrackOptions<'_>,
         quality_priority: &[String],
     ) -> std::result::Result<Value, TrackError> {

@@ -143,7 +143,7 @@ impl Runtime {
     /// （hiro `_try_execute_classic_assets`）。
     pub fn try_execute_classic_assets(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         options: &ClassicRunOptions<'_>,
     ) -> Result<Option<Value>> {
         let log = get_logger("runtime");
@@ -187,7 +187,7 @@ impl Runtime {
     /// （hiro `_execute_classic_track`）。
     pub fn execute_classic_track(
         &self,
-        ctx: &mut RunContext,
+        ctx: &RunContext,
         options: &ClassicRunOptions<'_>,
         asset: Option<&ClassicAsset>,
     ) -> Result<Value> {
