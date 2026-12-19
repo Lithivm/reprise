@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,8 @@ pub struct RunOptions {
     pub faststart: bool,
     /// 下载 segment 并发（hiro `DEFAULT_CONCURRENCY = 4`）。
     pub concurrency: u32,
+    /// 曲目级并发（hiro `song_concurrency`，默认 4；1 = 串行）。
+    pub song_concurrency: u32,
     pub relogin: bool,
     pub email: Option<String>,
     pub password_file: Option<String>,
@@ -146,6 +149,7 @@ impl Default for RunOptions {
             ffmpeg_verify: false,
             faststart: true,
             concurrency: 4,
+            song_concurrency: 4,
             relogin: false,
             email: None,
             password_file: None,
@@ -1118,8 +1122,8 @@ impl Runtime {
 
         let mut succeeded: Vec<Value> = Vec::new();
         let mut failed: Vec<Value> = Vec::new();
-        // 解析器闭包需要 Fn（dyn Fn），共享可变状态用 RefCell。
-        let used_names = RefCell::new(HashSet::new());
+        // 解析器闭包需要 Fn（dyn Fn），共享可变状态用 Mutex（并发 worker 共享）。
+        let used_names = Mutex::new(HashSet::new());
         // hiro：非流标签播放列表在循环前直接写集合封面到首个曲目目录
         // （`_write_collection_cover`）。
         let mut playlist_cover: Option<String> = None;
@@ -1220,7 +1224,7 @@ impl Runtime {
                             track_dir,
                             track,
                             &track_template,
-                            &mut used_names.borrow_mut(),
+                            &mut used_names.lock().unwrap(),
                             &BatchTargetOptions {
                                 playlist_index: if is_playlist_collection {
                                     Some((pos + 1) as i64)
@@ -1309,7 +1313,7 @@ impl Runtime {
                             &track_dir,
                             &naming_track,
                             &track_template,
-                            &mut used_names.borrow_mut(),
+                            &mut used_names.lock().unwrap(),
                             &BatchTargetOptions {
                                 playlist_index: if is_playlist_collection {
                                     Some((pos + 1) as i64)
