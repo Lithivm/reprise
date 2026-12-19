@@ -173,9 +173,15 @@ impl UreqClient {
             .proxy(proxy)
             .tls_config(tls)
             .build();
-        Self {
-            agent: config.into(),
-        }
+        Self { agent: config.into() }
+    }
+
+    /// Native TLS with an explicit proxy URL (hiro `--proxy` semantics).
+    pub fn with_proxy_url(proxy_url: &str) -> crate::error::Result<Self> {
+        let proxy = Proxy::new(proxy_url).map_err(|error| {
+            crate::error::Error::new(format!("invalid proxy URL {proxy_url:?}: {error}"))
+        })?;
+        Ok(Self::with_proxy(Some(proxy)))
     }
 }
 

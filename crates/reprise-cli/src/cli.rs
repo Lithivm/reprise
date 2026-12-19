@@ -1,0 +1,456 @@
+//! clap derive CLI 树（hiro `cli.py` `build_parser` 的 Rust 对应）。
+//!
+//! 面向 agent：无 TTY 不提示、`--json` 结构化输出、语义化退出码。全局 flag
+//! （`--config`/`-v`/`-q`/`--json`）对所有子命令生效。hiro 的
+//! BooleanOptionalAction 正形式（如 `--embed-lyrics`）在默认开启时是冗余的，
+//! 这里只保留负形式（`--no-embed-lyrics`），语义等价。
+
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "reprise",
+    version,
+    about = "Apple Music 密钥获取与解密工具（hiro 的 Rust 移植）",
+    subcommand_required = true,
+    arg_required_else_help = true
+)]
+pub struct Cli {
+    /// TOML 配置文件路径（默认 ./reprise.toml，存在才加载）
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<String>,
+
+    /// 详细 DEBUG 日志（stderr）
+    #[arg(short = 'v', long, global = true)]
+    pub verbose: bool,
+
+    /// 安静模式：不打印进度日志与摘要（错误仍走 stderr）
+    #[arg(short = 'q', long, global = true)]
+    pub quiet: bool,
+
+    /// 以 JSON（stdout）输出完整结果而非简短摘要
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// 解析歌曲/专辑/播放列表链接，取密钥并解密下载
+    Run(RunArgs),
+    /// 查看/检查本地会话
+    Session(SessionArgs),
+    /// Classic 密钥离线推导与解密
+    Classic(ClassicArgs),
+    /// 扫描 ALAC MP4/M4A 并修复损坏的 escape 帧
+    RepairAlac(RepairAlacArgs),
+    /// 检查本地能力或探测远端端点（阶段 5 实现）
+    Doctor(DoctorArgs),
+    /// 认证并刷新 store 会话
+    Login(LoginArgs),
+    /// 管理设备身份与 ADI 状态目录（阶段 5 实现）
+    Device(DeviceArgs),
+}
+
+// ---------------------------------------------------------------------------
+// run
+// ---------------------------------------------------------------------------
+
+/// `reprise run`：链接解析 + 取密钥 + 解密（hiro run 子命令全集）。
+///
+/// 值字段一律 `Option`（无 clap 默认值）：缺省时由 config 或内置默认补齐，
+/// 保证「CLI flag > TOML 配置 > 默认值」的优先级（hiro `apply_config_to_parser`）。
+/// 布尔 flag 为 SetTrue：CLI 只能置 true，缺席时由 config/默认决定。
+#[derive(Args, Debug, Default)]
+pub struct RunArgs {
+    /// 歌曲/专辑/播放列表链接（可多个；多于一个或 --batch-file 时走批量模式）
+    #[arg(value_name = "URL")]
+    pub urls: Vec<String>,
+
+    /// 从文件读取链接（每行一个，# 注释）
+    #[arg(long, value_name = "PATH")]
+    pub batch_file: Option<String>,
+
+    /// 跟踪选择表达式（如 1-5,8,10- 或 all）
+    #[arg(long)]
+    pub tracks: Option<String>,
+
+    /// 音频质量（aac/alac/atmos/lossless…；默认 alac）
+    #[arg(long)]
+    pub quality: Option<String>,
+
+    /// 质量优先级链（逗号分隔）
+    #[arg(long)]
+    pub quality_priority: Option<String>,
+
+    /// 视频质量（best/1080p/720p…；默认 best）
+    #[arg(long)]
+    pub video_quality: Option<String>,
+
+    /// 不执行 ALAC 修复
+    #[arg(long)]
+    pub no_alac_repair: bool,
+
+    /// 用 ffmpeg 校验输出
+    #[arg(long)]
+    pub ffmpeg_verify: bool,
+
+    /// 歌词格式（plain/lrc/karaoke/ttml；默认 lrc）
+    #[arg(long)]
+    pub lyrics_format: Option<String>,
+
+    /// 不写 sidecar 文件（默认写）
+    #[arg(long)]
+    pub no_sidecars: bool,
+
+    /// 不把歌词嵌入音频文件（默认嵌入）
+    #[arg(long)]
+    pub no_embed_lyrics: bool,
+
+    /// 不写歌词 sidecar（默认写）
+    #[arg(long)]
+    pub no_lyrics_sidecar: bool,
+
+    /// 不把封面嵌入音频文件（默认嵌入）
+    #[arg(long)]
+    pub no_embed_artwork: bool,
+
+    /// 不写封面 sidecar（默认写）
+    #[arg(long)]
+    pub no_artwork_sidecar: bool,
+
+    /// 写出 playlist.m3u8 到批量输出目录
+    #[arg(long)]
+    pub save_playlist: bool,
+
+    /// 目录/批量输出的文件名模板
+    #[arg(long)]
+    pub name_template: Option<String>,
+
+    /// 播放列表集合的文件名模板
+    #[arg(long)]
+    pub playlist_name_template: Option<String>,
+
+    /// 专辑/艺术家/单曲目录输出的子目录模板
+    #[arg(long)]
+    pub dir_template: Option<String>,
+
+    /// 播放列表集合的子目录模板
+    #[arg(long)]
+    pub playlist_dir_template: Option<String>,
+
+    /// 多碟子目录模板（disc_total > 1 时插入，如 CD{disc}）
+    #[arg(long)]
+    pub disc_dir_template: Option<String>,
+
+    /// {tag} 模板中 Explicit 徽标文本（'' 禁用）
+    #[arg(long)]
+    pub explicit_tag: Option<String>,
+
+    /// {tag} 模板中 Clean 徽标文本（'' 禁用）
+    #[arg(long)]
+    pub clean_tag: Option<String>,
+
+    /// {tag} 模板中 Apple Digital Master 徽标文本（'' 禁用）
+    #[arg(long)]
+    pub apple_master_tag: Option<String>,
+
+    /// 封面正方形边长像素（默认 5000）
+    #[arg(long)]
+    pub artwork_size: Option<i64>,
+
+    /// 封面图片格式（jpg/png；默认 jpg）
+    #[arg(long)]
+    pub artwork_format: Option<String>,
+
+    /// 不写 MP4 元数据标签
+    #[arg(long)]
+    pub no_metadata: bool,
+
+    /// 不获取封面/不嵌入/不写 cover 文件
+    #[arg(long)]
+    pub no_artwork: bool,
+
+    /// 禁用 M4A faststart remux
+    #[arg(long)]
+    pub no_faststart: bool,
+
+    /// 不获取歌词/不嵌入/不写歌词文件
+    #[arg(long)]
+    pub no_lyrics: bool,
+
+    /// 播放调度来源（subplayback/enhanced-hls；默认 subplayback）
+    #[arg(long)]
+    pub source: Option<String>,
+
+    /// 输出文件（单曲）或目录（专辑/播放列表/批量；默认 downloads）
+    #[arg(short = 'o', long)]
+    pub out: Option<String>,
+
+    /// 覆盖已存在的输出文件
+    #[arg(long)]
+    pub overwrite: bool,
+
+    /// 账号状态目录（默认 state）
+    #[arg(long)]
+    pub state: Option<String>,
+
+    /// store profile 目录（默认同 --state）
+    #[arg(long)]
+    pub store_state: Option<String>,
+
+    /// store session JSON 路径（支持 login 的 session.json 或 <state>/store.json）
+    #[arg(long)]
+    pub session: Option<String>,
+
+    /// FPS 证书 DER 路径（覆盖 <state>/fps_cert.der 自动缓存）
+    #[arg(long)]
+    pub cert: Option<String>,
+
+    /// 并发分段下载 worker 数（1-8；默认 4）
+    #[arg(long)]
+    pub concurrency: Option<u32>,
+
+    /// 会话过期时自动重登一次（读 --password-file 或提示；不缓存密码）
+    #[arg(long)]
+    pub relogin: bool,
+
+    /// --relogin 触发时使用的账号邮箱
+    #[arg(long)]
+    pub email: Option<String>,
+
+    /// --relogin 触发时按需读取的密码文件
+    #[arg(long)]
+    pub password_file: Option<String>,
+
+    /// --relogin 的 2FA 码来源（file:<path> 或 cmd:<command>）
+    #[arg(long)]
+    pub two_factor: Option<String>,
+
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+
+    /// 自定义 CA 证书 bundle 路径
+    #[arg(long)]
+    pub cacert: Option<String>,
+
+    /// 禁用 TLS 证书校验
+    #[arg(long)]
+    pub insecure: bool,
+
+    /// 跳过播放调度前的订阅预检
+    #[arg(long)]
+    pub skip_precheck: bool,
+
+    /// subplayback 运行期间管理订阅播放 lease（start -> 自动续期 -> 本地 stop）
+    #[arg(long)]
+    pub lease: bool,
+
+    /// 视频流字幕处理（off/embed/sidecar；radio 用，默认 sidecar）
+    #[arg(long)]
+    pub subtitles: Option<String>,
+
+    /// radio 录制时长上限（秒；radio 未实现）
+    #[arg(long)]
+    pub duration: Option<f64>,
+
+    /// radio 拉取曲目数上限（radio 未实现）
+    #[arg(long)]
+    pub limit: Option<i64>,
+
+    /// 音视频 muxer 后端（none/auto；默认 none）
+    #[arg(long)]
+    pub muxer: Option<String>,
+
+    /// 不把碎片化 MP4 整理为可 seek 的 progressive M4A/MP4（默认整理）
+    #[arg(long)]
+    pub no_progressive: bool,
+
+    /// 大文件下载不从上次完整 MP4 box 续传（默认续传）
+    #[arg(long)]
+    pub no_resume: bool,
+
+    /// 跳过完成文件与 sidecar 的 fsync（默认 fsync）
+    #[arg(long)]
+    pub no_fsync: bool,
+
+    /// 集合/批量并发曲目数（1-8；默认 4；1 或 --lease 为串行。B3b 前恒为 1）
+    #[arg(long)]
+    pub song_concurrency: Option<u32>,
+
+    /// 只解析链接/目录/变体选择，不下载媒体不写文件
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// 列出每个目标曲目的可用流变体后退出
+    #[arg(long)]
+    pub list_variants: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 其余子命令（WP6-2 接线 / 阶段 5 占位）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct SessionArgs {
+    #[command(subcommand)]
+    pub command: SessionCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SessionCommand {
+    /// 打印本地会话摘要
+    Show(SessionShowArgs),
+    /// 检查会话是否有效（JSON；无效退出码 1）
+    Check(SessionShowArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct SessionShowArgs {
+    /// session JSON 路径（默认 <state>/store.json）
+    #[arg(long)]
+    pub session: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ClassicArgs {
+    #[command(subcommand)]
+    pub command: ClassicCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ClassicCommand {
+    /// 从 sinf/UUID 离线推导 Classic 密钥
+    Derive(ClassicDeriveArgs),
+    /// 用 Classic 密钥解密音频文件
+    Decrypt(ClassicDecryptArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ClassicDeriveArgs {
+    /// 输入文件（含 sinf 的 JSON/plist）
+    #[arg(long)]
+    pub input: Option<String>,
+    /// 输出密钥 JSON 路径
+    #[arg(long)]
+    pub out: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ClassicDecryptArgs {
+    /// 输入音频文件
+    #[arg(long)]
+    pub input: Option<String>,
+    /// 密钥 JSON 路径
+    #[arg(long)]
+    pub key: Option<String>,
+    /// 输出文件
+    #[arg(short = 'o', long)]
+    pub out: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct RepairAlacArgs {
+    /// 输入 MP4/M4A 文件
+    #[arg(long)]
+    pub input: Option<String>,
+    /// 原地修复（默认写 <input>.fixed.m4a）
+    #[arg(long)]
+    pub in_place: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct DoctorArgs {
+    /// 探测远端端点可达性
+    #[arg(long)]
+    pub net: bool,
+    /// 自检本地能力
+    #[arg(long)]
+    pub selftest: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LoginArgs {
+    /// 账号邮箱
+    #[arg(long)]
+    pub email: Option<String>,
+    /// 密码文件（无 TTY 时必填；有 TTY 时可提示）
+    #[arg(long)]
+    pub password_file: Option<String>,
+    /// 2FA 码来源（file:<path> 或 cmd:<command>）
+    #[arg(long)]
+    pub two_factor: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// store profile 目录（默认同 --state）
+    #[arg(long)]
+    pub store_state: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceArgs {
+    #[command(subcommand)]
+    pub command: DeviceCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeviceCommand {
+    /// 生成新设备身份
+    New(DeviceNewArgs),
+    /// 从备份导入设备身份
+    Import(DeviceImportArgs),
+    /// 列出设备身份
+    List,
+    /// 查看设备身份详情
+    Show(DeviceSelectArgs),
+    /// 校验设备身份
+    Verify(DeviceSelectArgs),
+    /// 导出设备身份
+    Export(DeviceSelectArgs),
+    /// 移除设备身份
+    Remove(DeviceSelectArgs),
+    /// 查看设备槽位
+    Slots,
+    /// 解绑设备
+    Unbind(DeviceSelectArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceNewArgs {
+    /// 设备名称
+    #[arg(long)]
+    pub name: Option<String>,
+    /// 设备类型（mac/ios/windows…）
+    #[arg(long)]
+    pub device_type: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceImportArgs {
+    /// 导入来源（文件路径或 URL）
+    #[arg(long)]
+    pub source: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+}
+
+#[derive(Args, Debug)]
+pub struct DeviceSelectArgs {
+    /// 设备 ID 或名称
+    #[arg(long)]
+    pub device: Option<String>,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+}

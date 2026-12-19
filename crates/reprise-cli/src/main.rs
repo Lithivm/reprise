@@ -1,0 +1,96 @@
+//! reprise CLI 入口：argv → config → 解析 → 分发 → 语义化退出码。
+//!
+//! 退出码契约（agent 友好）：
+//! - 0：成功；
+//! - 1：动作失败（下载/会话/校验错误；批量模式有失败项也是 1）；
+//! - 2：配置错误 / CLI 用法错误（与 argparse/hiro 一致）。
+//!
+//! stdout 只承载结果（`--json` 或人类可读摘要）；日志/进度/错误走 stderr。
+
+use clap::Parser;
+use reprise_cli::cli::{Cli, Command};
+use reprise_cli::config;
+use reprise_cli::output::exit_codes;
+use reprise_net::log::get_logger;
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(argv);
+    std::process::exit(code);
+}
+
+fn run(argv: Vec<String>) -> i32 {
+    // 预扫描 --config（hiro main：config 错误 → 退出码 2）
+    let config_path = match config::extract_config_flag(&argv) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return exit_codes::CONFIG;
+        }
+    };
+    let config = match config::load_config(config_path.as_deref()) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return exit_codes::CONFIG;
+        }
+    };
+
+    let cli = match Cli::try_parse_from(
+        std::iter::once("reprise".to_owned()).chain(argv.iter().cloned()),
+    ) {
+        Ok(cli) => cli,
+        Err(error) => {
+            use clap::error::ErrorKind;
+            match error.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+                    print!("{error}");
+                    return exit_codes::OK;
+                }
+                // 用法错误 → 2（argparse 兼容）
+                _ => {
+                    eprint!("{error}");
+                    return exit_codes::CONFIG;
+                }
+            }
+        }
+    };
+
+    // 日志级别（stderr）：-v → DEBUG；-q → 仅错误；config 全局段也可设 verbose/quiet
+    let globals = config.values_for(&[]);
+    let verbose = cli.verbose
+        || globals.get("verbose").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let quiet = cli.quiet
+        || globals.get("quiet").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    reprise_net::log::setup_logging(verbose, quiet);
+    if let Some(path) = config.path.as_deref() {
+        get_logger("cli").debug(&format!("loaded config from {}", path.display()));
+    }
+
+    match &cli.command {
+        Command::Run(args) => match reprise_cli::commands::run::execute(args, &config, cli.json, quiet) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("error: {error}");
+                exit_codes::ACTION_FAILED
+            }
+        },
+        // 其余子命令：WP6-2 / 阶段 5 接线
+        other => {
+            eprintln!("error: `{}` 尚未实现（见 TODO.md 阶段规划）", command_name(other));
+            exit_codes::ACTION_FAILED
+        }
+    }
+}
+
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::Run(_) => "run",
+        Command::Session(_) => "session",
+        Command::Classic(_) => "classic",
+        Command::RepairAlac(_) => "repair-alac",
+        Command::Doctor(_) => "doctor",
+        Command::Login(_) => "login",
+        Command::Device(_) => "device",
+    }
+}
