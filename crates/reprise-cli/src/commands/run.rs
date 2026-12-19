@@ -134,7 +134,7 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
     let song_concurrency = args
         .song_concurrency
         .or_else(|| cfg_i64(&cfg, "song_concurrency").map(|v| v as u32))
-        .unwrap_or(4);
+        .unwrap_or(1);
     if song_concurrency < 1 || song_concurrency > 8 {
         return Err(Error::new(format!(
             "invalid --song-concurrency: 必须在 1-8（得到 {song_concurrency}）"

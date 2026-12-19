@@ -131,7 +131,7 @@ pub struct RunOptions {
     pub faststart: bool,
     /// 下载 segment 并发（hiro `DEFAULT_CONCURRENCY = 4`）。
     pub concurrency: u32,
-    /// 曲目级并发（hiro `song_concurrency`，默认 4；1 = 串行）。
+    /// 曲目级并发（hiro `song_concurrency`；默认 1 = 串行。多并发暂时搁置——待 E2E 下载停滞问题查清，见 TODO.md）。
     pub song_concurrency: u32,
     pub relogin: bool,
     pub email: Option<String>,
@@ -187,7 +187,7 @@ impl Default for RunOptions {
             ffmpeg_verify: false,
             faststart: true,
             concurrency: 4,
-            song_concurrency: 4,
+            song_concurrency: 1,
             relogin: false,
             email: None,
             password_file: None,
