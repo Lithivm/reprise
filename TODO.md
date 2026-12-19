@@ -103,6 +103,14 @@ CLI 设计原则（先定接口再实现）：
   - `--dry-run`：推迟（需抽取 run() 规划半段，见 WP6-3 余项），当前报错；`--list-variants` 已决定不做。
   - 配置回退（CLI > 配置 > 默认）目前仅 `run` 命令完整实现；session/classic/repair-alac/login 直接用 CLI 参数（后续可扩展）。
 
+### GPUI 前置准备：统一下载编排层（阶段 7 前置）
+
+> 动机：当前各源下载各自为政（Qobuz `download_album/single`、网易云 `Engine::download_track/collection`、Apple `Runtime::run/run_collection`），CLI 按源分支；搜索已统一（`unified_search`）但下载未统一。阶段 7 的「下载队列与进度」需要一个统一编排层来复用，否则 GUI 得按源各写一遍编排、做不成薄壳。
+
+- [ ] **三源下载归一为统一编排接口**（`reprise-runtime`）：输入 源 + 目标（URL/ID）+ 选项（音质/输出目录/命名模板），输出统一进度回调 + 统一结果/错误类型。薄层即可，不重构各源内部。
+- [ ] **CLI 收敛按源分支**：`run`/`qobuz`/`netease` 下载子命令改走统一编排层（保留各源特有参数）。
+- [ ] 验证：GUI「下载队列与进度」能直接调这层（阶段 7 前置冒烟）。
+
 ### 阶段 7：GPUI 桌面应用
 - 新建 `reprise-gui` crate；业务逻辑复用共享库（session/runtime/config），GUI 只是薄壳
 - [ ] 应用骨架与全局状态
