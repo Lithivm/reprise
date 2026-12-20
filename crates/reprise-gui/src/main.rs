@@ -1205,13 +1205,21 @@ impl RepriseApp {
                 .child(crate::icons::icon(name, color, 15.0))
         };
         div()
-            .window_control_area(WindowControlArea::Drag)
             .flex()
             .flex_row()
             .items_center()
-            .justify_end()
             .h(px(38.0))
             .flex_shrink_0()
+            // 拖拽区只覆盖控件左侧的空白。不能整条都设 Drag：gpui 绘制时父 div 的
+            // hitbox 先于子元素插入 window_control_hitboxes，而命中回调按插入顺序取
+            // 首个匹配——整条 Drag 的 hitbox 盖住控件且排在最前，会把 Min/Max/Close
+            // 的点击全抢成拖动，导致三个控件失灵。
+            .child(
+                div()
+                    .window_control_area(WindowControlArea::Drag)
+                    .flex_1()
+                    .h_full(),
+            )
             .child(ctrl(
                 "window-minimize",
                 WindowControlArea::Min,
