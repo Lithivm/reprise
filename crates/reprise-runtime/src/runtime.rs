@@ -159,8 +159,7 @@ impl Runtime {
         let target = self.path(name);
         let text = serde_json::to_string_pretty(data)
             .map_err(|e| Error::new(format!("serialize {}: {e}", target.display())))?;
-        fs::write(&target, text)
-            .map_err(|e| Error::new(format!("write {}: {e}", target.display())))?;
+        crate::session::atomic_write_text(&target, &text)?;
         Ok(target)
     }
 

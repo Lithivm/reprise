@@ -348,8 +348,7 @@ impl Session {
             .map_err(|e| Error::new(format!("create state dir failed: {e}")))?;
         let text = serde_json::to_string_pretty(&self.to_json())
             .map_err(|e| Error::new(format!("serialize session failed: {e}")))?;
-        std::fs::write(Session::path_in(state_dir), text)
-            .map_err(|e| Error::new(format!("write session failed: {e}")))?;
+        crate::session::atomic_write_text(&Session::path_in(state_dir), &text)?;
         Ok(())
     }
 }

@@ -153,6 +153,9 @@ impl Settings {
         );
         doc.insert("gui".into(), toml::Value::Table(gui));
 
-        std::fs::write(path, toml::to_string(&doc).unwrap_or_default())
+        let text = toml::to_string(&doc).unwrap_or_default();
+        // 原子写（temp+rename）：与 runtime 会话落盘同一助手。
+        reprise_runtime::session::atomic_write_text(path, &text)
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }
 }

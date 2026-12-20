@@ -56,7 +56,7 @@ impl RepriseApp {
             .justify_between()
             .cursor_pointer()
             .child(div().text_lg().child(SharedString::from(name)));
-        head.interactivity().on_click(cx.listener(move |this, _, _, _| {
+        head.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
             this.acct.expanded[idx] = !this.acct.expanded[idx];
         }));
         card = card.child(head);
@@ -87,7 +87,7 @@ impl RepriseApp {
             if busy {
                 test = test.child(SharedString::from("…"));
             }
-            test.interactivity().on_click(cx.listener(move |this, _, _, _| {
+            test.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                 this.acct.busy[idx] = true;
                 let tx = this.events_tx.clone();
                 let url = TEST_URLS[idx];
@@ -118,7 +118,7 @@ impl RepriseApp {
             .cursor_pointer()
             .text_color(rgb(0xffffff))
             .child(icon("arrow-right-on-rectangle", 0xffffff, 16.0));
-        login.interactivity().on_click(cx.listener(|this, _, _, cx| {
+        login.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
             this.start_apple_login(cx);
         }));
         // 2FA 填码提交：写入 otp_slot 供登录回调取走。
@@ -129,7 +129,7 @@ impl RepriseApp {
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
             .child(icon("lock-closed", pal.fg, 16.0));
-        submit_otp.interactivity().on_click(cx.listener(|this, _, _, cx| {
+        submit_otp.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
             let code = this.acct.apple_2fa.update(cx, |t, _| t.content());
             *this.acct.otp_slot.lock().unwrap() = Some(code);
         }));
@@ -155,7 +155,7 @@ impl RepriseApp {
             .cursor_pointer()
             .text_color(rgb(0xffffff))
             .child(icon("arrow-right-on-rectangle", 0xffffff, 16.0));
-        login.interactivity().on_click(cx.listener(|this, _, _, cx| {
+        login.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
             this.start_qobuz_login(cx);
         }));
         div()
@@ -178,7 +178,7 @@ impl RepriseApp {
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
                 .child(icon("arrow-path", pal.fg, 16.0));
-            btn.interactivity().on_click(cx.listener(|this, _, _, _| {
+            btn.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
                 this.start_netease_qr();
             }));
             return div().flex().flex_col().gap_2().child(btn);
@@ -210,7 +210,7 @@ impl RepriseApp {
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
             .child(icon("arrow-path", pal.fg, 16.0));
-        refresh.interactivity().on_click(cx.listener(|this, _, _, _| {
+        refresh.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
             this.start_netease_qr();
         }));
         div()

@@ -194,7 +194,7 @@ fn find_http_status(message: &str) -> Option<i64> {
 
 /// Atomically write `text` to `target` (temp file in the same dir + rename), mirroring
 /// hiro's `tempfile.mkstemp` + `os.replace`.
-fn atomic_write_text(target: &Path, text: &str) -> Result<()> {
+pub fn atomic_write_text(target: &Path, text: &str) -> Result<()> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(io_err)?;
@@ -2203,5 +2203,21 @@ mod tests {
     fn iso8601_known_values() {
         assert_eq!(unix_secs_to_iso8601(1_797_368_100.0), "2026-12-15T20:55:00Z");
         assert_eq!(unix_secs_to_iso8601(1_715_502_600.0), "2024-05-12T08:30:00Z");
+    }
+
+    #[test]
+    fn atomic_write_overwrites_and_leaves_no_tmp() {
+        let dir = std::env::temp_dir().join(format!("reprise-atomic-{}", std::process::id()));
+        let target = dir.join("session.json");
+        atomic_write_text(&target, "first").unwrap();
+        atomic_write_text(&target, "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().map(|x| x == "tmp").unwrap_or(false))
+            .collect();
+        assert!(leftovers.is_empty(), "tmp leftovers: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

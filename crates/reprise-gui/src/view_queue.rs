@@ -101,7 +101,7 @@ impl RepriseApp {
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
                 .child(icon("folder-open", pal.fg, 16.0));
-            open.interactivity().on_click(cx.listener(move |_, _, _, _| {
+            open.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |_, _, _, _| {
                 RepriseApp::open_location(&path);
             }));
             actions = actions.child(open);
@@ -115,7 +115,7 @@ impl RepriseApp {
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
                 .child(icon("arrow-path", pal.fg, 16.0));
-            retry.interactivity().on_click(cx.listener(move |this, _, _, _| {
+            retry.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                 let Some(old) = this.queue.get(idx) else { return };
                 let params = old.params.clone();
                 let label = old.label.clone();

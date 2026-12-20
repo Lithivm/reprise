@@ -69,7 +69,7 @@ impl RepriseApp {
             .cursor_pointer()
             .text_color(rgb(0xffffff))
             .child(icon("check", 0xffffff, 16.0));
-        save.interactivity().on_click(cx.listener(|this, _, _, cx| {
+        save.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
             this.save_settings(cx);
         }));
         col = col.child(save);
@@ -105,7 +105,7 @@ impl RepriseApp {
             .cursor_pointer()
             .child(SharedString::from(label))
             .child(SharedString::from(format!(": {current}")));
-        btn.interactivity().on_click(cx.listener(move |this, _, _, _| {
+        btn.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
             this.open_drop = if this.open_drop.as_deref() == Some(id) { None } else { Some(id.into()) };
         }));
         drop = drop.child(btn);
@@ -120,7 +120,7 @@ impl RepriseApp {
                     .bg(rgb(pal.card))
                     .cursor_pointer()
                     .child(SharedString::from(&*opt));
-                item.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                item.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                     apply_dropdown(this, id, &opt);
                     this.open_drop = None;
                 }));
@@ -173,9 +173,9 @@ impl RepriseApp {
             let left_c = cx.listener(move |this, _, _, _| move_chain(this, which, i, Move::Left));
             let right_c = cx.listener(move |this, _, _, _| move_chain(this, which, i, Move::Right));
             let rm_c = cx.listener(move |this, _, _, _| move_chain(this, which, i, Move::Remove));
-            left.interactivity().on_click(left_c);
-            right.interactivity().on_click(right_c);
-            rm.interactivity().on_click(rm_c);
+            left.interactivity().on_mouse_down(gpui::MouseButton::Left, left_c);
+            right.interactivity().on_mouse_down(gpui::MouseButton::Left, right_c);
+            rm.interactivity().on_mouse_down(gpui::MouseButton::Left, rm_c);
             cap = cap.child(SharedString::from(q.clone())).child(left).child(right).child(rm);
             capsules = capsules.child(cap);
         }
@@ -186,7 +186,7 @@ impl RepriseApp {
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
             .child(SharedString::from(self.t("add")));
-        add.interactivity().on_click(cx.listener(move |this, _, _, _| {
+        add.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
             let chain = match which {
                 0 => &mut this.editing.chain_apple,
                 1 => &mut this.editing.chain_qobuz,
@@ -211,7 +211,7 @@ impl RepriseApp {
             .cursor_pointer()
             .bg(rgb(if on { pal.accent } else { pal.card }))
             .child(SharedString::from(label));
-        chip.interactivity().on_click(cx.listener(move |this, _, _, _| {
+        chip.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
             match which {
                 0 => this.editing.embed_cover = !this.editing.embed_cover,
                 1 => this.editing.fetch_lyrics = !this.editing.fetch_lyrics,

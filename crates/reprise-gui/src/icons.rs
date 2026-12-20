@@ -1,7 +1,7 @@
 //! 内联 SVG 图标：Heroicons outline 24×24（MIT，tailwindlabs/heroicons）。
 //! gpui `svg().data()` 渲染；描边色由调用方按主题传入。
 
-use gpui::{px, prelude::*, svg};
+use gpui::{px, prelude::*, rgb, svg};
 
 const ICONS: &[(&str, &str)] = &[
     ("magnifying-glass", r"m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"),
@@ -31,8 +31,8 @@ pub fn icon(name: &str, color: u32, size: f32) -> gpui::Svg {
         .map(|(_, d)| format!(r#"<path stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"#))
         .collect();
     let doc = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="#{:06x}">{body}</svg>"##,
-        color & 0xffffff
+        r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">{body}</svg>"##
     );
-    svg().data(doc.as_bytes()).w(px(size)).h(px(size))
+    // gpui Svg 仅当 text_color 存在才绘制（见 svg.rs paint）；currentColor 由该色接管。
+    svg().data(doc.as_bytes()).w(px(size)).h(px(size)).text_color(rgb(color & 0xffffff))
 }

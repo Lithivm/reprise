@@ -22,7 +22,7 @@ impl RepriseApp {
                 .text_color(rgb(pal.fg))
                 .child(icon("magnifying-glass", pal.fg, 16.0));
             btn.interactivity()
-                .on_click(cx.listener(|this, _, _, cx| this.start_search(cx)));
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.start_search(cx)));
             btn
         };
         let chips = div().flex().flex_row().gap_2().children(
@@ -38,7 +38,7 @@ impl RepriseApp {
                         .bg(rgb(if self.sources[i] { pal.accent } else { pal.card }))
                         .text_color(rgb(pal.fg))
                         .child(*name);
-                    chip.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                    chip.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                         this.sources[i] = !this.sources[i];
                     }));
                     chip
@@ -65,7 +65,7 @@ impl RepriseApp {
                     .flex_row()
                     .gap_2()
                     .w(px(640.0))
-                    .child(self.input.clone())
+                    .child(div().flex_1().child(self.input.clone()))
                     .child(search_btn),
             )
             .child(chips)
@@ -165,7 +165,7 @@ impl RepriseApp {
                         .child(div().child(hit.source.to_string()))
                         .child(capsules);
                     let hit = hit.clone();
-                    row.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                    row.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                         let chain = match hit.source {
                             Source::Apple => this.settings.chain_apple.clone(),
                             Source::Qobuz => this.settings.chain_qobuz.clone(),
@@ -182,7 +182,7 @@ impl RepriseApp {
                 card = card.child(rows);
             }
             let key = key.clone();
-            card.interactivity().on_click(cx.listener(move |this, _, _, _| {
+            card.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                 this.expanded = if this.expanded.as_deref() == Some(key.as_str()) {
                     None
                 } else {
@@ -238,7 +238,7 @@ impl RepriseApp {
                     .px(px(4.0))
                     .cursor_pointer()
                     .child(icon("chevron-left", pal.fg, 12.0));
-                b.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                b.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         if i > 0 {
                             m.chain.swap(i - 1, i);
@@ -249,7 +249,7 @@ impl RepriseApp {
             };
             let right = {
                 let mut b = div().px(px(4.0)).cursor_pointer().child(icon("chevron-right", pal.fg, 12.0));
-                b.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                b.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         if i + 1 < m.chain.len() {
                             m.chain.swap(i, i + 1);
@@ -260,7 +260,7 @@ impl RepriseApp {
             };
             let remove = {
                 let mut b = div().px(px(4.0)).cursor_pointer().child(icon("x-mark", pal.fg, 12.0));
-                b.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                b.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         m.chain.remove(i);
                     }
@@ -279,7 +279,7 @@ impl RepriseApp {
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
                 .child(icon("plus", pal.fg, 12.0));
-            b.interactivity().on_click(cx.listener(move |this, _, _, _| {
+            b.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                 let Some(m) = this.modal.as_mut() else { return };
                 let options = sources_capsules(m.hit.source);
                 let next = options
@@ -303,7 +303,7 @@ impl RepriseApp {
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
             .child(format!("{concurrency}"));
-        drop_btn.interactivity().on_click(cx.listener(|this, _, _, _| {
+        drop_btn.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
             this.open_drop = if this.open_drop.as_deref() == Some("modal_conc") {
                 None
             } else {
@@ -321,7 +321,7 @@ impl RepriseApp {
                     .bg(rgb(pal.card))
                     .cursor_pointer()
                     .child(format!("{n}"));
-                item.interactivity().on_click(cx.listener(move |this, _, _, _| {
+                item.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         m.concurrency = n;
                     }
@@ -341,7 +341,7 @@ impl RepriseApp {
                 .cursor_pointer()
                 .text_color(rgb(0xffffff))
                 .child(icon("arrow-down-tray", 0xffffff, 16.0));
-            b.interactivity().on_click(cx.listener(|this, _, _, _| {
+            b.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
                 if let Some(m) = this.modal.take() {
                     let hit = m.hit.clone();
                     let chain = m.chain.clone();
@@ -358,7 +358,7 @@ impl RepriseApp {
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
                 .child(icon("x-mark", pal.fg, 16.0));
-            b.interactivity().on_click(cx.listener(|this, _, _, _| this.modal = None));
+            b.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.modal = None));
             b
         };
         let apple_hint = if source == Source::Apple {
