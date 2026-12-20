@@ -22,6 +22,66 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn preset(family: &str, mode: &str, appearance: gpui::WindowAppearance) -> Self {
+        let dark = match mode {
+            "light" => false,
+            "system" => !matches!(
+                appearance,
+                gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+            ),
+            _ => true,
+        };
+        let mut palette = Self::resolve(mode, appearance);
+        let (surfaces, colors) = match (family, dark, mode) {
+            ("jetbrains", false, _) => (
+                [0xf7f8fa, 0xebecf0, 0xffffff, 0xf0f1f2, 0xd3d5db],
+                [0x27282e, 0x5a5d6b, 0x3574f0, 0xffffff, 0xedf3ff, 0x315fbd],
+            ),
+            ("jetbrains-islands", true, _) => (
+                [0x26282c, 0x26282c, 0x191a1c, 0x303239, 0x40434a],
+                [0xd1d3d9, 0x9fa2a8, 0x3871e1, 0xffffff, 0x233558, 0x8bb2ff],
+            ),
+            ("one", true, _) => (
+                [0x282c34, 0x21252b, 0x2c313a, 0x333842, 0x444a56],
+                [0xabb2bf, 0xa1a9b6, 0x61afef, 0x21252b, 0x30435a, 0x8ac7fa],
+            ),
+            ("one", false, _) => (
+                [0xfafafa, 0xeaeaeb, 0xffffff, 0xf0f0f1, 0xd3d3d5],
+                [0x383a42, 0x5d606a, 0x4078f2, 0x141a24, 0xe1eafe, 0x315db6],
+            ),
+            ("ayu", false, _) => (
+                [0xfafafa, 0xf3f4f5, 0xffffff, 0xf0f1f3, 0xd7dbe0],
+                [0x3f4b59, 0x596573, 0xff9940, 0x2a2118, 0xffebd5, 0x85511d],
+            ),
+            ("ayu", true, "mirage") => (
+                [0x1f2430, 0x171b24, 0x252b38, 0x303746, 0x41495a],
+                [0xcccac2, 0xaab1be, 0xffcc66, 0x24201a, 0x423927, 0xffd88c],
+            ),
+            ("ayu", true, _) => (
+                [0x0d1017, 0x0b0e14, 0x151a23, 0x1d2430, 0x343d4c],
+                [0xbfbdb6, 0x9da7b6, 0xe6b450, 0x211d15, 0x382d1c, 0xf0c773],
+            ),
+            _ => return palette,
+        };
+        [
+            palette.bg,
+            palette.sidebar,
+            palette.card,
+            palette.card_hover,
+            palette.border,
+        ] = surfaces;
+        [
+            palette.fg,
+            palette.muted,
+            palette.accent,
+            palette.accent_fg,
+            palette.accent_soft,
+            palette.accent_text,
+        ] = colors;
+        palette.bar = palette.accent;
+        palette
+    }
+
     pub fn resolve(theme: &str, appearance: gpui::WindowAppearance) -> Self {
         Self::for_theme(if theme == "system" {
             match appearance {
@@ -168,5 +228,29 @@ mod tests {
             light
         );
         assert_eq!(Palette::resolve("light", WindowAppearance::Dark).bg, light);
+    }
+
+    #[test]
+    fn theme_families_support_both_modes_and_ayu_mirage() {
+        for family in ["jetbrains", "jetbrains-islands", "one", "ayu"] {
+            let light = Palette::preset(family, "light", WindowAppearance::Dark);
+            let dark = Palette::preset(family, "dark", WindowAppearance::Light);
+            assert_ne!(light.bg, dark.bg);
+            assert_eq!(
+                Palette::preset(family, "system", WindowAppearance::Light).bg,
+                light.bg
+            );
+            for palette in [light, dark] {
+                assert!(contrast(palette.fg, palette.card) >= 4.5, "{family}");
+                assert!(
+                    contrast(palette.accent_fg, palette.accent) >= 3.0,
+                    "{family}"
+                );
+            }
+        }
+        assert_ne!(
+            Palette::preset("ayu", "mirage", WindowAppearance::Dark).bg,
+            Palette::preset("ayu", "dark", WindowAppearance::Dark).bg
+        );
     }
 }

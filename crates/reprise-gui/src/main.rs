@@ -8,6 +8,7 @@
 //! 模块划分：本文件只有外壳（tab/状态/worker 事件泵）；五个视图在 view_*.rs，
 //! 均为 `impl RepriseApp` 块，保持「GUI 薄壳、业务在 runtime」。
 
+mod branding;
 mod i18n;
 mod icons;
 mod search_input;
@@ -209,6 +210,7 @@ pub struct RepriseApp {
     pub tab: Tab,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
+    dropdown_focus: gpui::FocusHandle,
     pub input: Entity<TextInput>,
     /// [Apple, Qobuz, 网易云] 搜索源开关。
     pub sources: [bool; 3],
@@ -240,7 +242,7 @@ pub struct RepriseApp {
     pub qr_gen: u64,
     pub qr_polling: bool,
     /// 打开的下拉（模态并发/设置下拉共用一个槽）。
-    pub open_drop: Option<String>,
+    pub open_drop: Option<widgets::Dropdown>,
 }
 
 impl RepriseApp {
@@ -255,6 +257,7 @@ impl RepriseApp {
             tab: Tab::Download,
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
+            dropdown_focus: cx.focus_handle(),
             input: cx.new(|cx| TextInput::new(cx)),
             sources: [true, true, true],
             searching: false,
@@ -370,7 +373,11 @@ impl RepriseApp {
         i18n::t(self.lang(), key)
     }
     pub fn pal(&self) -> Palette {
-        Palette::resolve(&self.settings.theme, self.appearance)
+        Palette::preset(
+            &self.settings.theme_family,
+            &self.settings.theme,
+            self.appearance,
+        )
     }
 
     pub fn start_search(&mut self, cx: &mut Context<Self>) {
@@ -835,12 +842,12 @@ impl Render for RepriseApp {
                     .items_center()
                     .gap_2()
                     .pb(px(22.0))
-                    .child(widgets::cover(pal, "musical-note", 34.0))
+                    .child(branding::reprise(34.0))
                     .child(
                         div()
                             .text_size(px(20.0))
                             .font_weight(gpui::FontWeight::BOLD)
-                            .child("reprise"),
+                            .child("Reprise"),
                     ),
             )
             .child(
@@ -914,6 +921,9 @@ impl Render for RepriseApp {
         if self.modal.is_some() {
             root = root.child(self.render_modal(cx));
         }
+        if let Some(menu) = self.dropdown_overlay(cx) {
+            root = root.child(menu);
+        }
         root
     }
 }
@@ -927,7 +937,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(680.), px(460.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("reprise".into()),
+                    title: Some("Reprise".into()),
                     ..Default::default()
                 }),
                 ..Default::default()

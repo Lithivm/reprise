@@ -127,6 +127,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] 设置（读写同一份 TOML 配置）与日志/错误展示——设置页草稿表单写回 reprise.toml（标准键进 [defaults]，GUI 私有进 [gui]，CLI 跳过该段）；日志页接 stderr logger sink。
 - [x] 按定稿重构五页：共享主题与组件、分列结果和弹窗、队列状态、展开账户卡、日志筛选、分组设置和固定保存区。
 - [x] 浅深配色换为 JetBrains Islands Light / Dark，降低普通控件的彩色面积；对比度测试与 Windows 双主题截图验证通过。
+- [x] 内置四个主题系列，设置与下载弹窗使用锚定式下拉，品牌图标编译时内嵌；GUI 构建及单测通过。
 - [ ] GUI 冒烟测试（已验证 Windows 五页切换、展开账户卡、主题落盘和高 DPI 窄窗；真实会话端到端冒烟待做）
 
 > 保留边界：Apple 入队仍未接线（RunOptions 无 Default + 需登录会话）；封面使用音乐图标占位（SearchHit 无 artwork 字段）。

@@ -94,11 +94,7 @@ impl RepriseApp {
             .gap_3()
             .flex_1()
             .min_w(px(160.0))
-            .child(widgets::cover(
-                pal,
-                widgets::source_symbol(item.source),
-                42.0,
-            ))
+            .child(crate::branding::provider(item.source, 42.0))
             .child(
                 div()
                     .flex()

@@ -274,7 +274,7 @@ impl RepriseApp {
                             .flex_1()
                             .flex_shrink_0()
                             .text_sm()
-                            .child(icon(widgets::source_symbol(source), pal.accent_text, 16.0))
+                            .child(crate::branding::provider(source, 18.0))
                             .child(widgets::source_name(self, source)),
                     )
                     .child(div().flex().flex_wrap().gap_1().children(
@@ -412,50 +412,29 @@ impl RepriseApp {
                         )
                     }),
             );
-        let open = self.open_drop.as_deref() == Some("modal-concurrency");
-        let trigger = div()
-            .id("modal-concurrency-trigger")
+        let options = ["1", "2", "3", "4", "5", "6", "7", "8"]
+            .into_iter()
+            .map(|value| (value, value.to_owned()))
+            .collect();
+        let concurrency = div()
             .flex()
             .items_center()
+            .justify_between()
             .gap_2()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded_md()
-            .bg(rgb(pal.card_hover))
-            .cursor_pointer()
-            .child(modal.concurrency.to_string())
-            .child(icon("chevron-down", pal.muted, 12.0));
-        let mut concurrency = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .text_sm()
-                .child(self.t("song_concurrency"))
-                .child(widgets::click(trigger, cx, move |this, _, _| {
-                    this.open_drop = (!open).then(|| "modal-concurrency".into());
-                })),
-        );
-        if open {
-            concurrency = concurrency.child(div().flex().flex_wrap().gap_1().children(
-                (1u8..=8).map(|value| {
-                    widgets::chip(
-                        ("modal-concurrency", usize::from(value)),
-                        value.to_string(),
-                        value == modal.concurrency,
-                        pal,
-                        cx,
-                        move |this, _, _| {
-                            if let Some(modal) = this.modal.as_mut() {
-                                modal.concurrency = value;
-                            }
-                            this.open_drop = None;
-                        },
-                    )
-                }),
+            .text_sm()
+            .child(self.t("song_concurrency"))
+            .child(widgets::dropdown(
+                cx,
+                pal,
+                "modal-concurrency",
+                &modal.concurrency.to_string(),
+                options,
+                |this, _, value| {
+                    if let (Some(modal), Ok(value)) = (this.modal.as_mut(), value.parse()) {
+                        modal.concurrency = value;
+                    }
+                },
             ));
-        }
         let body = div()
             .flex()
             .flex_col()

@@ -11,6 +11,137 @@ use crate::RepriseApp;
 use crate::icons::icon;
 use crate::theme::Palette;
 
+pub struct Dropdown {
+    id: &'static str,
+    bounds: gpui::Bounds<Pixels>,
+    options: Vec<(&'static str, String)>,
+    current: String,
+    select: fn(&mut RepriseApp, &str, &str),
+}
+
+pub fn dropdown(
+    cx: &mut Context<RepriseApp>,
+    pal: Palette,
+    id: &'static str,
+    current: &str,
+    options: Vec<(&'static str, String)>,
+    select: fn(&mut RepriseApp, &str, &str),
+) -> Stateful<Div> {
+    let display = options
+        .iter()
+        .find(|(key, _)| *key == current)
+        .map_or_else(|| current.to_owned(), |(_, label)| label.clone());
+    let current = current.to_owned();
+    let measured = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<Pixels>::default()));
+    let capture = measured.clone();
+    let trigger = div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .min_w(px(152.0))
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(pal.border))
+        .bg(rgb(pal.card_hover))
+        .hover(move |style| style.border_color(rgb(pal.accent)))
+        .cursor_pointer()
+        .child(display)
+        .child(icon("chevron-down", pal.muted, 12.0))
+        .child(
+            gpui::canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        );
+    click(trigger, cx, move |this, window, cx| {
+        this.open_drop = Some(Dropdown {
+            id,
+            bounds: measured.get(),
+            options: options.clone(),
+            current: current.clone(),
+            select,
+        });
+        this.dropdown_focus.focus(window, cx);
+    })
+}
+
+impl RepriseApp {
+    fn close_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_drop = None;
+        if self.modal.is_some() {
+            self.modal_focus.focus(window, cx);
+        } else {
+            window.blur(cx);
+        }
+    }
+
+    pub fn dropdown_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let menu = self.open_drop.as_ref()?;
+        let pal = self.pal();
+        let (id, select) = (menu.id, menu.select);
+        let rows = menu
+            .options
+            .iter()
+            .enumerate()
+            .map(|(index, (key, label))| {
+                let key = *key;
+                let selected = key == menu.current;
+                let row = div()
+                    .id((id, index))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .h(px(30.0))
+                    .px(px(9.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(if selected { pal.accent_soft } else { pal.card }))
+                    .hover(move |style| style.bg(rgb(pal.card_hover)))
+                    .child(label.clone())
+                    .when(selected, |el| {
+                        el.child(icon("check", pal.accent_text, 13.0))
+                    });
+                click(row, cx, move |this, window, cx| {
+                    select(this, id, key);
+                    this.close_dropdown(window, cx);
+                })
+            });
+        let panel = panel(pal)
+            .min_w(menu.bounds.size.width)
+            .p(px(4.0))
+            .flex()
+            .flex_col()
+            .text_sm()
+            .shadow_lg()
+            .children(rows);
+        let anchored = gpui::anchored()
+            .attach(menu.bounds, gpui::Anchor::BottomLeft)
+            .offset(gpui::point(px(0.0), px(4.0)))
+            .child(swallow(panel));
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .track_focus(&self.dropdown_focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_dropdown(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(anchored);
+        Some(click(layer, cx, |this, window, cx| {
+            this.close_dropdown(window, cx)
+        }))
+    }
+}
+
 pub fn page() -> Div {
     div()
         .flex()
@@ -95,15 +226,6 @@ pub fn source_name(app: &RepriseApp, source: reprise_runtime::sources::Source) -
         Source::Apple => "Apple Music",
         Source::Qobuz => "Qobuz",
         Source::Netease => app.t("source_netease"),
-    }
-}
-
-pub fn source_symbol(source: reprise_runtime::sources::Source) -> &'static str {
-    use reprise_runtime::sources::Source;
-    match source {
-        Source::Apple => "musical-note",
-        Source::Qobuz => "signal",
-        Source::Netease => "cloud",
     }
 }
 

@@ -1,10 +1,9 @@
 //! 设置页：草稿（`editing`）表单，保存写回同一份 `reprise.toml`（合并保留 CLI 键）。
 //! 主题/语言/并发/输出目录/每供应商质量链/模板/cover/lyrics/代理。
 
-use gpui::{Context, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
+use gpui::{Context, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
-use crate::icons::icon;
 use crate::settings::CONFIG_PATH;
 use crate::view_download::{quality_label, sources_capsules};
 use crate::widgets::{self, ChainEdit};
@@ -14,6 +13,12 @@ impl RepriseApp {
     pub fn view_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let theme = self.editing.theme.clone();
+        let family = self.editing.theme_family.clone();
+        let modes: &[&str] = if family == "ayu" {
+            &["dark", "light", "mirage", "system"]
+        } else {
+            &["dark", "light", "system"]
+        };
         let language = self.editing.language.clone();
         let segments = self.editing.concurrency.to_string();
         let tracks = self.editing.song_concurrency.to_string();
@@ -33,11 +38,12 @@ impl RepriseApp {
                     .gap_3()
                     .child(self.dropdown(
                         cx,
-                        "set_theme",
-                        self.t("theme"),
-                        &["dark", "light", "system"],
-                        &theme,
+                        "set_theme_family",
+                        self.t("theme_family"),
+                        &["jetbrains", "jetbrains-islands", "one", "ayu"],
+                        &family,
                     ))
+                    .child(self.dropdown(cx, "set_theme", self.t("theme"), modes, &theme))
                     .child(self.dropdown(
                         cx,
                         "set_lang",
@@ -193,7 +199,7 @@ impl RepriseApp {
         }
     }
 
-    /// 通用下拉：按钮 + 展开列表（open_drop 槽互斥）。
+    /// 通过共享浮层选择设置值。
     fn dropdown(
         &mut self,
         cx: &mut Context<Self>,
@@ -203,67 +209,33 @@ impl RepriseApp {
         current: &str,
     ) -> gpui::Div {
         let pal = self.pal();
-        let mut drop = div()
+        let options = options
+            .iter()
+            .map(|&key| (key, self.option_label(id, key)))
+            .collect();
+        div()
             .flex()
             .flex_col()
             .gap_1()
-            .min_w(px(152.0))
-            .child(div().text_sm().text_color(rgb(pal.muted)).child(label));
-        let display = self.option_label(id, current);
-        let btn = div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px(px(10.0))
-            .py(px(7.0))
-            .rounded_md()
-            .bg(rgb(pal.card_hover))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(pal.border)))
-            .child(display)
-            .child(icon("chevron-down", pal.muted, 12.0));
-        drop = drop.child(widgets::click(btn, cx, move |this, _, _| {
-            this.open_drop = if this.open_drop.as_deref() == Some(id) {
-                None
-            } else {
-                Some(id.into())
-            };
-        }));
-        if self.open_drop.as_deref() == Some(id) {
-            let mut items = div().flex().flex_wrap().gap_1();
-            for (index, opt) in options.iter().enumerate() {
-                let opt = *opt;
-                let label = self.option_label(id, opt);
-                items = items.child(widgets::chip(
-                    (id, index),
-                    label,
-                    opt == current,
-                    pal,
-                    cx,
-                    move |this, _, _| {
-                        apply_dropdown(this, id, opt);
-                        this.open_drop = None;
-                    },
-                ));
-            }
-            drop = drop.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(pal.card))
-                    .rounded_md()
-                    .p(px(4.0))
-                    .child(items),
-            );
-        }
-        drop
+            .child(div().text_sm().text_color(rgb(pal.muted)).child(label))
+            .child(widgets::dropdown(
+                cx,
+                pal,
+                id,
+                current,
+                options,
+                apply_dropdown,
+            ))
     }
 
     fn option_label(&self, id: &str, opt: &str) -> String {
         match (id, opt) {
             ("set_theme", "dark" | "light" | "system") => self.t(opt),
+            ("set_theme", "mirage") => "Mirage",
+            ("set_theme_family", "jetbrains") => "JetBrains",
+            ("set_theme_family", "jetbrains-islands") => "JetBrains Islands",
+            ("set_theme_family", "one") => "One",
+            ("set_theme_family", "ayu") => "Ayu",
             ("set_lang", "zh") => "简体中文",
             ("set_lang", "en") => "English",
             ("set_qobuz_quality", value) => quality_label(value),
@@ -362,6 +334,12 @@ impl RepriseApp {
 
 fn apply_dropdown(this: &mut RepriseApp, id: &str, opt: &str) {
     match id {
+        "set_theme_family" => {
+            this.editing.theme_family = opt.to_owned();
+            if opt != "ayu" && this.editing.theme == "mirage" {
+                this.editing.theme = "dark".into();
+            }
+        }
         "set_theme" => this.editing.theme = opt.to_owned(),
         "set_lang" => this.editing.language = opt.to_owned(),
         "set_conc" => this.editing.concurrency = opt.parse().unwrap_or(4),

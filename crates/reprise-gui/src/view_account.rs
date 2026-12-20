@@ -96,7 +96,7 @@ impl RepriseApp {
             .rounded_lg()
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(pal.card_hover)))
-            .child(widgets::cover(pal, widgets::source_symbol(source), 44.0))
+            .child(crate::branding::provider(source, 44.0))
             .child(
                 div()
                     .flex()

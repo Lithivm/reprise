@@ -11,7 +11,8 @@ pub const CONFIG_PATH: &str = "reprise.toml";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
-    pub theme: String,    // dark | light | system
+    pub theme: String,
+    pub theme_family: String,
     pub language: String, // zh | en
     pub out_dir: String,
     pub proxy: String,
@@ -32,6 +33,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
+            theme_family: "jetbrains-islands".into(),
             language: "zh".into(),
             out_dir: "downloads".into(),
             proxy: String::new(),
@@ -101,6 +103,7 @@ impl Settings {
         }
         if let Some(gui) = doc.get("gui").and_then(|v| v.as_table()) {
             s.theme = str_val(gui, "theme", &s.theme);
+            s.theme_family = str_val(gui, "theme_family", &s.theme_family);
             s.language = str_val(gui, "language", &s.language);
             s.embed_cover = bool_val(gui, "embed_cover", s.embed_cover);
             s.fetch_lyrics = bool_val(gui, "fetch_lyrics", s.fetch_lyrics);
@@ -151,6 +154,10 @@ impl Settings {
             .cloned()
             .unwrap_or_default();
         gui.insert("theme".into(), toml::Value::String(self.theme.clone()));
+        gui.insert(
+            "theme_family".into(),
+            toml::Value::String(self.theme_family.clone()),
+        );
         gui.insert(
             "language".into(),
             toml::Value::String(self.language.clone()),
@@ -212,6 +219,7 @@ mod tests {
         let mut s = Settings::load(&path);
         s.out_dir = "new".into();
         s.theme = "light".into();
+        s.theme_family = "ayu".into();
         s.save(&path).unwrap();
         let doc: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
         let d = doc["defaults"].as_table().unwrap();
@@ -220,6 +228,7 @@ mod tests {
         assert_eq!(d["timeout"].as_integer(), Some(30));
         let g = doc["gui"].as_table().unwrap();
         assert_eq!(g["theme"].as_str(), Some("light"));
+        assert_eq!(g["theme_family"].as_str(), Some("ayu"));
         assert_eq!(g["custom_gui"].as_integer(), Some(1));
         assert!(doc["other"].as_table().unwrap()["keep"].as_bool().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
