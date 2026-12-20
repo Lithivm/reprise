@@ -402,11 +402,15 @@ impl Runtime {
         force_refresh: bool,
     ) -> (Option<String>, Option<String>, Option<String>) {
         if !force_refresh {
-            if let Some(existing) = lock_mutex(&ctx.session_core)
-                .media_user_token
-                .clone()
-                .filter(|value| !value.is_empty())
-            {
+            // 先在显式作用域内取出缓存令牌并放锁：`if let` scrutinee 里的临时
+            // MutexGuard 会活到整个 if-let 体结束，体内再加同一把锁会自死锁。
+            let cached_mut = {
+                let core = lock_mutex(&ctx.session_core);
+                core.media_user_token
+                    .clone()
+                    .filter(|value| !value.is_empty())
+            };
+            if let Some(existing) = cached_mut {
                 let mut dev_tok = {
                     let core = lock_mutex(&ctx.session_core);
                     core.api_token.clone().or_else(|| core.developer_token.clone())
