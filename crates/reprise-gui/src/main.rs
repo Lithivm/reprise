@@ -1192,10 +1192,14 @@ impl RepriseApp {
     /// 无框窗口的自绘标题栏：整条为拖拽区（双击最大化），右侧三个原生窗口控件
     /// （最小化/最大化-还原/关闭）。配合 `TitlebarOptions::appears_transparent`
     /// 隐藏系统标题栏；边缘缩放由 gpui 平台层处理。
-    fn window_titlebar(&self, pal: Palette, maximized: bool) -> gpui::Div {
-        let ctrl = |name: &'static str, area: WindowControlArea, color: u32, hover_bg: u32| {
+    fn window_titlebar(
+        &self,
+        pal: Palette,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let ctrl = |name: &'static str, color: u32, hover_bg: u32| {
             div()
-                .window_control_area(area)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1220,23 +1224,32 @@ impl RepriseApp {
                     .flex_1()
                     .h_full(),
             )
-            .child(ctrl(
-                "window-minimize",
-                WindowControlArea::Min,
-                pal.muted,
-                pal.card_hover,
+            // 三个按钮用普通客户区交互元素，不用 window_control_area：后者被 gpui 当作
+            // 平台非客户区处理，鼠标在按钮间移动时 hover 状态不随重绘更新；客户区元素
+            // 与应用其余控件走同一套 hover 重绘路径。点击改走 on_mouse_down + 窗口 API。
+            .child(widgets::click(
+                ctrl("window-minimize", pal.muted, pal.card_hover),
+                cx,
+                |_this, window, _cx| window.minimize_window(),
             ))
-            .child(ctrl(
-                if maximized {
-                    "window-restore"
-                } else {
-                    "window-maximize"
-                },
-                WindowControlArea::Max,
-                pal.muted,
-                pal.card_hover,
+            .child(widgets::click(
+                ctrl(
+                    if maximized {
+                        "window-restore"
+                    } else {
+                        "window-maximize"
+                    },
+                    pal.muted,
+                    pal.card_hover,
+                ),
+                cx,
+                |_this, window, _cx| window.zoom_window(),
             ))
-            .child(ctrl("x-mark", WindowControlArea::Close, pal.fg, pal.danger))
+            .child(widgets::click(
+                ctrl("x-mark", pal.fg, pal.danger),
+                cx,
+                |_this, window, _cx| window.remove_window(),
+            ))
     }
 }
 
@@ -1356,7 +1369,7 @@ impl Render for RepriseApp {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.window_titlebar(pal, window.is_maximized()))
+            .child(self.window_titlebar(pal, window.is_maximized(), cx))
             .child(content);
         let mut root = div()
             .size_full()
