@@ -54,7 +54,7 @@ impl Default for Settings {
             overwrite: false,
             embed_cover: true,
             fetch_lyrics: true,
-            chain_apple: vec!["lossless".into()],
+            chain_apple: vec!["alac".into()],
             chain_netease: vec!["lossless".into(), "higher".into()],
             chain_qobuz: vec!["best".into()],
         }

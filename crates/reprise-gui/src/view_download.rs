@@ -23,7 +23,9 @@ fn group_hits(results: &[SourceResult]) -> Vec<(GroupKey, Vec<SearchHit>)> {
             hit.artist.trim().to_lowercase(),
         );
         if let Some((_, hits)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
-            hits.push(hit.clone());
+            if !hits.iter().any(|existing| existing.source == hit.source) {
+                hits.push(hit.clone());
+            }
         } else {
             groups.push((key, vec![hit.clone()]));
         }
@@ -361,7 +363,6 @@ impl RepriseApp {
             return div();
         };
         let source = modal.hit.source;
-        let unavailable = source == Source::Apple;
         let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 96.0, cx);
         let (kind_bg, kind_fg) = if modal.hit.kind.is_album() {
             (pal.accent_soft, pal.accent_text)
@@ -414,7 +415,7 @@ impl RepriseApp {
             submit_label,
             pal,
             true,
-            unavailable,
+            false,
             cx,
             |this, window, cx| {
                 if let Some(modal) = this.modal.take() {
@@ -516,15 +517,7 @@ impl RepriseApp {
                     )
                     .child(chain),
             )
-            .child(concurrency)
-            .when(unavailable, |el| {
-                el.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(pal.warn))
-                        .child(self.t("apple_pending")),
-                )
-            });
+            .child(concurrency);
         let panel = widgets::panel(pal)
             .w(px(580.0))
             .max_w_full()
@@ -595,8 +588,11 @@ impl RepriseApp {
 pub fn quality_label(quality: &str) -> &str {
     match quality {
         "best" => "Best",
-        "hires" | "hi_res_lossless" => "Hi-Res",
-        "lossless" => "Lossless",
+        "alac" | "lossless" => "Lossless",
+        "hires" | "hi-res" | "hi_res_lossless" => "Hi-Res",
+        "atmos" => "Atmos",
+        "aac" => "AAC",
+        "auto" => "Auto",
         "cd" => "CD",
         "mp3" => "MP3",
         "exhigh" => "Exhigh",
@@ -608,7 +604,7 @@ pub fn quality_label(quality: &str) -> &str {
 
 pub fn sources_capsules(source: Source) -> Vec<&'static str> {
     match source {
-        Source::Apple => vec!["lossless", "hi_res_lossless"],
+        Source::Apple => vec!["alac", "hi-res", "atmos", "aac", "auto"],
         Source::Qobuz => vec!["best", "hires", "cd", "mp3"],
         Source::Netease => vec!["lossless", "hires", "exhigh", "higher", "standard"],
     }
@@ -657,6 +653,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2, 1]
         );
+    }
+
+    #[test]
+    fn duplicate_hits_from_same_source_collapse_to_one_provider_row() {
+        let results = [SourceResult {
+            source: Source::Apple,
+            hits: vec![
+                hit(Source::Apple, "Same Song", "Artist"),
+                hit(Source::Apple, "same song", " artist "),
+            ],
+            error: None,
+        }];
+        let groups = group_hits(&results);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].1.len(), 1);
     }
 
     #[test]

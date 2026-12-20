@@ -44,9 +44,11 @@ use settings::{CONFIG_PATH, Settings};
 
 use reprise_net::{HttpAll, HttpGet, UreqClient};
 use reprise_runtime::orchestrate::{
-    self, DownloadJob, NeteaseJob, NeteaseOptions, ProgressEvent, ProgressFn, QobuzJob,
+    self, AppleJob, DownloadJob, NeteaseJob, NeteaseOptions, ProgressEvent, ProgressFn, QobuzJob,
     QobuzOptions, QobuzTarget,
 };
+use reprise_runtime::run::RunOptions;
+use reprise_runtime::runtime::{CreateOptions, Runtime};
 use reprise_runtime::sources::Source;
 use reprise_runtime::sources::naming::NamingTemplates;
 use reprise_runtime::sources::netease::client::QrState;
@@ -74,9 +76,18 @@ pub const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Settings, "tab_settings", "cog-6-tooth"),
 ];
 
-/// 队列任务的可重建参数（Apple 入队待账户接线，本刀不含）。
+/// 队列任务的可重建参数（Apple / Qobuz / 网易云）。
 #[derive(Clone)]
 pub enum JobParams {
+    Apple {
+        url: String,
+        quality: String,
+        quality_priority: Option<String>,
+        out_dir: String,
+        embed_cover: bool,
+        fetch_lyrics: bool,
+        concurrency: u32,
+    },
     Qobuz {
         target: QobuzTarget,
         quality: String,
@@ -469,6 +480,34 @@ impl RepriseApp {
         let s = &self.settings;
         let concurrency = u32::from(concurrency.max(1));
         let params = match hit.source {
+            Source::Apple => {
+                let chain = apple_chain_priority(chain);
+                let quality = chain.first().cloned().unwrap_or_else(|| "alac".into());
+                let url = hit
+                    .url
+                    .clone()
+                    .filter(|url| !url.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "https://music.apple.com/{}/{}",
+                            if hit.kind.is_album() { "album" } else { "song" },
+                            hit.source_id
+                        )
+                    });
+                JobParams::Apple {
+                    url,
+                    quality,
+                    quality_priority: if chain.is_empty() {
+                        None
+                    } else {
+                        Some(chain.join(","))
+                    },
+                    out_dir: s.out_dir.clone(),
+                    embed_cover: s.embed_cover,
+                    fetch_lyrics: s.fetch_lyrics,
+                    concurrency,
+                }
+            }
             Source::Qobuz => {
                 let target = if hit.kind.is_album() {
                     QobuzTarget::Album(hit.source_id.clone())
@@ -503,8 +542,6 @@ impl RepriseApp {
                 write_lyrics: s.fetch_lyrics,
                 concurrency,
             },
-            // Apple 排队待账户页接线（需登录会话）。
-            Source::Apple => return,
         };
         let label = format!("{} — {}", hit.title, hit.artist);
         let idx = self.queue.len();
@@ -789,6 +826,34 @@ fn detect_image_format(bytes: &[u8]) -> Option<gpui::ImageFormat> {
     }
 }
 
+fn apple_chain_priority(chain: &[String]) -> Vec<String> {
+    let mut mapped = Vec::new();
+    for raw in chain {
+        let value = match raw.trim().to_lowercase().as_str() {
+            "" => continue,
+            "lossless" | "alac" => "alac",
+            "hi_res_lossless" | "hi-res" | "hires" => "hi-res",
+            "atmos" => "atmos",
+            "ac3" => "ac3",
+            "aac" | "mp3" => "aac",
+            "auto" | "best" => "auto",
+            other => {
+                if !mapped.iter().any(|existing| existing == other) {
+                    mapped.push(other.to_owned());
+                }
+                continue;
+            }
+        };
+        if !mapped.iter().any(|existing| existing == value) {
+            mapped.push(value.to_owned());
+        }
+    }
+    if mapped.is_empty() {
+        mapped.push("alac".to_owned());
+    }
+    mapped
+}
+
 pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
     std::thread::spawn(move || {
         let progress: ProgressFn = {
@@ -799,6 +864,54 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
         };
         let http: Arc<dyn HttpAll> = Arc::new(UreqClient::new());
         let outcome = match params {
+            JobParams::Apple {
+                url,
+                quality,
+                quality_priority,
+                out_dir,
+                embed_cover,
+                fetch_lyrics,
+                concurrency,
+            } => {
+                let runtime = match Runtime::create_with(
+                    STATE_DIR,
+                    &CreateOptions {
+                        http: Some(http.clone()),
+                        store_state: Some(STATE_DIR),
+                        backend: "port",
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = tx.send(UiEvent::Done {
+                            idx,
+                            files: Vec::new(),
+                            errors: vec![error.to_string()],
+                            skipped: 0,
+                        });
+                        return;
+                    }
+                };
+                orchestrate::download(
+                    DownloadJob::Apple(AppleJob {
+                        runtime,
+                        urls: vec![url.clone()],
+                        options: RunOptions {
+                            url,
+                            quality,
+                            quality_priority,
+                            out: Some(out_dir),
+                            store_state: Some(STATE_DIR.to_owned()),
+                            embed_artwork: embed_cover,
+                            fetch_lyrics,
+                            song_concurrency: concurrency,
+                            ..Default::default()
+                        },
+                    }),
+                    Some(progress),
+                )
+            }
             JobParams::Qobuz {
                 target,
                 quality,
@@ -1064,6 +1177,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_apple_chain_aliases() {
+        let chain = vec![
+            "lossless".to_owned(),
+            "hi_res_lossless".to_owned(),
+            "alac".to_owned(),
+            "empty".to_owned(),
+        ];
+        assert_eq!(
+            apple_chain_priority(&chain),
+            vec!["alac".to_owned(), "hi-res".to_owned(), "empty".to_owned()]
+        );
+        assert_eq!(apple_chain_priority(&[]), vec!["alac".to_owned()]);
+    }
 
     #[test]
     fn cover_urls_request_larger_images() {

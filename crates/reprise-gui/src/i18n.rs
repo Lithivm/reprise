@@ -98,7 +98,6 @@ fn zh(key: &str) -> &'static str {
         "modal_download_album" => "整专下载",
         "kind_track" => "单曲",
         "kind_album" => "专辑",
-        "apple_pending" => "此版本暂不支持将 Apple Music 结果加入下载队列。",
         "workspace" => "工作区",
         "source_netease" => "网易云音乐",
         "download_subtitle" => "搜索歌曲或粘贴链接，比较不同平台的版本。",
@@ -210,7 +209,6 @@ fn en(key: &str) -> &'static str {
         "modal_download_album" => "Download album",
         "kind_track" => "Song",
         "kind_album" => "Album",
-        "apple_pending" => "This version cannot add Apple Music results to the download queue.",
         "workspace" => "WORKSPACE",
         "source_netease" => "NetEase Cloud Music",
         "download_subtitle" => {
