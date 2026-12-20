@@ -128,6 +128,7 @@ CLI 设计原则（先定接口再实现）：
 - [ ] GUI 冒烟测试
 
 ### 阶段 8：端到端集成与收尾
+- [x] **gpui 工具链探针（2026-12-20 实测）**：crates.io `gpui`+`gpui_platform` 0.3.0，依赖声明 `default-features=false, features=["font-kit"]`（`windows-manifest` 被 gpui_platform 强制开启，embed-resource 需 windres+gcc）；**stable ≥1.100**（`trim_prefix` 1.100 稳定化；rust-std 必须与 rustc 同版本，半残工具链会报 `core compiled by an incompatible version` 等怪错）；Windows SDK 10.0.18362 提供 `fxc.exe`（用 `GPUI_FXC_PATH` 指定）；WinLibs mingw64 提供 windres/gcc（资源编译需 gcc 在 PATH）。windows-gnu 下 check/build/链接/开窗口冒烟全过。
 - [x] **lib 错误文案与 CLI 界面文案英化**（中文注释保留；测试夹具与开发者向消息不动；GUI 中英 chrome 文案阶段 7 建）
 - [x] **前置调研（已完成）**：登录与 Apple ID 风控 —— hiro 是唯一完整登录参照（kotone 纯格式层无登录；AppleMusicDecrypt VM + 公共 JWT 不可复用）。hiro 首次登录靠「登录自举」（空 store 目录 + email → 现场供应 ADI）。风控结论：Apple 锁是**临时、非永久封禁**，与登录频率/IP/设备相关；reprised 的 ADI 供应方式较像真实 Android 设备，风险中低。**缓解**：优先备用 Apple ID、可信网络登录、避开 VPN/异常 IP、低请求量、不快速反复登录。**登录一律用户亲自操作**（agent 不经手密码）；状态目录不提交 git。
   - 已知：AppleMusicDecrypt 登录态**不可复用**（账号在 QEMU VM qcow2 里 + 下载用页面抠的公共 JWT + Widevine，与 reprised 的 SAP/ADI 设备身份 + session 不兼容）。
