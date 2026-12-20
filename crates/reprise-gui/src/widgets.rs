@@ -2,14 +2,110 @@
 //! 图标按钮（tooltip/禁用态）、toggle chip、质量链拖拽编辑器、tooltip 视图。
 
 use gpui::{
-    div, prelude::*, px, rgb, size, AnyView, Context, Div, ElementId, Half, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window,
+    AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, size,
 };
 
+use crate::RepriseApp;
 use crate::icons::icon;
 use crate::theme::Palette;
-use crate::RepriseApp;
+
+pub fn page() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .gap_4()
+        .p(px(24.0))
+}
+
+pub fn page_header(pal: Palette, title: &'static str, subtitle: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_shrink_0()
+        .child(
+            div()
+                .text_size(px(30.0))
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(title),
+        )
+        .child(div().text_sm().text_color(rgb(pal.muted)).child(subtitle))
+}
+
+pub fn panel(pal: Palette) -> Div {
+    div()
+        .bg(rgb(pal.card))
+        .border_1()
+        .border_color(rgb(pal.border))
+        .rounded_xl()
+        .min_w_0()
+}
+
+pub fn scroll(id: &'static str) -> Stateful<Div> {
+    div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll()
+}
+
+pub fn empty(pal: Palette, symbol: &'static str, title: &'static str, hint: &'static str) -> Div {
+    panel(pal)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .gap_2()
+        .p(px(28.0))
+        .min_h(px(168.0))
+        .child(cover(pal, symbol, 46.0))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .child(div().text_sm().text_color(rgb(pal.muted)).child(hint))
+}
+
+pub fn cover(pal: Palette, symbol: &'static str, edge: f32) -> Div {
+    div()
+        .size(px(edge))
+        .flex_shrink_0()
+        .rounded_lg()
+        .bg(rgb(pal.accent_soft))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(symbol, pal.accent_text, edge * 0.47))
+}
+
+pub fn badge(bg: u32, fg: u32, label: impl Into<SharedString>) -> Div {
+    div()
+        .flex_shrink_0()
+        .rounded_full()
+        .px(px(9.0))
+        .py(px(3.0))
+        .text_size(px(12.0))
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .child(label.into())
+}
+
+pub fn source_name(app: &RepriseApp, source: reprise_runtime::sources::Source) -> &'static str {
+    use reprise_runtime::sources::Source;
+    match source {
+        Source::Apple => "Apple Music",
+        Source::Qobuz => "Qobuz",
+        Source::Netease => app.t("source_netease"),
+    }
+}
+
+pub fn source_symbol(source: reprise_runtime::sources::Source) -> &'static str {
+    use reprise_runtime::sources::Source;
+    match source {
+        Source::Apple => "musical-note",
+        Source::Qobuz => "signal",
+        Source::Netease => "cloud",
+    }
+}
 
 /// 统一点击语义：执行 handler → 阻止冒泡 → 标脏重绘（不依赖根节点的兜底监听）。
 pub fn click<T: 'static, E: InteractiveElement>(
@@ -60,7 +156,13 @@ pub fn attach_tooltip<E: InteractiveElement + StatefulInteractiveElement>(
     pal: Palette,
 ) -> E {
     let text: SharedString = text.into();
-    el.tooltip(move |_, cx| -> AnyView { cx.new(|_| TooltipView { text: text.clone(), pal }).into() })
+    el.tooltip(move |_, cx| -> AnyView {
+        cx.new(|_| TooltipView {
+            text: text.clone(),
+            pal,
+        })
+        .into()
+    })
 }
 
 /// 纯图标动作按钮（可带 tooltip / primary / 禁用态）。
@@ -74,10 +176,10 @@ pub fn icon_button(
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
 ) -> Stateful<Div> {
-    let (bg, fg) = if primary {
+    let (bg, fg) = if disabled {
+        (pal.card_hover, pal.muted)
+    } else if primary {
         (pal.accent, pal.accent_fg)
-    } else if disabled {
-        (pal.card, pal.muted)
     } else {
         (pal.card_hover, pal.fg)
     };
@@ -86,16 +188,30 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded_md()
+        .size(px(36.0))
+        .flex_shrink_0()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(if primary && !disabled {
+            pal.accent
+        } else {
+            pal.border
+        }))
         .bg(rgb(bg))
         .child(icon(icon_name, fg, 16.0));
     btn = attach_tooltip(btn, tooltip, pal);
     if disabled {
         btn
     } else {
-        click(btn.hover(move |s| s.bg(rgb(pal.border))).cursor_pointer(), cx, handler)
+        click(
+            btn.hover(move |s| {
+                s.bg(rgb(if primary { pal.accent } else { pal.border }))
+                    .border_color(rgb(pal.accent))
+            })
+            .cursor_pointer(),
+            cx,
+            handler,
+        )
     }
 }
 
@@ -110,14 +226,27 @@ pub fn chip(
 ) -> Stateful<Div> {
     let el = div()
         .id(id)
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded_md()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px(px(11.0))
+        .py(px(5.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if active { pal.accent_text } else { pal.border }))
+        .text_sm()
         .cursor_pointer()
-        .bg(rgb(if active { pal.accent } else { pal.card }))
-        .text_color(rgb(if active { pal.accent_fg } else { pal.fg }))
+        .bg(rgb(if active { pal.accent_soft } else { pal.card }))
+        .text_color(rgb(if active { pal.accent_text } else { pal.muted }))
+        .when(active, |el| el.child(icon("check", pal.accent_text, 12.0)))
         .child(label.into())
-        .hover(move |s| s.bg(rgb(if active { pal.accent } else { pal.card_hover })));
+        .hover(move |s| {
+            s.bg(rgb(if active {
+                pal.accent_soft
+            } else {
+                pal.card_hover
+            }))
+        });
     click(el, cx, handler)
 }
 
@@ -157,7 +286,11 @@ pub fn apply_chain_edit(chain: &mut Vec<String>, edit: ChainEdit, options: &[&'s
             }
         }
         ChainEdit::Add => {
-            if let Some(q) = options.iter().copied().find(|q| !chain.iter().any(|c| c == *q)) {
+            if let Some(q) = options
+                .iter()
+                .copied()
+                .find(|q| !chain.iter().any(|c| c == *q))
+            {
                 chain.push(q.to_owned());
             }
         }
@@ -287,17 +420,12 @@ pub fn chain_editor<T: 'static>(
         el
     };
     caps = caps.child(add);
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(caps)
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(pal.muted))
-                .child(SharedString::from(t_hint)),
-        )
+    div().flex().flex_col().gap_1().child(caps).child(
+        div()
+            .text_sm()
+            .text_color(rgb(pal.muted))
+            .child(SharedString::from(t_hint)),
+    )
 }
 
 #[cfg(test)]

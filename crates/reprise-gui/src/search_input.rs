@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
     point, prelude::*, px, relative, rgb, rgba, size,
@@ -33,6 +33,29 @@ actions!(
         Quit,
     ]
 );
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some("TextInput");
+    let [select_all, paste, copy, cut] = if cfg!(target_os = "macos") {
+        ["cmd-a", "cmd-v", "cmd-c", "cmd-x"]
+    } else {
+        ["ctrl-a", "ctrl-v", "ctrl-c", "ctrl-x"]
+    };
+    cx.bind_keys([
+        KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("left", Left, context),
+        KeyBinding::new("right", Right, context),
+        KeyBinding::new("shift-left", SelectLeft, context),
+        KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("home", Home, context),
+        KeyBinding::new("end", End, context),
+        KeyBinding::new(select_all, SelectAll, context),
+        KeyBinding::new(paste, Paste, context),
+        KeyBinding::new(copy, Copy, context),
+        KeyBinding::new(cut, Cut, context),
+    ]);
+}
 
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -77,6 +100,10 @@ impl TextInput {
     /// 当前输入内容。
     pub fn content(&self) -> String {
         self.content.to_string()
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
     }
 
     /// 预填内容（设置页初始化用）。
@@ -193,14 +220,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.style.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.style.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -238,7 +265,8 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.content
+            .floor_char_boundary(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -307,7 +335,6 @@ impl TextInput {
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
             .unwrap_or(self.content.len())
     }
-
 }
 
 impl EntityInputHandler for TextInput {
@@ -546,7 +573,10 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color): (SharedString, gpui::Hsla) = if display_content.is_empty() {
-            (input.placeholder.clone(), rgb(input.style.placeholder).into())
+            (
+                input.placeholder.clone(),
+                rgb(input.style.placeholder).into(),
+            )
         } else {
             (display_content, rgb(input.style.fg).into())
         };
@@ -703,6 +733,7 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .px(px(8.0))
             .py(px(6.0))
+            .overflow_hidden()
             .rounded_md()
             .border_1()
             .border_color(rgb(border))
@@ -723,4 +754,3 @@ impl Focusable for TextInput {
         self.focus_handle.clone()
     }
 }
-

@@ -9,9 +9,9 @@ use std::path::Path;
 
 pub const CONFIG_PATH: &str = "reprise.toml";
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
-    pub theme: String, // dark | light | system
+    pub theme: String,    // dark | light | system
     pub language: String, // zh | en
     pub out_dir: String,
     pub proxy: String,
@@ -62,7 +62,10 @@ fn bool_val(table: &toml::Table, key: &str, fallback: bool) -> bool {
 }
 
 fn num_val(table: &toml::Table, key: &str, fallback: u32) -> u32 {
-    table.get(key).and_then(|v| v.as_integer()).unwrap_or(fallback as i64) as u32
+    table
+        .get(key)
+        .and_then(|v| v.as_integer())
+        .unwrap_or(fallback as i64) as u32
 }
 
 fn str_list(table: &toml::Table, key: &str, fallback: Vec<String>) -> Vec<String> {
@@ -123,13 +126,22 @@ impl Settings {
             .unwrap_or_default();
         defaults.insert("out".into(), toml::Value::String(self.out_dir.clone()));
         defaults.insert("proxy".into(), toml::Value::String(self.proxy.clone()));
-        defaults.insert("concurrency".into(), toml::Value::Integer(self.concurrency as i64));
+        defaults.insert(
+            "concurrency".into(),
+            toml::Value::Integer(self.concurrency as i64),
+        );
         defaults.insert(
             "song_concurrency".into(),
             toml::Value::Integer(self.song_concurrency as i64),
         );
-        defaults.insert("name_template".into(), toml::Value::String(self.name_template.clone()));
-        defaults.insert("dir_template".into(), toml::Value::String(self.dir_template.clone()));
+        defaults.insert(
+            "name_template".into(),
+            toml::Value::String(self.name_template.clone()),
+        );
+        defaults.insert(
+            "dir_template".into(),
+            toml::Value::String(self.dir_template.clone()),
+        );
         defaults.insert("overwrite".into(), toml::Value::Boolean(self.overwrite));
         doc.insert("defaults".into(), toml::Value::Table(defaults));
 
@@ -139,20 +151,41 @@ impl Settings {
             .cloned()
             .unwrap_or_default();
         gui.insert("theme".into(), toml::Value::String(self.theme.clone()));
-        gui.insert("language".into(), toml::Value::String(self.language.clone()));
+        gui.insert(
+            "language".into(),
+            toml::Value::String(self.language.clone()),
+        );
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
-        gui.insert("fetch_lyrics".into(), toml::Value::Boolean(self.fetch_lyrics));
+        gui.insert(
+            "fetch_lyrics".into(),
+            toml::Value::Boolean(self.fetch_lyrics),
+        );
         gui.insert(
             "chain_apple".into(),
-            toml::Value::Array(self.chain_apple.iter().map(|v| toml::Value::String(v.clone())).collect()),
+            toml::Value::Array(
+                self.chain_apple
+                    .iter()
+                    .map(|v| toml::Value::String(v.clone()))
+                    .collect(),
+            ),
         );
         gui.insert(
             "chain_netease".into(),
-            toml::Value::Array(self.chain_netease.iter().map(|v| toml::Value::String(v.clone())).collect()),
+            toml::Value::Array(
+                self.chain_netease
+                    .iter()
+                    .map(|v| toml::Value::String(v.clone()))
+                    .collect(),
+            ),
         );
         gui.insert(
             "chain_qobuz".into(),
-            toml::Value::Array(self.chain_qobuz.iter().map(|v| toml::Value::String(v.clone())).collect()),
+            toml::Value::Array(
+                self.chain_qobuz
+                    .iter()
+                    .map(|v| toml::Value::String(v.clone()))
+                    .collect(),
+            ),
         );
         doc.insert("gui".into(), toml::Value::Table(gui));
 

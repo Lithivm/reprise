@@ -1,318 +1,350 @@
-//! 下载页：搜索 + 源开关 + 分组卡片瀑布流 + 居中下载模态。
-//!
-//! 卡片第一层 = 封面占位 + 标题/艺术家 + 源数徽标；点击就地展开各源行
-//! （左=源名，右=格式胶囊）；点源行弹模态（临时质量链 + 并发 + 下载）。
+//! 下载页：跨源搜索、分列结果与下载设置弹窗。
 
-use gpui::{div, px, rgb, rgba, prelude::*, Context, ParentElement, SharedString, Styled};
+use gpui::{Context, Div, FontWeight, KeyDownEvent, div, prelude::*, px, rgb, rgba};
+use reprise_runtime::sources::{
+    Source,
+    search::{SearchHit, SourceResult},
+};
 
-use crate::widgets::{self, ChainEdit};
-use crate::{ModalState, RepriseApp};
-use reprise_runtime::sources::Source;
+use crate::{ModalState, RepriseApp, Tab, icons::icon, widgets};
+
+pub(crate) const PROVIDERS: [Source; 3] = [Source::Apple, Source::Qobuz, Source::Netease];
+
+type GroupKey = (String, String);
+
+fn group_hits(results: &[SourceResult]) -> Vec<(GroupKey, Vec<&SearchHit>)> {
+    let mut groups: Vec<(GroupKey, Vec<&SearchHit>)> = Vec::new();
+    for hit in results.iter().flat_map(|result| &result.hits) {
+        let key = (
+            hit.title.trim().to_lowercase(),
+            hit.artist.trim().to_lowercase(),
+        );
+        if let Some((_, hits)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
+            hits.push(hit);
+        } else {
+            groups.push((key, vec![hit]));
+        }
+    }
+    groups
+}
 
 impl RepriseApp {
-    pub fn view_download(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_download(&mut self, content_width: f32, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
-        let search_btn = widgets::icon_button(
+        let can_search = self.sources.contains(&true);
+        let search = widgets::icon_button(
             "search-btn",
             "magnifying-glass",
             self.t("search"),
             pal,
-            false,
-            false,
+            true,
+            self.searching || !can_search,
             cx,
             |this, _, cx| this.start_search(cx),
         );
-        let mut chips = div().flex().flex_row().gap_2().items_center().child(
-            div().text_sm().text_color(rgb(pal.muted)).child(SharedString::from(self.t("sources"))),
+        let mut sources = div().flex().flex_wrap().gap_2().items_center().child(
+            div()
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(self.t("sources")),
         );
-        for (i, name) in ["Apple", "Qobuz", "网易云"].iter().enumerate() {
-            let active = self.sources[i];
-            chips = chips.child(widgets::chip(
-                ("src-chip", i),
-                *name,
-                active,
+        for (index, source) in PROVIDERS.into_iter().enumerate() {
+            sources = sources.child(widgets::chip(
+                ("search-source", index),
+                widgets::source_name(self, source),
+                self.sources[index],
                 pal,
                 cx,
-                move |this, _, _| this.sources[i] = !this.sources[i],
+                move |this, _, _| this.sources[index] = !this.sources[index],
             ));
         }
-
-        let body: gpui::Div = if self.searching {
-            div()
-                .p(px(8.0))
-                .text_color(rgb(pal.muted))
-                .child(SharedString::from(self.t("searching")))
-        } else if self.results.is_empty() {
-            div()
-                .p(px(8.0))
-                .text_color(rgb(pal.muted))
-                .child(SharedString::from(self.t("search_empty")))
-        } else {
-            self.render_cards(cx)
-        };
-
-        div()
-            .flex_1()
-            .min_w_0()
+        let controls = widgets::panel(pal)
             .flex()
             .flex_col()
             .gap_3()
             .p(px(16.0))
+            .flex_shrink_0()
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .gap_2()
                     .items_center()
-                    .child(div().flex_1().child(self.input.clone()))
-                    .child(search_btn),
+                    .gap_2()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" && !this.input.read(cx).is_composing() {
+                            this.start_search(cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .child(search),
             )
-            .child(chips)
-            .child(
-                div()
-                    .id("download-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .child(body),
+            .child(sources)
+            .when(!can_search, |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.warn))
+                        .child(self.t("search_select_source")),
+                )
+            });
+        let body = if self.searching {
+            widgets::empty(
+                pal,
+                "arrow-path",
+                self.t("searching"),
+                self.t("searching_hint"),
             )
+        } else if self.search_gen == 0 {
+            widgets::empty(
+                pal,
+                "musical-note",
+                self.t("search_ready"),
+                self.t("search_empty"),
+            )
+        } else {
+            self.render_cards(content_width, cx)
+        };
+        widgets::page()
+            .child(widgets::page_header(
+                pal,
+                self.t("tab_download"),
+                self.t("download_subtitle"),
+            ))
+            .child(controls)
+            .child(widgets::scroll("download-scroll").child(body))
     }
 
-    /// 分组卡片瀑布流 + 展开的源行。
-    fn render_cards(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_cards(&self, content_width: f32, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
-        // 跨源按 (title, artist) 归组。
-        let mut groups: Vec<(String, String, Vec<reprise_runtime::sources::search::SearchHit>)> =
-            Vec::new();
-        for sr in &self.results {
-            for hit in &sr.hits {
-                let key = format!(
-                    "{}|{}",
-                    hit.title.trim().to_lowercase(),
-                    hit.artist.trim().to_lowercase()
+        let groups = group_hits(&self.results);
+        let mut area = div().flex().flex_col().gap_3().pb(px(12.0));
+        for result in &self.results {
+            if let Some(error) = &result.error {
+                area = area.child(
+                    widgets::panel(pal)
+                        .bg(rgb(pal.danger_bg))
+                        .p(px(12.0))
+                        .text_sm()
+                        .text_color(rgb(pal.danger))
+                        .child(format!(
+                            "{} · {error}",
+                            widgets::source_name(self, result.source)
+                        )),
                 );
-                match groups.iter_mut().find(|(k, _, _)| *k == key) {
-                    Some((_, _, hits)) => hits.push(hit.clone()),
-                    None => groups.push((key, hit.title.clone(), vec![hit.clone()])),
-                }
             }
         }
-        // 源错误条。
-        let errors: Vec<String> = self
-            .results
-            .iter()
-            .filter_map(|sr| sr.error.as_ref().map(|e| format!("{}: {e}", sr.source)))
-            .collect();
-
-        let src_count_label = self.t("sources");
-        let cards = div().flex().flex_col().gap_2().children(groups.iter().map(|(key, title, hits)| {
-            let expanded = self.expanded.as_deref() == Some(key.as_str());
-            let mut card = div()
+        if groups.is_empty() {
+            return area.child(widgets::empty(
+                pal,
+                "magnifying-glass",
+                self.t("no_results"),
+                self.t("search_retry_hint"),
+            ));
+        }
+        area = area.child(
+            div()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .p(px(8.0))
-                .rounded_md()
-                .bg(rgb(pal.card))
-                .cursor_pointer();
-            let artist = hits.first().map(|h| h.artist.clone()).unwrap_or_default();
-            let initial = title.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
-            let head = div()
-                .flex()
-                .flex_row()
-                .gap_2()
                 .items_center()
+                .gap_2()
                 .child(
                     div()
-                        .w(px(48.0))
-                        .h(px(48.0))
-                        .rounded_md()
-                        .bg(rgb(pal.card_hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(SharedString::from(initial)),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("search_results")),
                 )
-                .child(div().flex().flex_col().child(SharedString::from(title.clone())).child(
-                    div().text_sm().text_color(rgb(pal.muted)).child(SharedString::from(artist)),
-                ))
-                .child(
+                .child(widgets::badge(
+                    pal.accent_soft,
+                    pal.accent_text,
+                    groups.len().to_string(),
+                )),
+        );
+        let column_count = if content_width >= 740.0 { 2 } else { 1 };
+        let mut columns: Vec<Vec<Div>> = (0..column_count).map(|_| Vec::new()).collect();
+        for (index, (key, hits)) in groups.into_iter().enumerate() {
+            columns[index % column_count].push(self.result_card(index, key, &hits, cx));
+        }
+        area.child(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .children(columns.into_iter().map(|cards| {
                     div()
-                        .px(px(8.0))
-                        .rounded_full()
-                        .bg(rgb(pal.card_hover))
-                        .text_sm()
-                        .child(SharedString::from(format!("{} {}", hits.len(), src_count_label))),
-                );
-            card = card.child(head);
-            if expanded {
-                let rows = div().flex().flex_col().gap_1().children(hits.iter().map(|hit| {
-                    let mut capsules = div().flex().flex_row().gap_1();
-                    for q in sources_capsules(hit.source) {
-                        capsules = capsules.child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(2.0))
-                                .rounded_full()
-                                .bg(rgb(pal.card_hover))
-                                .text_sm()
-                                .child(q),
-                        );
-                    }
-                    let row = div()
                         .flex()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded_md()
-                        .bg(rgb(pal.bg))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(pal.card_hover)))
-                        .child(div().child(hit.source.to_string()))
-                        .child(capsules);
-                    let hit = hit.clone();
-                    // 源行点击打开模态并阻止冒泡，避免同时收起卡片。
-                    widgets::click(row, cx, move |this, _, _| {
-                        let chain = match hit.source {
-                            Source::Apple => this.settings.chain_apple.clone(),
-                            Source::Qobuz => this.settings.chain_qobuz.clone(),
-                            Source::Netease => this.settings.chain_netease.clone(),
-                        };
-                        this.open_drop = None;
-                        this.modal = Some(ModalState {
-                            hit: hit.clone(),
-                            chain,
-                            concurrency: this.settings.concurrency.clamp(1, 8) as u8,
-                        });
-                    })
-                }));
-                card = card.child(rows);
-            }
-            let key = key.clone();
-            card = widgets::click(card, cx, move |this, _, _| {
-                this.expanded = if this.expanded.as_deref() == Some(key.as_str()) {
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .children(cards)
+                })),
+        )
+    }
+
+    fn result_card(
+        &self,
+        index: usize,
+        key: GroupKey,
+        hits: &[&SearchHit],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pal = self.pal();
+        let first = hits[0];
+        let expanded = self.expanded.as_ref() == Some(&key);
+        let providers = PROVIDERS
+            .iter()
+            .filter(|&&source| hits.iter().any(|hit| hit.source == source))
+            .count();
+        let headline = div()
+            .id(("result", index))
+            .flex()
+            .items_center()
+            .gap_3()
+            .p(px(12.0))
+            .rounded_lg()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(pal.card_hover)))
+            .child(widgets::cover(pal, "musical-note", 52.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(first.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(first.artist.clone()),
+                    ),
+            )
+            .child(widgets::badge(
+                pal.accent_soft,
+                pal.accent_text,
+                format!("{providers} {}", self.t("source_count")),
+            ))
+            .child(icon(
+                if expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                pal.muted,
+                14.0,
+            ));
+        let mut card = widgets::panel(pal)
+            .border_color(rgb(if expanded {
+                pal.accent_text
+            } else {
+                pal.border
+            }))
+            .child(widgets::click(headline, cx, move |this, _, _| {
+                this.expanded = if this.expanded.as_ref() == Some(&key) {
                     None
                 } else {
                     Some(key.clone())
                 };
+            }));
+        if expanded {
+            let rows = hits.iter().enumerate().map(|(row_index, hit)| {
+                let source = hit.source;
+                let row = div()
+                    .id(("provider-row", row_index))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p(px(8.0))
+                    .rounded_lg()
+                    .bg(rgb(pal.bg))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(pal.card_hover)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .child(icon(widgets::source_symbol(source), pal.accent_text, 16.0))
+                            .child(widgets::source_name(self, source)),
+                    )
+                    .child(div().flex().flex_wrap().gap_1().children(
+                        sources_capsules(source).into_iter().map(|quality| {
+                            widgets::badge(pal.card_hover, pal.muted, quality_label(quality))
+                        }),
+                    ));
+                let hit = (*hit).clone();
+                widgets::click(row, cx, move |this, window, cx| {
+                    let chain = match source {
+                        Source::Apple => &this.settings.chain_apple,
+                        Source::Qobuz => &this.settings.chain_qobuz,
+                        Source::Netease => &this.settings.chain_netease,
+                    };
+                    this.open_drop = None;
+                    this.modal = Some(ModalState {
+                        hit: hit.clone(),
+                        chain: chain.clone(),
+                        concurrency: this.settings.song_concurrency.clamp(1, 8) as u8,
+                    });
+                    this.modal_focus.focus(window, cx);
+                })
             });
-            card
-        }));
-
-        let err_bar = if errors.is_empty() {
-            div()
-        } else {
-            div()
-                .text_sm()
-                .text_color(rgb(pal.danger))
-                .child(errors.join(" · "))
-        };
-
-        div().flex().flex_col().gap_2().child(err_bar).child(cards)
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px(px(10.0))
+                    .pb(px(10.0))
+                    .children(rows),
+            );
+        }
+        card
     }
 
-    /// 居中模态：大封面占位 + 信息 + 临时拖拽质量链 + 并发下拉 + 下载按钮。
-    pub fn render_modal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn dismiss_modal(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.open_drop = None;
+        window.blur(cx);
+    }
+
+    pub fn render_modal(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let Some(modal) = self.modal.as_ref() else {
             return div();
         };
-        let (source, title, artist, album, chain, concurrency) = (
-            modal.hit.source,
-            modal.hit.title.clone(),
-            modal.hit.artist.clone(),
-            modal.hit.album.clone(),
-            modal.chain.clone(),
-            modal.concurrency,
-        );
-        let initial = title.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
-        let chain_editor = widgets::chain_editor(
+        let source = modal.hit.source;
+        let unavailable = source == Source::Apple;
+        let chain = widgets::chain_editor(
             cx,
             pal,
             "modal-chain",
-            &chain,
-            self.t("chain_hint"),
-            move |this, edit: ChainEdit| {
-                let Some(m) = this.modal.as_mut() else { return };
-                let opts = sources_capsules(m.hit.source);
-                widgets::apply_chain_edit(&mut m.chain, edit, &opts);
-            },
-        );
-
-        // 并发下拉 1–8。
-        let mut drop = div().flex().flex_col().gap_1();
-        let drop_btn = div()
-            .id("modal-conc-btn")
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded_md()
-            .bg(rgb(pal.card_hover))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(pal.border)))
-            .child(format!("{concurrency}"));
-        drop = drop.child(widgets::click(drop_btn, cx, |this, _, _| {
-            this.open_drop = if this.open_drop.as_deref() == Some("modal_conc") {
-                None
+            &modal.chain,
+            self.t(if source == Source::Qobuz {
+                "qobuz_chain_hint"
             } else {
-                Some("modal_conc".into())
-            };
-        }));
-        if self.open_drop.as_deref() == Some("modal_conc") {
-            let mut items = div().flex().flex_col();
-            for n in 1u8..=8 {
-                let item = div()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(pal.card_hover)))
-                    .child(format!("{n}"));
-                items = items.child(widgets::click(item, cx, move |this, _, _| {
-                    if let Some(m) = this.modal.as_mut() {
-                        m.concurrency = n;
-                    }
-                    this.open_drop = None;
-                }));
-            }
-            drop = drop.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(pal.card))
-                    .rounded_md()
-                    .p(px(4.0))
-                    .child(items),
-            );
-        }
-
-        let apple_disabled = source == Source::Apple;
-        let download_btn = widgets::icon_button(
-            "modal-download",
-            "arrow-down-tray",
-            self.t("modal_download"),
-            pal,
-            true,
-            apple_disabled,
-            cx,
-            |this, _, _| {
-                // Apple 入队未接线：不关模态、不入队。
-                if let Some(m) = this.modal.as_ref() {
-                    if m.hit.source == Source::Apple {
-                        return;
-                    }
-                }
-                if let Some(m) = this.modal.take() {
-                    let hit = m.hit.clone();
-                    let chain = m.chain.clone();
-                    this.open_drop = None;
-                    this.queue_hit(&hit, &chain, m.concurrency);
+                "chain_hint"
+            }),
+            |this: &mut Self, edit| {
+                if let Some(modal) = this.modal.as_mut() {
+                    widgets::apply_chain_edit(
+                        &mut modal.chain,
+                        edit,
+                        &sources_capsules(modal.hit.source),
+                    );
                 }
             },
         );
-        let close_btn = widgets::icon_button(
+        let close = widgets::icon_button(
             "modal-close",
             "x-mark",
             self.t("close"),
@@ -320,97 +352,268 @@ impl RepriseApp {
             false,
             false,
             cx,
-            |this, _, _| {
-                this.modal = None;
-                this.open_drop = None;
+            |this, window, cx| this.dismiss_modal(window, cx),
+        );
+        let submit = widgets::icon_button(
+            "modal-download",
+            "arrow-down-tray",
+            self.t("modal_download"),
+            pal,
+            true,
+            unavailable,
+            cx,
+            |this, window, cx| {
+                if let Some(modal) = this.modal.take() {
+                    this.open_drop = None;
+                    this.queue_hit(&modal.hit, &modal.chain, modal.concurrency);
+                    this.tab = Tab::Queue;
+                    window.blur(cx);
+                }
             },
         );
-        let apple_hint = if apple_disabled {
-            div()
-                .text_sm()
-                .text_color(rgb(pal.warn))
-                .child(SharedString::from(self.t("apple_pending")))
-        } else {
-            div()
-        };
-
-        let card = div()
-            .w(px(680.0))
-            .max_w_full()
+        let cover = div()
             .flex()
-            .flex_row()
-            .gap_3()
-            .p(px(16.0))
+            .items_center()
+            .gap_4()
+            .p(px(14.0))
             .rounded_lg()
-            .bg(rgb(pal.card))
+            .bg(rgb(pal.bg))
+            .child(widgets::cover(pal, "musical-note", 96.0))
             .child(
                 div()
-                    .w(px(160.0))
-                    .h(px(160.0))
-                    .flex_shrink_0()
-                    .rounded_md()
-                    .bg(rgb(pal.card_hover))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(SharedString::from(initial)),
-            )
+                    .flex_col()
+                    .items_start()
+                    .min_w_0()
+                    .gap_1()
+                    .child(widgets::badge(
+                        pal.accent_soft,
+                        pal.accent_text,
+                        widgets::source_name(self, source),
+                    ))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(modal.hit.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(modal.hit.artist.clone()),
+                    )
+                    .when(!modal.hit.album.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(pal.muted))
+                                .child(modal.hit.album.clone()),
+                        )
+                    }),
+            );
+        let open = self.open_drop.as_deref() == Some("modal-concurrency");
+        let trigger = div()
+            .id("modal-concurrency-trigger")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded_md()
+            .bg(rgb(pal.card_hover))
+            .cursor_pointer()
+            .child(modal.concurrency.to_string())
+            .child(icon("chevron-down", pal.muted, 12.0));
+        let mut concurrency = div().flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_sm()
+                .child(self.t("song_concurrency"))
+                .child(widgets::click(trigger, cx, move |this, _, _| {
+                    this.open_drop = (!open).then(|| "modal-concurrency".into());
+                })),
+        );
+        if open {
+            concurrency = concurrency.child(div().flex().flex_wrap().gap_1().children(
+                (1u8..=8).map(|value| {
+                    widgets::chip(
+                        ("modal-concurrency", usize::from(value)),
+                        value.to_string(),
+                        value == modal.concurrency,
+                        pal,
+                        cx,
+                        move |this, _, _| {
+                            if let Some(modal) = this.modal.as_mut() {
+                                modal.concurrency = value;
+                            }
+                            this.open_drop = None;
+                        },
+                    )
+                }),
+            ));
+        }
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .px(px(20.0))
+            .py(px(4.0))
+            .child(cover)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_lg().child(SharedString::from(title)))
-                    .child(div().text_color(rgb(pal.muted)).child(SharedString::from(artist)))
-                    .child(div().text_sm().text_color(rgb(pal.muted)).child(SharedString::from(album)))
-                    .child(div().text_sm().child(SharedString::from(self.t("modal_chain"))))
-                    .child(chain_editor)
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(SharedString::from(self.t("modal_concurrency"))),
-                            )
-                            .child(drop),
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("modal_chain")),
                     )
-                    .child(apple_hint)
+                    .child(chain),
+            )
+            .child(concurrency)
+            .when(unavailable, |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.warn))
+                        .child(self.t("apple_pending")),
+                )
+            });
+        let panel = widgets::panel(pal)
+            .w(px(580.0))
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p(px(20.0))
+                    .flex_shrink_0()
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(download_btn)
-                            .child(close_btn),
-                    ),
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.t("modal_title")),
+                    )
+                    .child(close),
+            )
+            .child(
+                div()
+                    .id("modal-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .px(px(20.0))
+                    .py(px(14.0))
+                    .flex_shrink_0()
+                    .child(submit),
             );
-
         let overlay = div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
+            .p(px(24.0))
             .bg(rgba(pal.overlay))
-            .child(widgets::swallow(card));
-        widgets::click(overlay, cx, |this, _, _| {
-            this.modal = None;
-            this.open_drop = None;
+            .occlude()
+            .track_focus(&self.modal_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if this.open_drop.is_some() {
+                        this.open_drop = None;
+                    } else {
+                        this.dismiss_modal(window, cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(widgets::swallow(panel));
+        widgets::click(overlay, cx, |this, window, cx| {
+            this.dismiss_modal(window, cx)
         })
     }
 }
 
-/// 各源格式胶囊选项（展示/链编辑用；Qobuz 后端仅单 quality，链取首项）。
+pub fn quality_label(quality: &str) -> &str {
+    match quality {
+        "best" => "Best",
+        "hires" | "hi_res_lossless" => "Hi-Res",
+        "lossless" => "Lossless",
+        "cd" => "CD",
+        "mp3" => "MP3",
+        "exhigh" => "Exhigh",
+        "higher" => "Higher",
+        "standard" => "Standard",
+        _ => quality,
+    }
+}
+
 pub fn sources_capsules(source: Source) -> Vec<&'static str> {
     match source {
         Source::Apple => vec!["lossless", "hi_res_lossless"],
         Source::Qobuz => vec!["best", "hires", "cd", "mp3"],
         Source::Netease => vec!["lossless", "hires", "exhigh", "higher", "standard"],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(source: Source, title: &str, artist: &str) -> SearchHit {
+        SearchHit {
+            source,
+            title: title.into(),
+            artist: artist.into(),
+            source_id: "1".into(),
+            album: String::new(),
+            duration_ms: None,
+            url: None,
+        }
+    }
+
+    #[test]
+    fn groups_across_sources_without_merging_delimiter_collisions() {
+        let results = [
+            SourceResult {
+                source: Source::Apple,
+                hits: vec![hit(Source::Apple, " A|B ", "C")],
+                error: None,
+            },
+            SourceResult {
+                source: Source::Qobuz,
+                hits: vec![
+                    hit(Source::Qobuz, "a|b", " c "),
+                    hit(Source::Qobuz, "a", "b|c"),
+                ],
+                error: None,
+            },
+        ];
+        let groups = group_hits(&results);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(_, hits)| hits.len())
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
     }
 }

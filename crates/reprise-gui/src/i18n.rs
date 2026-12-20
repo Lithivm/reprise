@@ -23,11 +23,7 @@ impl Lang {
 }
 
 pub fn t(lang: Lang, key: &str) -> &'static str {
-    if lang == Lang::Zh {
-        zh(key)
-    } else {
-        en(key)
-    }
+    if lang == Lang::Zh { zh(key) } else { en(key) }
 }
 
 fn zh(key: &str) -> &'static str {
@@ -98,7 +94,38 @@ fn zh(key: &str) -> &'static str {
         "modal_chain" => "格式偏好（临时）",
         "modal_concurrency" => "并发",
         "modal_download" => "下载",
-        "apple_pending" => "Apple 入队待账户页接线",
+        "apple_pending" => "此版本暂不支持将 Apple Music 结果加入下载队列。",
+        "workspace" => "工作区",
+        "source_netease" => "网易云音乐",
+        "download_subtitle" => "搜索歌曲或粘贴链接，比较不同平台的版本。",
+        "search_ready" => "查找音乐",
+        "searching_hint" => "正在查询所选平台，请稍候。",
+        "search_retry_hint" => "试试其他关键词，或切换搜索源。",
+        "search_select_source" => "请至少选择一个搜索源。",
+        "search_results" => "搜索结果",
+        "source_count" => "个来源",
+        "qobuz_chain_hint" => "Qobuz 仅使用第一项音质；拖动可更改首选项。",
+        "queue_subtitle" => "查看下载任务状态、进度与文件位置。",
+        "queue_empty_hint" => "在下载页选择歌曲和平台后，任务会显示在这里。",
+        "account_subtitle" => "管理各平台的登录状态，并测试连接。",
+        "account_apple" => "邮箱、密码与双重认证",
+        "account_qobuz" => "邮箱与密码",
+        "account_netease" => "使用手机客户端扫码登录",
+        "account_working" => "处理中",
+        "logs_subtitle" => "查看最近 500 条运行记录与错误详情。",
+        "log_level" => "级别",
+        "log_all" => "全部",
+        "log_empty_hint" => "应用产生运行记录后会显示在这里。",
+        "log_filter_empty" => "没有符合当前级别的记录。",
+        "settings_subtitle" => "设置界面、下载默认值和各平台的音质偏好。",
+        "appearance_group" => "外观",
+        "appearance_hint" => "保存后应用主题和界面语言。",
+        "files_group" => "文件与元数据",
+        "files_hint" => "配置输出位置、命名及文件写入选项。",
+        "transfer_group" => "连接与并发",
+        "transfer_hint" => "分别设置段级与曲目级并发；不同平台使用适用的设置。",
+        "quality_hint" => "Apple Music 和网易云按顺序匹配；Qobuz 选择一个音质。",
+        "settings_save_hint" => "保存后写入 reprise.toml。",
         "conn_ok" => "连接正常",
         "conn_fail" => "连接失败",
         "login_ok" => "登录成功",
@@ -175,7 +202,46 @@ fn en(key: &str) -> &'static str {
         "modal_chain" => "Format preference (temporary)",
         "modal_concurrency" => "Concurrency",
         "modal_download" => "Download",
-        "apple_pending" => "Apple queueing pending account wiring",
+        "apple_pending" => "This version cannot add Apple Music results to the download queue.",
+        "workspace" => "WORKSPACE",
+        "source_netease" => "NetEase Cloud Music",
+        "download_subtitle" => {
+            "Search for music or paste a link to compare versions across providers."
+        }
+        "search_ready" => "Find music",
+        "searching_hint" => "Waiting for the selected providers to respond.",
+        "search_retry_hint" => "Try a different query or select other providers.",
+        "search_select_source" => "Select at least one provider to search.",
+        "search_results" => "Search results",
+        "source_count" => "sources",
+        "qobuz_chain_hint" => {
+            "Qobuz uses only the first quality. Drag to change your first choice."
+        }
+        "queue_subtitle" => "Check download status and progress, or open completed files.",
+        "queue_empty_hint" => "Choose a track and provider on the Download page to add a task.",
+        "account_subtitle" => "Manage provider sessions and test connections.",
+        "account_apple" => "Email, password and two-factor authentication",
+        "account_qobuz" => "Email and password",
+        "account_netease" => "Scan a QR code with the mobile app",
+        "account_working" => "Working",
+        "logs_subtitle" => "Inspect the latest 500 log records and error details.",
+        "log_level" => "Level",
+        "log_all" => "All",
+        "log_empty_hint" => "Log records will appear here as the app runs.",
+        "log_filter_empty" => "No records match the selected level.",
+        "settings_subtitle" => {
+            "Set your appearance, download defaults and provider quality preferences."
+        }
+        "appearance_group" => "Appearance",
+        "appearance_hint" => "Save to apply the theme and interface language.",
+        "files_group" => "Files and metadata",
+        "files_hint" => "Choose where files go, how they are named and what to write.",
+        "transfer_group" => "Connection and concurrency",
+        "transfer_hint" => {
+            "Segment and track concurrency are configured separately. Providers use the applicable setting."
+        }
+        "quality_hint" => "Apple Music and NetEase match in order. Qobuz uses a single quality.",
+        "settings_save_hint" => "Save to write changes to reprise.toml.",
         "conn_ok" => "Connection OK",
         "conn_fail" => "Connection failed",
         "login_ok" => "Login OK",

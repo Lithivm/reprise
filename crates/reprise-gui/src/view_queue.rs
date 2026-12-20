@@ -1,149 +1,240 @@
-//! 队列页：横条瀑布卡。左=信息，右=进度条+自适应速度；右上=打开文件位置；
-//! 失败卡变色+原地重试。**不做暂停/继续**（编排层无取消令牌）。
+//! 队列页：横向状态卡、进度、失败重试与输出位置。
 
-use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
-use crate::widgets;
-use crate::{ItemStatus, RepriseApp};
+use crate::{ItemStatus, RepriseApp, Tab, fmt_speed, widgets};
 
 impl RepriseApp {
-    pub fn view_queue(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_queue(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
+        let mut page = widgets::page().child(widgets::page_header(
+            pal,
+            self.t("tab_queue"),
+            self.t("queue_subtitle"),
+        ));
         if self.queue.is_empty() {
-            return div()
-                .flex_1()
-                .p(px(16.0))
-                .text_color(rgb(pal.muted))
-                .child(SharedString::from(self.t("queue_empty")));
+            let go = widgets::icon_button(
+                "queue-browse",
+                "magnifying-glass",
+                self.t("tab_download"),
+                pal,
+                true,
+                false,
+                cx,
+                |this, _, _| {
+                    this.tab = Tab::Download;
+                    this.open_drop = None;
+                },
+            );
+            return page.child(
+                widgets::empty(
+                    pal,
+                    "queue-list",
+                    self.t("queue_empty"),
+                    self.t("queue_empty_hint"),
+                )
+                .child(go),
+            );
         }
-        let mut rows = div().flex().flex_col().gap_2();
-        for idx in 0..self.queue.len() {
-            let card = self.render_queue_card(idx, cx);
-            rows = rows.child(card);
+        let mut summary = div().flex().flex_wrap().gap_2();
+        for (status, label, color) in [
+            (ItemStatus::Running, "running", pal.accent_text),
+            (ItemStatus::Done, "done", pal.ok),
+            (ItemStatus::Failed, "failed", pal.danger),
+        ] {
+            let count = self
+                .queue
+                .iter()
+                .filter(|item| item.status == status)
+                .count();
+            summary = summary.child(widgets::badge(
+                pal.card_hover,
+                color,
+                format!("{} · {count}", self.t(label)),
+            ));
         }
-        div()
-            .flex_1()
-            .min_w_0()
+        page = page.child(summary);
+        let rows = div()
             .flex()
             .flex_col()
-            .p(px(16.0))
-            .child(
-                div()
-                    .id("queue-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(rows),
-            )
+            .gap_2()
+            .pb(px(8.0))
+            .children((0..self.queue.len()).map(|index| self.render_queue_card(index, cx)));
+        page.child(widgets::scroll("queue-scroll").child(rows))
     }
 
-    fn render_queue_card(&mut self, idx: usize, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_queue_card(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
-        let item = &self.queue[idx];
-        let pct = if item.bytes_total > 0 {
-            (item.bytes_done as f64 / item.bytes_total as f64).min(1.0)
-        } else {
-            0.0
-        };
-        let status_text = match item.status {
-            ItemStatus::Running => {
-                let speed = if item.speed_bps > 0.0 {
-                    format!("{} · ", crate::fmt_speed(item.speed_bps))
-                } else {
-                    String::new()
-                };
-                format!("{}{}%", speed, (pct * 100.0) as u32)
-            }
-            ItemStatus::Done => match item.out_paths.first() {
-                Some(path) => format!("{} → {}", self.t("done"), path),
-                None => self.t("done").to_owned(),
-            },
-            ItemStatus::Failed => {
-                format!("{}: {}", self.t("failed"), item.error.clone().unwrap_or_default())
-            }
-        };
-        let bar_color = match item.status {
-            ItemStatus::Failed => pal.danger,
-            ItemStatus::Done => pal.ok,
-            ItemStatus::Running => pal.bar,
-        };
-        let has_path = item.status == ItemStatus::Done && !item.out_paths.is_empty();
-        let path = item.out_paths.first().cloned().unwrap_or_default();
+        let item = &self.queue[index];
         let failed = item.status == ItemStatus::Failed;
-        let label = format!("{} · {}", item.source, item.label);
-
-        let mut right = div().flex().flex_row().gap_2().items_center().flex_shrink_0();
-        if has_path {
-            right = right.child(widgets::icon_button(
-                ("queue-open", idx),
+        let (status, color, fraction) = match item.status {
+            ItemStatus::Running => (
+                "running",
+                pal.bar,
+                progress_fraction(item.bytes_done, item.bytes_total),
+            ),
+            ItemStatus::Done => (
+                if item.error.is_some() {
+                    "skipped"
+                } else {
+                    "done"
+                },
+                pal.ok,
+                Some(1.0),
+            ),
+            ItemStatus::Failed => (
+                "failed",
+                pal.danger,
+                progress_fraction(item.bytes_done, item.bytes_total),
+            ),
+        };
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .flex_1()
+            .min_w(px(160.0))
+            .child(widgets::cover(
+                pal,
+                widgets::source_symbol(item.source),
+                42.0,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(item.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(widgets::source_name(self, item.source)),
+                    ),
+            );
+        let mut actions = div().flex().flex_shrink_0().gap_2();
+        if let Some(path) = item.out_paths.first().cloned() {
+            actions = actions.child(widgets::icon_button(
+                ("queue-open", index),
                 "folder-open",
                 self.t("open_loc"),
                 pal,
                 false,
                 false,
                 cx,
-                move |_, _, _| RepriseApp::open_location(&path),
+                move |_, _, _| Self::open_location(&path),
             ));
         }
         if failed {
-            right = right.child(widgets::icon_button(
-                ("queue-retry", idx),
+            actions = actions.child(widgets::icon_button(
+                ("queue-retry", index),
                 "arrow-path",
                 self.t("retry"),
                 pal,
                 false,
                 false,
                 cx,
-                move |this, _, _| this.retry_item(idx),
+                move |this, _, _| this.retry_item(index),
             ));
         }
-
-        div()
+        let progress_label = if item.status == ItemStatus::Running {
+            let percentage = fraction.map(|value| format!("{}%", (value * 100.0) as u32));
+            let speed = fmt_speed(item.speed_bps);
+            percentage
+                .into_iter()
+                .chain((!speed.is_empty()).then_some(speed))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            String::new()
+        };
+        let progress = div()
             .flex()
-            .flex_row()
-            .flex_wrap()
+            .flex_col()
+            .flex_1()
+            .min_w(px(134.0))
             .gap_2()
-            .items_center()
-            .justify_between()
-            .p(px(8.0))
-            .rounded_md()
-            .bg(rgb(if failed { pal.danger_bg } else { pal.card }))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().child(SharedString::from(label)))
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(widgets::badge(pal.card_hover, color, self.t(status)))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(240.0))
-                                    .h(px(8.0))
-                                    .rounded_full()
-                                    .bg(rgb(pal.card_hover))
-                                    .child(
-                                        div()
-                                            .h(px(8.0))
-                                            .rounded_full()
-                                            .w(px((240.0 * pct) as f32))
-                                            .bg(rgb(bar_color)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(pal.muted))
-                                    .child(SharedString::from(status_text)),
-                            ),
+                            .text_size(px(12.0))
+                            .text_color(rgb(pal.muted))
+                            .child(progress_label),
                     ),
             )
-            .child(right)
+            .child(
+                div()
+                    .h(px(5.0))
+                    .rounded_full()
+                    .bg(rgb(pal.card_hover))
+                    .child(
+                        div()
+                            .w(relative(fraction.unwrap_or(0.0)))
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    ),
+            );
+        let detail = if failed {
+            item.error.as_ref()
+        } else {
+            item.out_paths.first()
+        };
+        widgets::panel(pal)
+            .when(failed, |el| {
+                el.bg(rgb(pal.danger_bg)).border_color(rgb(pal.danger))
+            })
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(title)
+                    .child(progress)
+                    .child(actions),
+            )
+            .when_some(detail, |el, text| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .whitespace_normal()
+                        .text_color(rgb(if failed { pal.danger } else { pal.muted }))
+                        .child(text.clone()),
+                )
+            })
+    }
+}
+
+fn progress_fraction(done: u64, total: u64) -> Option<f32> {
+    (total > 0).then(|| (done as f64 / total as f64).min(1.0) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_preserves_unknown_total_and_clamps_overflow() {
+        assert_eq!(progress_fraction(100, 0), None);
+        assert_eq!(progress_fraction(25, 100), Some(0.25));
+        assert_eq!(progress_fraction(101, 100), Some(1.0));
     }
 }

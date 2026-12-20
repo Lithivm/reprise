@@ -32,27 +32,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, px, rgb, size, prelude::*, App, Bounds, Context, Entity, IntoElement, ParentElement,
-    Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    App, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use i18n::Lang;
 use search_input::TextInput;
-use settings::{Settings, CONFIG_PATH};
+use settings::{CONFIG_PATH, Settings};
 
 use reprise_net::{HttpAll, UreqClient};
 use reprise_runtime::orchestrate::{
     self, DownloadJob, NeteaseJob, NeteaseOptions, ProgressEvent, ProgressFn, QobuzJob,
     QobuzOptions, QobuzTarget,
 };
+use reprise_runtime::sources::Source;
 use reprise_runtime::sources::naming::NamingTemplates;
+use reprise_runtime::sources::netease::client::QrState;
 use reprise_runtime::sources::netease::link::ResourceKind;
 use reprise_runtime::sources::netease::session::Session;
 use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient};
-use reprise_runtime::sources::netease::client::QrState;
 use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession};
 use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceResult};
-use reprise_runtime::sources::Source;
 
 /// 左侧 tab 顺序即定稿顺序。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,8 +170,14 @@ pub struct AccountState {
 
 /// worker 线程 → UI 的事件。
 pub enum UiEvent {
-    SearchDone { generation: u64, results: Vec<SourceResult> },
-    Progress { idx: usize, event: ProgressEvent },
+    SearchDone {
+        generation: u64,
+        results: Vec<SourceResult>,
+    },
+    Progress {
+        idx: usize,
+        event: ProgressEvent,
+    },
     Done {
         idx: usize,
         files: Vec<String>,
@@ -179,16 +185,30 @@ pub enum UiEvent {
         skipped: usize,
     },
     /// 账户操作结果（idx = 源序号 0 Apple / 1 Qobuz / 2 网易云）。
-    AcctMsg { idx: usize, kind: AcctMsgKind, detail: Option<String> },
+    AcctMsg {
+        idx: usize,
+        kind: AcctMsgKind,
+        detail: Option<String>,
+    },
     /// 网易云 QR 状态轮询更新。
-    QrStatus { generation: u64, status: QrStatus },
+    QrStatus {
+        generation: u64,
+        status: QrStatus,
+    },
     /// 网易云 QR 初始化（key + 模块矩阵）。
-    QrInit { generation: u64, key: String, width: usize, cells: Vec<bool> },
+    QrInit {
+        generation: u64,
+        key: String,
+        width: usize,
+        cells: Vec<bool>,
+    },
 }
 
 /// 全局状态（阶段 7）。
 pub struct RepriseApp {
     pub tab: Tab,
+    appearance: gpui::WindowAppearance,
+    modal_focus: gpui::FocusHandle,
     pub input: Entity<TextInput>,
     /// [Apple, Qobuz, 网易云] 搜索源开关。
     pub sources: [bool; 3],
@@ -197,7 +217,7 @@ pub struct RepriseApp {
     pub search_gen: u64,
     pub results: Vec<SourceResult>,
     /// 展开的结果卡片（分组键）。
-    pub expanded: Option<String>,
+    pub expanded: Option<(String, String)>,
     pub queue: Vec<QueueItem>,
     pub events_rx: Receiver<UiEvent>,
     pub events_tx: Sender<UiEvent>,
@@ -213,6 +233,7 @@ pub struct RepriseApp {
     pub edit_dir_tpl: Entity<TextInput>,
     /// 日志缓冲（ring，最多 500 行）。
     pub logs: Vec<reprise_net::log::LogRecord>,
+    pub log_filter: view_logs::LogFilter,
     pub modal: Option<ModalState>,
     pub acct: AccountState,
     /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
@@ -223,7 +244,7 @@ pub struct RepriseApp {
 }
 
 impl RepriseApp {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = mpsc::channel();
         let (log_tx, log_rx) = mpsc::channel();
         reprise_net::log::add_log_sink(Arc::new(move |line| {
@@ -232,6 +253,8 @@ impl RepriseApp {
         let settings = Settings::load(Path::new(CONFIG_PATH));
         let mut app = Self {
             tab: Tab::Download,
+            appearance: window.appearance(),
+            modal_focus: cx.focus_handle(),
             input: cx.new(|cx| TextInput::new(cx)),
             sources: [true, true, true],
             searching: false,
@@ -245,11 +268,28 @@ impl RepriseApp {
             settings: settings.clone(),
             editing: settings.clone(),
             settings_saved: None,
-            edit_out: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.out_dir); t }),
-            edit_proxy: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.proxy); t }),
-            edit_name_tpl: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.name_template); t }),
-            edit_dir_tpl: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.dir_template); t }),
+            edit_out: cx.new(|cx| {
+                let mut t = TextInput::new(cx);
+                t.set_content(&settings.out_dir);
+                t
+            }),
+            edit_proxy: cx.new(|cx| {
+                let mut t = TextInput::new(cx);
+                t.set_content(&settings.proxy);
+                t
+            }),
+            edit_name_tpl: cx.new(|cx| {
+                let mut t = TextInput::new(cx);
+                t.set_content(&settings.name_template);
+                t
+            }),
+            edit_dir_tpl: cx.new(|cx| {
+                let mut t = TextInput::new(cx);
+                t.set_content(&settings.dir_template);
+                t
+            }),
             logs: Vec::new(),
+            log_filter: view_logs::LogFilter::All,
             modal: None,
             acct: AccountState {
                 expanded: [false, false, false],
@@ -268,6 +308,22 @@ impl RepriseApp {
             open_drop: None,
         };
         app.refresh_input_styles(cx);
+        for field in [
+            &app.edit_out,
+            &app.edit_proxy,
+            &app.edit_name_tpl,
+            &app.edit_dir_tpl,
+        ] {
+            cx.observe(field, |_, _, cx| cx.notify()).detach();
+        }
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.appearance = window.appearance();
+            if this.settings.theme == "system" {
+                this.refresh_input_styles(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         app
     }
 
@@ -293,7 +349,9 @@ impl RepriseApp {
             (self.acct.qobuz_email.clone(), false),
             (self.acct.qobuz_pwd.clone(), true),
         ] {
-            entity.update(cx, |t, _| t.set_style(if is_masked { masked } else { normal }));
+            entity.update(cx, |t, _| {
+                t.set_style(if is_masked { masked } else { normal })
+            });
         }
     }
 
@@ -312,12 +370,12 @@ impl RepriseApp {
         i18n::t(self.lang(), key)
     }
     pub fn pal(&self) -> Palette {
-        Palette::for_theme(&self.settings.theme)
+        Palette::resolve(&self.settings.theme, self.appearance)
     }
 
     pub fn start_search(&mut self, cx: &mut Context<Self>) {
         let query = self.input.update(cx, |t, _| t.content());
-        if query.trim().is_empty() {
+        if self.searching || query.trim().is_empty() || !self.sources.contains(&true) {
             return;
         }
         self.searching = true;
@@ -336,10 +394,6 @@ impl RepriseApp {
         if self.sources[2] {
             sources.push(Source::Netease);
         }
-        if sources.is_empty() {
-            self.searching = false;
-            return;
-        }
 
         let http: Arc<dyn HttpAll> = Arc::new(UreqClient::new());
         let qobuz = qobuz_client(http.clone());
@@ -355,12 +409,12 @@ impl RepriseApp {
                 &query,
                 qobuz.as_ref(),
                 Some(&netease),
-                &SearchOptions {
-                    limit: 30,
-                    sources,
-                },
+                &SearchOptions { limit: 30, sources },
             );
-            let _ = tx.send(UiEvent::SearchDone { generation, results });
+            let _ = tx.send(UiEvent::SearchDone {
+                generation,
+                results,
+            });
         });
     }
 
@@ -431,7 +485,10 @@ impl RepriseApp {
 
     pub fn apply(&mut self, event: UiEvent, _cx: &mut Context<Self>) {
         match event {
-            UiEvent::SearchDone { generation, results } => {
+            UiEvent::SearchDone {
+                generation,
+                results,
+            } => {
                 if generation != self.search_gen {
                     return;
                 }
@@ -504,11 +561,19 @@ impl RepriseApp {
                     self.qr_polling = false;
                 }
                 if status == QrStatus::Confirmed {
-                    self.acct.status[2] = Some(AcctMsg { kind: AcctMsgKind::QrLoggedIn, detail: None });
+                    self.acct.status[2] = Some(AcctMsg {
+                        kind: AcctMsgKind::QrLoggedIn,
+                        detail: None,
+                    });
                     self.acct.busy[2] = false;
                 }
             }
-            UiEvent::QrInit { generation, key, width, cells } => {
+            UiEvent::QrInit {
+                generation,
+                key,
+                width,
+                cells,
+            } => {
                 if generation != self.qr_gen {
                     return;
                 }
@@ -543,7 +608,10 @@ impl RepriseApp {
                             let _ = client.session().save(Path::new(STATE_DIR));
                         }
                         let stop = matches!(qs, QrStatus::Confirmed | QrStatus::Expired);
-                        let _ = tx.send(UiEvent::QrStatus { generation, status: qs });
+                        let _ = tx.send(UiEvent::QrStatus {
+                            generation,
+                            status: qs,
+                        });
                         if stop {
                             break;
                         }
@@ -556,7 +624,10 @@ impl RepriseApp {
     /// 打开文件所在目录（Windows explorer）。
     pub fn open_location(path: &str) {
         let dir = Path::new(path);
-        let dir = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(dir);
+        let dir = dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(dir);
         let _ = Command::new("explorer").arg(dir).spawn();
     }
 }
@@ -621,7 +692,10 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                     let _ = tx.send(UiEvent::Done {
                         idx,
                         files: Vec::new(),
-                        errors: vec!["Qobuz app credentials missing (QOBUZ_APP_ID/QOBUZ_APP_SECRET)".to_owned()],
+                        errors: vec![
+                            "Qobuz app credentials missing (QOBUZ_APP_ID/QOBUZ_APP_SECRET)"
+                                .to_owned(),
+                        ],
                         skipped: 0,
                     });
                     return;
@@ -689,7 +763,11 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
             Ok(o) => {
                 let _ = tx.send(UiEvent::Done {
                     idx,
-                    files: o.files.iter().map(|f| f.path.display().to_string()).collect(),
+                    files: o
+                        .files
+                        .iter()
+                        .map(|f| f.path.display().to_string())
+                        .collect(),
                     errors: o.failed.iter().map(|f| f.error.clone()).collect(),
                     skipped: o.skipped.len(),
                 });
@@ -742,39 +820,83 @@ impl Render for RepriseApp {
         let mut tab_bar = div()
             .flex()
             .flex_col()
-            .w(px(160.0))
+            .w(px(184.0))
             .flex_shrink_0()
             .h_full()
-            .p(px(8.0))
-            .gap_2()
+            .px(px(14.0))
+            .py(px(20.0))
+            .gap_1()
+            .bg(rgb(pal.sidebar))
             .border_r_1()
-            .border_color(rgb(pal.border));
+            .border_color(rgb(pal.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb(px(22.0))
+                    .child(widgets::cover(pal, "musical-note", 34.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("reprise"),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .pb(px(5.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("workspace")),
+            );
+        let active_jobs = self
+            .queue
+            .iter()
+            .filter(|item| item.status == ItemStatus::Running)
+            .count();
         for (t, label, icon) in TABS {
             let active = t == self.tab;
-            let fg = if active { pal.fg } else { pal.muted };
+            let fg = if active { pal.accent_text } else { pal.muted };
             let item = div()
+                .id(("nav", t as usize))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .px(px(10.0))
-                .py(px(6.0))
-                .rounded_md()
+                .h(px(42.0))
+                .rounded_lg()
                 .cursor_pointer()
-                .bg(rgb(if active { pal.card_hover } else { pal.bg }))
+                .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
                 .text_color(rgb(fg))
-                .hover(move |s| s.bg(rgb(pal.card_hover)))
-                .child(crate::icons::icon(icon, fg, 16.0))
-                .child(SharedString::from(self.t(label)));
-            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
+                .hover(move |s| {
+                    s.bg(rgb(if active {
+                        pal.accent_soft
+                    } else {
+                        pal.card_hover
+                    }))
+                })
+                .child(crate::icons::icon(icon, fg, 18.0))
+                .child(div().flex_1().child(self.t(label)))
+                .when(t == Tab::Queue && active_jobs > 0, |el| {
+                    el.child(widgets::badge(
+                        pal.card,
+                        pal.accent_text,
+                        active_jobs.to_string(),
+                    ))
+                });
+            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, _| {
                 this.tab = t;
-                reprise_net::log::get_logger("gui").info(&format!("ui click tab {}", t as u8));
-                cx.notify();
+                this.open_drop = None;
             }));
         }
 
         let content = match self.tab {
-            Tab::Download => self.view_download(cx),
+            Tab::Download => {
+                self.view_download(f32::from(window.viewport_size().width) - 232.0, cx)
+            }
             Tab::Queue => self.view_queue(cx),
             Tab::Account => self.view_account(cx),
             Tab::Logs => self.view_logs(cx),
@@ -798,17 +920,19 @@ impl Render for RepriseApp {
 
 fn main() {
     application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        search_input::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(680.), px(460.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("reprised".into()),
+                    title: Some("reprise".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(RepriseApp::new),
+            |window, cx| cx.new(|cx| RepriseApp::new(window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

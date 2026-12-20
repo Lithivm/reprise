@@ -53,29 +53,31 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 
 | 文件 | 职责 |
 | --- | --- |
-| `main.rs` | 全局状态根 `RepriseApp`：Tab/QueueItem/ModalState/AccountState/UiEvent、`spawn_worker`、主题 Palette |
+| `main.rs` | 全局状态根 `RepriseApp`、工作区侧栏、窗口外观和 worker 事件泵 |
 | `view_download.rs` | 搜索 + 源 chips + 跨源分组卡片 + 居中模态（临时音质链、并发下拉） |
 | `view_queue.rs` | 横排卡片：进度条、自适应速度、完成打开位置、失败重试 |
 | `view_account.rs` | 三源可展开卡：Apple 邮箱/密码/2FA、Qobuz 账密、网易云窗内二维码轮询；测试连接 |
-| `view_logs.rs` | 日志列表（ring 500）+ 清空；按级别着色 |
+| `view_logs.rs` | 日志列表（ring 500）、按级别筛选与着色、清空 |
 | `view_settings.rs` | 草稿表单（editing）→ 保存 `reprise.toml` |
 | `icons.rs` | Heroicons outline（MIT）24×24 inline SVG，`icon(name, color, size)` |
 | `i18n.rs` | `Lang::{Zh,En}` + `t()`；未知 key 返回空串 |
 | `settings.rs` | `reprise.toml` 读写：标准键进 `[defaults]`，GUI 私有进 `[gui]`，保留未知段 |
 | `search_input.rs` | 移植 gpui 示例 `examples/input.rs`（Apache-2.0，截断至 TextInput impl） |
+| `theme.rs` / `widgets.rs` | 统一调色板、页面骨架、状态徽标、空状态、图标按钮和拖拽胶囊 |
 
 ### 视觉系统
 
-- **Palette**：dark/light 两套；`system` 暂回退 dark。
+- **Palette**：深色和浅色共享墨绿／薄荷色语义；`system` 使用窗口外观，随系统切换，并同步输入框颜色。
+- **布局**：侧栏固定，页面头部与主操作可见，长内容在各页独立滚动。搜索卡片宽窗双列、窄窗单列；展开只影响所在列。模态独立滚动，可点遮罩或按 `Esc` 关闭。
 - **图标**：Heroicons inline `svg().data()`（无运行时文件依赖）；**动作按钮纯图标，状态文字保持文字**；导航 tab 图标+文字。
 - **gpui 陷阱**：`Svg` 仅当设了 `text_color` 才绘制（svg.rs paint 的 gate）→ 图标必须 `.text_color()`，文档内 `stroke="currentColor"` 由该色接管。
 
 ### gpui 0.3 已知陷阱（踩坑记录）
 
 1. **`on_click` 管线在本环境不可靠**（down 记 pending → up 派发不触发）→ 全部动作改 `on_mouse_down(Left, …)`。
-2. **鼠标监听不自动重绘** → 根 div 统一 `on_mouse_down` 里 `cx.notify()`，覆盖所有按钮的状态变更。
+2. **鼠标监听不自动重绘** → `widgets::click` 统一阻止冒泡并调用 `cx.notify()`；源行、卡头和模态各自处理交互。
 3. **Svg 无 `text_color` 不绘制**（见上）。
-4. **滚动**：`StatefulInteractiveElement`（含 `overflow_y_scroll`）只对 `Stateful<E>`/`Img` 实现，普通 `Div` 没有 → 结果页用分组卡片而非滚动列表；要滚动需包 `Stateful`。
+4. **滚动**：`StatefulInteractiveElement`（含 `overflow_y_scroll`）只对 `Stateful<E>`/`Img` 实现，普通 `Div` 没有 → 共享滚动容器设置稳定 `id` 和 `min_h_0`。
 5. **bat 脚本必须 ASCII + CRLF**，中文注释 + LF 会被 cmd 打碎。
 6. **构建前置**：`rust-toolchain.toml` 钉 gnu 工具链；`GPUI_FXC_PATH` 指向 Windows SDK `fxc.exe`；PATH 含 WinLibs mingw64（`windres`+`gcc`）。一次性配置用 `scripts/setup-env.ps1`（自动探测并写入用户环境），之后直接 `cargo`；双击根目录 `gui.bat` 做增量 release → `dist\reprise-gui.exe` → 从仓库根启动。
 
@@ -91,10 +93,6 @@ OS 级 SendInput 自动化只用于一次性排障，不固化为测试。
 
 ## 5. 未决项
 
-- 结果页滚动（需包 `Stateful`）。
-- 音质链拖拽排序（现为 ◀▶ 按钮）。
-- 密码输入框掩码。
 - 封面为占位块（`SearchHit` 无 artwork 字段）。
-- `system` 主题回退 dark；light 主题 logo 可读性。
 - Apple 入队需已登录会话（`RunOptions` 无 `Default`）。
-- 日志级别过滤下拉（log.rs 已暴露 `LogRecord.level`，GUI 着色已做）。
+- 真实会话的搜索、登录和下载端到端冒烟。

@@ -6,13 +6,15 @@
 //!
 //! 登录一律用户亲自操作（agent 不经手密码）。
 
-use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
+use gpui::{Context, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
 use std::path::Path;
 use std::sync::Arc;
 
 use reprise_net::http::HttpGet;
 
+use crate::icons::icon;
 use crate::search_input::TextInput;
+use crate::view_download::PROVIDERS;
 use crate::widgets;
 use crate::{AcctMsg, AcctMsgKind, QrStatus, RepriseApp, STATE_DIR};
 const TEST_URLS: [&str; 3] = [
@@ -23,28 +25,22 @@ const TEST_URLS: [&str; 3] = [
 
 impl RepriseApp {
     pub fn view_account(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
         let cards = div()
             .flex()
-            .flex_row()
-            .flex_wrap()
+            .flex_col()
             .gap_3()
-            .p(px(16.0))
+            .pb(px(8.0))
             .child(self.account_card(0, cx))
             .child(self.account_card(1, cx))
             .child(self.account_card(2, cx));
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("account-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(cards),
-            )
+        widgets::page()
+            .child(widgets::page_header(
+                pal,
+                self.t("tab_account"),
+                self.t("account_subtitle"),
+            ))
+            .child(widgets::scroll("account-scroll").child(cards))
     }
 
     fn account_logged_in(&self, idx: usize) -> bool {
@@ -74,42 +70,69 @@ impl RepriseApp {
 
     fn account_card(&mut self, idx: usize, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        let name = ["Apple Music", "Qobuz", "网易云"][idx];
+        let source = PROVIDERS[idx];
         let expanded = self.acct.expanded[idx];
         let status = self.acct.status[idx].clone();
         let busy = self.acct.busy[idx];
         let logged_in = self.account_logged_in(idx);
         let badge_fg = if logged_in { pal.ok } else { pal.muted };
-        let badge_text = if logged_in { self.t("logged_in") } else { self.t("not_logged_in") };
+        let badge_text = self.t(if busy {
+            "account_working"
+        } else if logged_in {
+            "logged_in"
+        } else {
+            "not_logged_in"
+        });
 
-        let mut card = div()
-            .w(px(360.0))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p(px(12.0))
-            .rounded_lg()
-            .bg(rgb(pal.card));
+        let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(12.0));
 
         // 卡头：名字 + 登录徽标 + 展开/收起。
         let head = div()
+            .id(("account-provider", idx))
             .flex()
-            .flex_row()
-            .justify_between()
             .items_center()
+            .gap_3()
+            .p(px(6.0))
+            .rounded_lg()
             .cursor_pointer()
-            .child(div().text_lg().child(SharedString::from(name)))
+            .hover(move |style| style.bg(rgb(pal.card_hover)))
+            .child(widgets::cover(pal, widgets::source_symbol(source), 44.0))
             .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded_full()
-                    .bg(rgb(pal.card_hover))
-                    .text_sm()
-                    .text_color(rgb(badge_fg))
-                    .child(SharedString::from(badge_text)),
-            );
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(widgets::source_name(self, source)),
+                    )
+                    .child(div().text_sm().text_color(rgb(pal.muted)).child(self.t([
+                        "account_apple",
+                        "account_qobuz",
+                        "account_netease",
+                    ][idx]))),
+            )
+            .child(widgets::badge(
+                if logged_in {
+                    pal.accent_soft
+                } else {
+                    pal.card_hover
+                },
+                badge_fg,
+                badge_text,
+            ))
+            .child(icon(
+                if expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                pal.muted,
+                15.0,
+            ));
         card = card.child(widgets::click(head, cx, move |this, _, _| {
             this.acct.expanded[idx] = !this.acct.expanded[idx];
         }));
@@ -123,6 +146,9 @@ impl RepriseApp {
             let text = self.acct_msg_text(&msg);
             card = card.child(
                 div()
+                    .rounded_md()
+                    .p(px(10.0))
+                    .bg(rgb(if ok { pal.accent_soft } else { pal.danger_bg }))
                     .text_sm()
                     .text_color(rgb(color))
                     .child(SharedString::from(text)),
@@ -130,11 +156,11 @@ impl RepriseApp {
         }
 
         if expanded {
-            match idx {
-                0 => card = card.child(self.apple_form(cx)),
-                1 => card = card.child(self.qobuz_form(cx)),
-                _ => card = card.child(self.netease_qr(cx)),
-            }
+            let form = match idx {
+                0 => self.apple_form(cx),
+                1 => self.qobuz_form(cx),
+                _ => self.netease_qr(cx),
+            };
             // 测试连接（三源共用）。
             let test = widgets::icon_button(
                 ("acct-test", idx),
@@ -155,13 +181,43 @@ impl RepriseApp {
                             .is_ok();
                         let _ = tx.send(crate::UiEvent::AcctMsg {
                             idx,
-                            kind: if ok { AcctMsgKind::TestOk } else { AcctMsgKind::TestFail },
+                            kind: if ok {
+                                AcctMsgKind::TestOk
+                            } else {
+                                AcctMsgKind::TestFail
+                            },
                             detail: None,
                         });
                     });
                 },
             );
-            card = card.child(div().flex().flex_row().gap_2().items_center().child(test));
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p(px(14.0))
+                    .rounded_lg()
+                    .bg(rgb(pal.bg))
+                    .child(form)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .pt(px(10.0))
+                            .border_t_1()
+                            .border_color(rgb(pal.border))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(pal.muted))
+                                    .child(self.t("test_conn")),
+                            )
+                            .child(test),
+                    ),
+            );
         }
         card
     }
@@ -174,7 +230,7 @@ impl RepriseApp {
             self.t("login"),
             pal,
             true,
-            false,
+            self.acct.busy[0],
             cx,
             |this, _, cx| this.start_apple_login(cx),
         );
@@ -217,7 +273,7 @@ impl RepriseApp {
             self.t("login"),
             pal,
             true,
-            false,
+            self.acct.busy[1],
             cx,
             |this, _, cx| this.start_qobuz_login(cx),
         );
@@ -245,7 +301,18 @@ impl RepriseApp {
                 cx,
                 |this, _, _| this.start_netease_qr(),
             );
-            return div().flex().flex_col().gap_2().child(btn);
+            return div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(self.t("qr_hint")),
+                )
+                .child(btn);
         };
         let status_text = match qr.status {
             QrStatus::Waiting => self.t("qr_waiting"),
@@ -261,12 +328,12 @@ impl RepriseApp {
             .flex()
             .flex_row()
             .flex_wrap()
-            .rounded_sm()
             .overflow_hidden()
             .children(qr.cells.iter().map(|black| {
                 div()
                     .w(px(module))
                     .h(px(module))
+                    .flex_shrink_0()
                     .bg(rgb(if *black { 0x000000 } else { 0xffffff }))
             }));
         let refresh = widgets::icon_button(
@@ -290,7 +357,13 @@ impl RepriseApp {
             .gap_2()
             .items_center()
             .child(div().text_sm().child(SharedString::from(self.t("qr_hint"))))
-            .child(grid)
+            .child(
+                div()
+                    .bg(rgb(0xffffff))
+                    .p(px(module * 4.0))
+                    .rounded_md()
+                    .child(grid),
+            )
             .child(
                 div()
                     .text_sm()
@@ -305,7 +378,13 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().text_color(rgb(self.pal().muted)).child(SharedString::from(label)))
+            .max_w(px(520.0))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.pal().muted))
+                    .child(SharedString::from(label)),
+            )
             .child(entity.clone())
     }
 
@@ -362,7 +441,11 @@ impl RepriseApp {
                 Ok(msg) => (AcctMsgKind::LoggedIn, Some(msg)),
                 Err(e) => (AcctMsgKind::LoginFail, Some(e)),
             };
-            let _ = tx.send(crate::UiEvent::AcctMsg { idx: 0, kind, detail });
+            let _ = tx.send(crate::UiEvent::AcctMsg {
+                idx: 0,
+                kind,
+                detail,
+            });
         });
     }
 
@@ -381,8 +464,8 @@ impl RepriseApp {
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
-                let (id, secret) =
-                    crate::qobuz_app_credentials().ok_or_else(|| "Qobuz app credentials missing".to_owned())?;
+                let (id, secret) = crate::qobuz_app_credentials()
+                    .ok_or_else(|| "Qobuz app credentials missing".to_owned())?;
                 let http: Arc<dyn reprise_net::HttpAll> = Arc::new(reprise_net::UreqClient::new());
                 let mut client = reprise_runtime::sources::qobuz::QobuzClient::new(
                     http,
@@ -399,7 +482,11 @@ impl RepriseApp {
                 Ok(msg) => (AcctMsgKind::LoggedIn, Some(msg)),
                 Err(e) => (AcctMsgKind::LoginFail, Some(e)),
             };
-            let _ = tx.send(crate::UiEvent::AcctMsg { idx: 1, kind, detail });
+            let _ = tx.send(crate::UiEvent::AcctMsg {
+                idx: 1,
+                kind,
+                detail,
+            });
         });
     }
 
@@ -436,8 +523,17 @@ impl RepriseApp {
                 return;
             };
             let width = code.width();
-            let cells = code.to_colors().iter().map(|c| matches!(c, qrcode::types::Color::Dark)).collect();
-            let _ = tx.send(crate::UiEvent::QrInit { generation, key, width, cells });
+            let cells = code
+                .to_colors()
+                .iter()
+                .map(|c| matches!(c, qrcode::types::Color::Dark))
+                .collect();
+            let _ = tx.send(crate::UiEvent::QrInit {
+                generation,
+                key,
+                width,
+                cells,
+            });
         });
     }
 }

@@ -1,25 +1,37 @@
-//! 日志页：stderr logger 经 `reprise_net::log` sink 进 UI（mpsc → render 排干）。
-//! 列表 + 清空按钮，不做单独抽屉。
+//! 日志页：接收运行时日志，按级别筛选最近 500 条记录。
 
-use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use reprise_net::log::{Level, LogRecord, level_label};
 
-use reprise_net::log::{level_label, Level, LogRecord};
-
-use crate::widgets;
-use crate::RepriseApp;
+use crate::{RepriseApp, widgets};
 
 const LOG_RING: usize = 500;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter {
+    All,
+    Exact(Level),
+    Errors,
+}
+
+impl LogFilter {
+    fn shows(self, level: Level) -> bool {
+        match self {
+            Self::All => true,
+            Self::Exact(expected) => expected == level,
+            Self::Errors => matches!(level, Level::Error | Level::Critical),
+        }
+    }
+}
 
 impl RepriseApp {
     pub fn append_logs(&mut self, lines: Vec<LogRecord>) {
         self.logs.extend(lines);
-        if self.logs.len() > LOG_RING {
-            let drop = self.logs.len() - LOG_RING;
-            self.logs.drain(..drop);
-        }
+        let excess = self.logs.len().saturating_sub(LOG_RING);
+        self.logs.drain(..excess);
     }
 
-    pub fn view_logs(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_logs(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let clear = widgets::icon_button(
             "logs-clear",
@@ -27,58 +39,139 @@ impl RepriseApp {
             self.t("clear"),
             pal,
             false,
-            false,
+            self.logs.is_empty(),
             cx,
             |this, _, _| this.logs.clear(),
         );
-
-        if self.logs.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p(px(16.0))
-                .child(clear)
-                .child(div().text_color(rgb(pal.muted)).child(SharedString::from(self.t("log_empty"))));
-        }
-
-        let lines = div().flex().flex_col().children(self.logs.iter().map(|rec| {
-            // 按级别着色：ERROR 危险色 / WARN 警告色 / DEBUG 灰 / INFO 默认前景色。
-            let color = match rec.level {
-                Level::Error | Level::Critical => pal.danger,
-                Level::Warning => pal.warn,
-                Level::Debug => pal.muted,
-                Level::Info => pal.fg,
-            };
-            let mod_tag = if rec.module.is_empty() {
-                String::new()
-            } else {
-                format!("[{}] ", rec.module)
-            };
-            let text = format!("[{}] {mod_tag}{}", level_label(rec.level), rec.message);
-            div()
-                .text_sm()
-                .whitespace_normal()
-                .text_color(rgb(color))
-                .child(SharedString::from(text))
-        }));
-
-        div()
-            .flex_1()
-            .min_w_0()
+        let mut controls = div()
             .flex()
-            .flex_col()
+            .flex_wrap()
             .gap_2()
-            .p(px(16.0))
-            .child(clear)
+            .items_center()
+            .flex_1()
             .child(
                 div()
-                    .id("logs-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(lines),
-            )
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("log_level")),
+            );
+        for (index, (name, filter)) in [
+            (self.t("log_all"), LogFilter::All),
+            ("DEBUG", LogFilter::Exact(Level::Debug)),
+            ("INFO", LogFilter::Exact(Level::Info)),
+            ("WARN", LogFilter::Exact(Level::Warning)),
+            ("ERROR", LogFilter::Errors),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            controls = controls.child(widgets::chip(
+                ("log-filter", index),
+                name,
+                self.log_filter == filter,
+                pal,
+                cx,
+                move |this, _, _| this.log_filter = filter,
+            ));
+        }
+        let shown = self
+            .logs
+            .iter()
+            .filter(|record| self.log_filter.shows(record.level))
+            .count();
+        let mut page = widgets::page()
+            .child(widgets::page_header(
+                pal,
+                self.t("tab_logs"),
+                self.t("logs_subtitle"),
+            ))
+            .child(
+                widgets::panel(pal)
+                    .flex()
+                    .gap_3()
+                    .p(px(12.0))
+                    .items_center()
+                    .child(controls)
+                    .child(widgets::badge(
+                        pal.card_hover,
+                        pal.muted,
+                        format!("{shown} / {}", self.logs.len()),
+                    ))
+                    .child(clear),
+            );
+        if shown == 0 {
+            page = page.child(widgets::empty(
+                pal,
+                "document-text",
+                self.t("log_empty"),
+                self.t(if self.logs.is_empty() {
+                    "log_empty_hint"
+                } else {
+                    "log_filter_empty"
+                }),
+            ));
+        } else {
+            let lines = widgets::panel(pal).flex().flex_col().children(
+                self.logs
+                    .iter()
+                    .filter(|record| self.log_filter.shows(record.level))
+                    .enumerate()
+                    .map(|(index, record)| {
+                        let color = match record.level {
+                            Level::Error | Level::Critical => pal.danger,
+                            Level::Warning => pal.warn,
+                            Level::Debug => pal.muted,
+                            Level::Info => pal.accent_text,
+                        };
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .when(index > 0, |el| {
+                                el.border_t_1().border_color(rgb(pal.border))
+                            })
+                            .child(div().w(px(66.0)).flex_shrink_0().child(widgets::badge(
+                                pal.card_hover,
+                                color,
+                                level_label(record.level),
+                            )))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .when(!record.module.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(pal.muted))
+                                                .child(record.module.clone()),
+                                        )
+                                    })
+                                    .child(div().child(record.message.clone())),
+                            )
+                    }),
+            );
+            page = page.child(widgets::scroll("logs-scroll").child(lines));
+        }
+        page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_filter_keeps_critical_records() {
+        assert!(LogFilter::Errors.shows(Level::Error));
+        assert!(LogFilter::Errors.shows(Level::Critical));
+        assert!(!LogFilter::Errors.shows(Level::Warning));
+        assert!(!LogFilter::Exact(Level::Debug).shows(Level::Info));
+        assert!(LogFilter::All.shows(Level::Info));
     }
 }
