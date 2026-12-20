@@ -9,6 +9,16 @@ use std::path::Path;
 
 pub const CONFIG_PATH: &str = "reprise.toml";
 
+/// 把输出目录解析为绝对路径：相对路径按当前工作目录解析。
+pub fn resolve_out_dir(raw: &str) -> String {
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return raw.to_owned();
+    }
+    let base = std::env::current_dir().unwrap_or_default();
+    base.join(path).display().to_string()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     pub theme: String,
@@ -87,9 +97,11 @@ impl Settings {
     pub fn load(path: &Path) -> Self {
         let mut s = Settings::default();
         let Ok(text) = std::fs::read_to_string(path) else {
+            s.out_dir = resolve_out_dir(&s.out_dir);
             return s;
         };
         let Ok(doc) = text.parse::<toml::Table>() else {
+            s.out_dir = resolve_out_dir(&s.out_dir);
             return s;
         };
         if let Some(defaults) = doc.get("defaults").and_then(|v| v.as_table()) {
@@ -111,6 +123,7 @@ impl Settings {
             s.chain_netease = str_list(gui, "chain_netease", s.chain_netease);
             s.chain_qobuz = str_list(gui, "chain_qobuz", s.chain_qobuz);
         }
+        s.out_dir = resolve_out_dir(&s.out_dir);
         s
     }
 
@@ -205,6 +218,14 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_out_dir_resolves_to_absolute() {
+        let abs = std::env::current_dir().unwrap().join("downloads");
+        assert_eq!(resolve_out_dir("downloads"), abs.display().to_string());
+        let already = "C:\\music\\reprise";
+        assert_eq!(resolve_out_dir(already), already);
+    }
 
     #[test]
     fn save_preserves_unknown_keys() {

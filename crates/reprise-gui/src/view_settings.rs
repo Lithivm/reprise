@@ -1,10 +1,12 @@
 //! 设置页：草稿（`editing`）表单，保存写回同一份 `reprise.toml`（合并保留 CLI 键）。
 //! 主题/语言/并发/输出目录/每供应商质量链/模板/cover/lyrics/代理。
 
+use std::path::Path;
+
 use gpui::{Context, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
-use crate::settings::CONFIG_PATH;
+use crate::settings::{CONFIG_PATH, resolve_out_dir};
 use crate::view_download::{quality_label, sources_capsules};
 use crate::widgets::{self, ChainEdit};
 use reprise_runtime::sources::Source;
@@ -52,9 +54,46 @@ impl RepriseApp {
                         &language,
                     )),
             );
+        let out_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(120.0))
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("out_dir")),
+            )
+            .child(div().flex_1().min_w_0().child(self.edit_out.clone()))
+            .child(widgets::icon_button(
+                "settings-out-browse",
+                "folder-open",
+                self.t("browse"),
+                pal,
+                false,
+                self.picking_dir,
+                cx,
+                |this, _, cx| this.pick_out_dir(cx),
+            ))
+            .child(widgets::icon_button(
+                "settings-out-open",
+                "arrow-right-on-rectangle",
+                self.t("open_dir"),
+                pal,
+                false,
+                false,
+                cx,
+                |this, _, cx| {
+                    let path = this.edit_out.read(cx).content();
+                    Self::open_dir(&path);
+                },
+            ));
         let files = self
             .settings_group("files_group", "files_hint")
-            .child(self.row_field(self.t("out_dir"), &self.edit_out))
+            .child(out_row)
             .child(self.row_field(self.t("name_tpl"), &self.edit_name_tpl))
             .child(self.row_field(self.t("dir_tpl"), &self.edit_dir_tpl))
             .child(
@@ -191,12 +230,54 @@ impl RepriseApp {
 
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         self.editing = self.settings_draft(cx);
+        let resolved = resolve_out_dir(&self.editing.out_dir);
+        if resolved != self.editing.out_dir {
+            self.editing.out_dir = resolved.clone();
+            self.edit_out.update(cx, |t, _| t.set_content(&resolved));
+        }
         let ok = self.editing.save(std::path::Path::new(CONFIG_PATH)).is_ok();
         self.settings_saved = Some(ok);
         if ok {
             self.settings = self.editing.clone();
             self.refresh_input_styles(cx);
         }
+    }
+
+    /// 原生 Windows 文件夹选择器（后台线程，结果经 UiEvent 回 UI）。
+    fn pick_out_dir(&mut self, cx: &mut Context<Self>) {
+        if self.picking_dir {
+            return;
+        }
+        self.picking_dir = true;
+        let current = self.edit_out.read(cx).content();
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            let path = Path::new(&current);
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+                dialog = dialog.set_directory(parent);
+            }
+            let picked = dialog.pick_folder().map(|p| p.display().to_string());
+            let _ = tx.send(crate::UiEvent::OutDirPicked(picked));
+        });
+        cx.notify();
+    }
+
+    /// 用资源管理器打开目录（不存在时退到最近存在的祖先目录）。
+    fn open_dir(path: &str) {
+        let mut dir = Path::new(path);
+        while !dir.is_dir() {
+            match dir.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => dir = parent,
+                _ => {
+                    dir = Path::new(".");
+                    break;
+                }
+            }
+        }
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
     }
 
     /// 通过共享浮层选择设置值。

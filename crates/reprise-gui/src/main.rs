@@ -203,6 +203,8 @@ pub enum UiEvent {
         width: usize,
         cells: Vec<bool>,
     },
+    /// 原生目录选择器结果（None=取消）。
+    OutDirPicked(Option<String>),
 }
 
 /// 全局状态（阶段 7）。
@@ -228,6 +230,8 @@ pub struct RepriseApp {
     pub editing: Settings,
     /// 设置保存结果（Some(true)=已保存 / Some(false)=失败），用于界面反馈。
     pub settings_saved: Option<bool>,
+    /// 原生目录选择器打开中（保持动画帧以轮询结果）。
+    pub picking_dir: bool,
     /// 设置页字符串字段的编辑实体（保存时读回 editing）。
     pub edit_out: Entity<TextInput>,
     pub edit_proxy: Entity<TextInput>,
@@ -271,6 +275,7 @@ impl RepriseApp {
             settings: settings.clone(),
             editing: settings.clone(),
             settings_saved: None,
+            picking_dir: false,
             edit_out: cx.new(|cx| {
                 let mut t = TextInput::new(cx);
                 t.set_content(&settings.out_dir);
@@ -363,6 +368,7 @@ impl RepriseApp {
         self.searching
             || self.acct.busy.iter().any(|b| *b)
             || self.qr_polling
+            || self.picking_dir
             || self.queue.iter().any(|q| q.status == ItemStatus::Running)
     }
 
@@ -490,7 +496,7 @@ impl RepriseApp {
         spawn_worker(idx, params, self.events_tx.clone());
     }
 
-    pub fn apply(&mut self, event: UiEvent, _cx: &mut Context<Self>) {
+    pub fn apply(&mut self, event: UiEvent, cx: &mut Context<Self>) {
         match event {
             UiEvent::SearchDone {
                 generation,
@@ -573,6 +579,13 @@ impl RepriseApp {
                         detail: None,
                     });
                     self.acct.busy[2] = false;
+                }
+            }
+            UiEvent::OutDirPicked(path) => {
+                self.picking_dir = false;
+                if let Some(path) = path {
+                    self.editing.out_dir = path.clone();
+                    self.edit_out.update(cx, |t, _| t.set_content(&path));
                 }
             }
             UiEvent::QrInit {
