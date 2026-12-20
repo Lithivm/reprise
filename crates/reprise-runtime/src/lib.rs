@@ -10,6 +10,7 @@ pub mod device_remote;
 pub mod doctor;
 pub mod media_finalize;
 pub mod media_outputs;
+pub mod orchestrate;
 pub mod port;
 pub mod prefetch;
 pub mod resilience;
