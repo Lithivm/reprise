@@ -494,18 +494,18 @@ impl NeteaseClient {
             return Err(match code {
                 8821 => Error::Api {
                     code,
-                    message: "需要通过行为验证码；请改用扫码登录".into(),
+                    message: "behavioral captcha required; use QR-code login instead".into(),
                 },
                 502 => Error::Api {
                     code,
-                    message: "账号或密码错误".into(),
+                    message: "wrong account or password".into(),
                 },
                 _ => {
                     let msg = body
                         .get("message")
                         .or_else(|| body.get("msg"))
                         .and_then(Value::as_str)
-                        .unwrap_or("登录失败");
+                        .unwrap_or("login failed");
                     Error::Api {
                         code,
                         message: msg.to_owned(),
@@ -611,7 +611,7 @@ impl NeteaseClient {
             .filter(|p| !p.is_null())
             .ok_or_else(|| Error::Api {
                 code: 404,
-                message: "歌单不存在或无权访问".into(),
+                message: "playlist does not exist or is not accessible".into(),
             })?;
         let summary = PlaylistSummary::from_json(pl)
             .ok_or_else(|| Error::Decode("malformed playlist".into()))?;
@@ -643,7 +643,7 @@ impl NeteaseClient {
             .filter(|a| !a.is_null())
             .ok_or_else(|| Error::Api {
                 code: 404,
-                message: "专辑不存在".into(),
+                message: "album does not exist".into(),
             })?;
         let privileges: std::collections::HashMap<u64, &Value> = body
             .get("songs")
@@ -688,7 +688,7 @@ impl NeteaseClient {
             .next()
             .ok_or_else(|| Error::Api {
                 code: 404,
-                message: "歌曲不存在".into(),
+                message: "track does not exist".into(),
             })?;
         Ok(Collection {
             kind: CollectionKind::Song,
@@ -762,11 +762,11 @@ impl NeteaseClient {
             },
             ParsedInput::ShortLink(url) => {
                 return Err(Error::Decode(format!(
-                    "暂不支持解析短链 {url}（请使用完整链接或裸 id）"
+                    "short links not supported: {url} (use the full URL or a bare id)"
                 )));
             }
             ParsedInput::Unrecognized => {
-                return Err(Error::Decode("无法识别的链接或 ID".into()));
+                return Err(Error::Decode("unrecognized link or ID".into()));
             }
         };
         match resource.kind {

@@ -122,9 +122,9 @@ impl fmt::Display for OrchestrateError {
                 source,
                 target,
                 message,
-            } => write!(f, "[{source}] 目标/选项非法（{target}）：{message}"),
+            } => write!(f, "[{source}] invalid target/options ({target}): {message}"),
             OrchestrateError::Source { source, message } => {
-                write!(f, "[{source}] 下载失败：{message}")
+                write!(f, "[{source}] download failed: {message}")
             }
         }
     }
@@ -281,7 +281,7 @@ fn apple(job: AppleJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         return Err(OrchestrateError::InvalidTarget {
             source: Source::Apple,
             target: String::new(),
-            message: "URL 列表为空".to_owned(),
+            message: "empty URL list".to_owned(),
         });
     }
     let target = urls.join(", ");
@@ -434,17 +434,23 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
                     },
                 );
             }
+            // native 形状对齐 CLI 既有 JSON 契约（收敛后 CLI 透传 native）。
             json!({
-                "album": { "id": report.album.id, "title": report.album.title },
+                "album": {
+                    "id": report.album.id,
+                    "title": report.album.title,
+                    "artist": report.album.artist,
+                },
                 "dir": report.dir.to_string_lossy(),
                 "downloaded": report.downloaded.iter().map(|d| json!({
                     "path": d.path.to_string_lossy(),
-                    "bytes": d.bytes,
                     "format_id": d.format_id,
+                    "quality": format::name(d.format_id),
+                    "bytes": d.bytes,
                     "resumed": d.resumed,
                 })).collect::<Vec<_>>(),
                 "failed": report.failed.iter().map(|(id, e)| json!({
-                    "id": id.to_string(),
+                    "track_id": id.to_string(),
                     "error": e,
                 })).collect::<Vec<_>>(),
             })
@@ -466,12 +472,11 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
                 },
             );
             json!({
-                "downloaded": {
-                    "path": d.path.to_string_lossy(),
-                    "bytes": d.bytes,
-                    "format_id": d.format_id,
-                    "resumed": d.resumed,
-                },
+                "path": d.path.to_string_lossy(),
+                "format_id": d.format_id,
+                "quality": format::name(d.format_id),
+                "bytes": d.bytes,
+                "resumed": d.resumed,
             })
         }
     };
@@ -483,7 +488,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         .map(|arr| {
             arr.iter()
                 .map(|el| FailedFile {
-                    ident: el.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    ident: el.get("track_id").and_then(Value::as_str).unwrap_or("").to_owned(),
                     error: el.get("error").and_then(Value::as_str).unwrap_or("").to_owned(),
                 })
                 .collect()
@@ -538,7 +543,7 @@ fn netease(
     let level = Level::parse(&level).ok_or_else(|| OrchestrateError::InvalidTarget {
         source: Source::Netease,
         target: target.clone(),
-        message: format!("未知音质 {level}"),
+        message: format!("unknown sound quality {level}"),
     })?;
     let mut priority: Vec<Level> = Vec::new();
     if let Some(spec) = quality_priority.as_deref() {
@@ -554,7 +559,7 @@ fn netease(
                     return Err(OrchestrateError::InvalidTarget {
                         source: Source::Netease,
                         target: target.clone(),
-                        message: format!("未知音质 {part}"),
+                        message: format!("unknown sound quality {part}"),
                     })
                 }
             }
@@ -577,6 +582,7 @@ fn netease(
     );
 
     let engine = Engine::new(client, http);
+    engine.start_controller();
     let opts = EngineOptions {
         level,
         out_dir,
@@ -592,6 +598,7 @@ fn netease(
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     let mut failed = Vec::new();
+    let mut downloaded_raw: Vec<Value> = Vec::new();
     for track in &tracks {
         let label = track.name.clone();
         // 逐曲独立回调 → FileBytes 带「当前曲」语义；引擎串行逐曲，事件不交错。
@@ -613,6 +620,13 @@ fn netease(
                     bytes,
                     quality: quality.clone(),
                 });
+                downloaded_raw.push(json!({
+                    "id": track.id,
+                    "path": path.display().to_string(),
+                    "bytes": bytes,
+                    "level": quality,
+                    "warnings": result.warnings,
+                }));
                 emit(
                     &progress,
                     ProgressEvent::FileDone {
@@ -642,6 +656,7 @@ fn netease(
             }
         }
     }
+    engine.stop_controller();
     emit(
         &progress,
         ProgressEvent::Finished {
@@ -650,17 +665,17 @@ fn netease(
             skipped: skipped.len(),
         },
     );
+    // native 形状对齐 CLI 既有 JSON 契约（收敛后 CLI 透传 native）。
     let native = json!({
-        "target": target,
-        "collection": { "id": collection.id, "name": collection.name },
-        "downloaded": files.iter().map(|f| json!({
-            "path": f.path.to_string_lossy(),
-            "bytes": f.bytes,
-            "level": f.quality,
-        })).collect::<Vec<_>>(),
+        "collection": {
+            "kind": format!("{:?}", collection.kind),
+            "id": collection.id,
+            "name": collection.name,
+            "total": tracks.len(),
+        },
+        "downloaded": downloaded_raw,
         "skipped": skipped.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         "failed": failed.iter().map(|f| json!({
-            "id": f.ident,
             "error": f.error,
         })).collect::<Vec<_>>(),
     });
@@ -674,30 +689,18 @@ fn netease(
     })
 }
 
-/// 从汇总 native 提取文件列表（Qobuz 用）。
+/// 从汇总 native 提取文件列表（Qobuz 用：单曲为平铺对象，专辑为 downloaded 数组）。
 fn native_files(native: &Value) -> Vec<DownloadFile> {
+    let one = |el: &Value| DownloadFile {
+        path: PathBuf::from(el.get("path").and_then(Value::as_str).unwrap_or("")),
+        bytes: el.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+        quality: el.get("quality").and_then(Value::as_str).unwrap_or("").to_owned(),
+    };
     match native.get("downloaded") {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .map(|el| DownloadFile {
-                path: PathBuf::from(el.get("path").and_then(Value::as_str).unwrap_or("")),
-                bytes: el.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-                quality: el
-                    .get("format_id")
-                    .and_then(Value::as_i64)
-                    .map(|id| format::name(id).to_owned())
-                    .unwrap_or_default(),
-            })
-            .collect(),
-        Some(obj) => vec![DownloadFile {
-            path: PathBuf::from(obj.get("path").and_then(Value::as_str).unwrap_or("")),
-            bytes: obj.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-            quality: obj
-                .get("format_id")
-                .and_then(Value::as_i64)
-                .map(|id| format::name(id).to_owned())
-                .unwrap_or_default(),
-        }],
+        Some(Value::Array(arr)) => arr.iter().map(one).collect(),
+        Some(obj) => vec![one(obj)],
+        // 单曲模式平铺 payload：顶层即文件对象。
+        None if native.get("path").is_some() => vec![one(native)],
         None => Vec::new(),
     }
 }
@@ -758,7 +761,7 @@ mod tests {
                 _headers: &std::collections::BTreeMap<String, String>,
                 _range: Option<(u64, u64)>,
             ) -> std::result::Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError> {
-                unreachable!("invalid level 不应触网")
+                unreachable!("invalid level: must not reach network")
             }
         }
         impl HttpPost for Dummy {
@@ -768,7 +771,7 @@ mod tests {
                 _headers: &std::collections::BTreeMap<String, String>,
                 _body: &[u8],
             ) -> std::result::Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError> {
-                unreachable!("invalid level 不应触网")
+                unreachable!("invalid level: must not reach network")
             }
         }
         impl HttpStream for Dummy {
@@ -779,7 +782,7 @@ mod tests {
                 _start: u64,
                 _writer: &mut dyn std::io::Write,
             ) -> std::result::Result<u64, reprise_net::http::HttpError> {
-                unreachable!("invalid level 不应触网")
+                unreachable!("invalid level: must not reach network")
             }
         }
         let client = NeteaseClient::new(Arc::new(Dummy), Default::default(), Default::default());

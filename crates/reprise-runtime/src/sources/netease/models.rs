@@ -54,14 +54,14 @@ impl Level {
 
     pub fn label(self) -> &'static str {
         match self {
-            Level::Standard => "标准",
-            Level::Higher => "较高",
-            Level::Exhigh => "极高",
-            Level::Lossless => "无损",
+            Level::Standard => "Standard",
+            Level::Higher => "Higher",
+            Level::Exhigh => "Very High",
+            Level::Lossless => "Lossless",
             Level::Hires => "Hi-Res",
             Level::Jyeffect => "高清环绕声",
-            Level::Sky => "沉浸环绕声",
-            Level::Jymaster => "超清母带",
+            Level::Sky => "Immersive",
+            Level::Jymaster => "Master",
         }
     }
 
@@ -71,10 +71,10 @@ impl Level {
             Level::Higher => "MP3 · 192 kbps",
             Level::Exhigh => "MP3 · 320 kbps",
             Level::Lossless => "FLAC · 16 bit / 44.1–48 kHz",
-            Level::Hires => "FLAC · 24 bit / 96 kHz 及以上",
-            Level::Jyeffect => "空间音频 · 需 VIP",
-            Level::Sky => "沉浸声 · 需 SVIP",
-            Level::Jymaster => "母带音质 · 需 SVIP",
+            Level::Hires => "FLAC · 24-bit / 96 kHz and above",
+            Level::Jyeffect => "Spatial audio · VIP",
+            Level::Sky => "Immersive · SVIP",
+            Level::Jymaster => "Master quality · SVIP",
         }
     }
 

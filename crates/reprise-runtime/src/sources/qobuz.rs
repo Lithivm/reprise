@@ -171,7 +171,7 @@ impl QobuzClient {
     pub fn new(http: Arc<dyn HttpAll>, session: QobuzSession) -> Result<QobuzClient> {
         if session.app_id.is_empty() || session.app_secret.is_empty() {
             return Err(Error::new(
-                "qobuz app_id/app_secret 不能为空（--app-id/--app-secret 或环境变量 QOBUZ_APP_ID/QOBUZ_APP_SECRET）",
+                "qobuz app_id/app_secret must not be empty (--app-id/--app-secret or env QOBUZ_APP_ID/QOBUZ_APP_SECRET)",
             ));
         }
         Ok(QobuzClient { http, session })
@@ -381,7 +381,7 @@ impl QobuzClient {
             .map(|u| u.to_owned())
             .ok_or_else(|| {
                 Error::new(format!(
-                    "track {track_id} format {} 无下载直链（该音质不可用或无订阅）",
+                    "track {track_id} format {} has no download URL (quality unavailable or no subscription)",
                     format::name(format_id)
                 ))
             })

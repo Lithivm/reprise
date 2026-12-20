@@ -69,7 +69,7 @@ fn qobuz_login_requires_email() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("邮箱"), "{err}");
+    assert!(err.contains("email missing"), "{err}");
     fs::remove_dir_all(&state).ok();
 }
 
@@ -89,7 +89,7 @@ fn qobuz_search_requires_login_session() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("未登录"), "{err}");
+    assert!(err.contains("not logged in"), "{err}");
     fs::remove_dir_all(&state).ok();
 }
 
@@ -108,6 +108,6 @@ fn qobuz_download_requires_login_session() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("未登录"), "{err}");
+    assert!(err.contains("not logged in"), "{err}");
     fs::remove_dir_all(&state).ok();
 }

@@ -330,7 +330,7 @@ fn get_file_url_returns_cdn_and_errors_cleanly_without_url() {
     let missing = JsonMock::new(vec![(200, br#"{}"#.to_vec())]);
     let client = mk_client(missing);
     let err = client.get_file_url(12345, 27).unwrap_err();
-    assert!(err.to_string().contains("无下载直链"), "{err}");
+    assert!(err.to_string().contains("has no download URL"), "{err}");
 }
 
 #[test]

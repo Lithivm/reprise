@@ -76,7 +76,7 @@ fn verify_fails_with_wrong_size() {
     let out = run_bin(&["verify", path.to_str().unwrap(), "--size", "99"]);
     assert_eq!(out.status.code(), Some(1));
     let text = stdout_str(&out);
-    assert!(text.contains("大小"), "{text}");
+    assert!(text.contains("size mismatch"), "{text}");
     fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
@@ -95,5 +95,5 @@ fn verify_missing_file_errors() {
     let out = run_bin(&["verify", "no-such-file-here.bin"]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("无法读取"), "{err}");
+    assert!(err.contains("cannot read"), "{err}");
 }

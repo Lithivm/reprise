@@ -96,7 +96,7 @@ pub fn unified_search(
                 None => SourceResult {
                     source,
                     hits: Vec::new(),
-                    error: Some("网易云客户端未构建".into()),
+                    error: Some("NetEase client not built".into()),
                 },
             },
             Source::Qobuz => match qobuz {
@@ -104,7 +104,7 @@ pub fn unified_search(
                 None => SourceResult {
                     source,
                     hits: Vec::new(),
-                    error: Some("Qobuz 缺少 app 凭据（--app-id/--app-secret 或环境变量）".into()),
+                    error: Some("Qobuz missing app credentials (--app-id/--app-secret or env vars)".into()),
                 },
             },
         };
@@ -150,7 +150,7 @@ fn search_apple(http: &dyn HttpGet, query: &str, limit: u32) -> SourceResult {
             return SourceResult {
                 source,
                 hits: Vec::new(),
-                error: Some(format!("iTunes 搜索失败：{e}")),
+                error: Some(format!("iTunes search failed: {e}")),
             }
         }
     };
@@ -158,7 +158,7 @@ fn search_apple(http: &dyn HttpGet, query: &str, limit: u32) -> SourceResult {
         return SourceResult {
             source,
             hits: Vec::new(),
-            error: Some(format!("iTunes 搜索返回 HTTP {}", response.status)),
+            error: Some(format!("iTunes search returned HTTP {}", response.status)),
         };
     }
     let body: Value = match serde_json::from_slice(&response.body) {
@@ -167,7 +167,7 @@ fn search_apple(http: &dyn HttpGet, query: &str, limit: u32) -> SourceResult {
             return SourceResult {
                 source,
                 hits: Vec::new(),
-                error: Some(format!("iTunes 响应解析失败：{e}")),
+                error: Some(format!("iTunes response parse failed: {e}")),
             }
         }
     };
@@ -242,7 +242,7 @@ fn search_netease(client: &NeteaseClient, query: &str, limit: u32) -> SourceResu
         Err(e) => SourceResult {
             source,
             hits: Vec::new(),
-            error: Some(format!("网易云搜索失败：{e}")),
+            error: Some(format!("NetEase search failed: {e}")),
         },
     }
 }
@@ -269,7 +269,7 @@ fn search_qobuz(client: &QobuzClient, query: &str, limit: u32) -> SourceResult {
         Err(e) => SourceResult {
             source,
             hits: Vec::new(),
-            error: Some(format!("Qobuz 搜索失败：{e}")),
+            error: Some(format!("Qobuz search failed: {e}")),
         },
     }
 }

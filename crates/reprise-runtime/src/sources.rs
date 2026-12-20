@@ -31,7 +31,7 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Source::Apple => f.write_str("Apple Music"),
-            Source::Netease => f.write_str("网易云音乐"),
+            Source::Netease => f.write_str("NetEase Cloud Music"),
             Source::Qobuz => f.write_str("Qobuz"),
         }
     }

@@ -18,11 +18,11 @@ use crate::output::{emit_action_output, exit_codes};
 pub fn execute(args: &VerifyArgs, _config: &RepriseConfig, json_out: bool, quiet: bool) -> Result<i32> {
     let path = Path::new(&args.file);
     let meta = std::fs::metadata(path)
-        .map_err(|e| Error::new(format!("无法读取文件 {}：{e}", args.file)))?;
+        .map_err(|e| Error::new(format!("cannot read file {}: {e}", args.file)))?;
     let size = meta.len();
 
     let data = std::fs::read(path)
-        .map_err(|e| Error::new(format!("读取文件失败 {}：{e}", args.file)))?;
+        .map_err(|e| Error::new(format!("failed to read file {}: {e}", args.file)))?;
     let md5 = reprise_crypto::md5::md5(&data)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -31,12 +31,12 @@ pub fn execute(args: &VerifyArgs, _config: &RepriseConfig, json_out: bool, quiet
     let mut mismatches: Vec<String> = Vec::new();
     if let Some(expected) = args.size {
         if size != expected {
-            mismatches.push(format!("大小不符（应为 {expected}，实际 {size}）"));
+            mismatches.push(format!("size mismatch (expected {expected}, got {size})"));
         }
     }
     if let Some(expected) = args.md5.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         if !md5.eq_ignore_ascii_case(expected) {
-            mismatches.push(format!("MD5 不符（应为 {expected}，实际 {md5}）"));
+            mismatches.push(format!("MD5 mismatch (expected {expected}, got {md5})"));
         }
     }
 
@@ -49,7 +49,7 @@ pub fn execute(args: &VerifyArgs, _config: &RepriseConfig, json_out: bool, quiet
         "mismatches": mismatches,
     });
     let summary = if ok {
-        format!("{}：校验通过（{} 字节，MD5 {md5}）", args.file, size)
+        format!("{}: verified ok ({} bytes, MD5 {})", args.file, size, md5)
     } else {
         format!("{}：{}", args.file, mismatches.join("；"))
     };

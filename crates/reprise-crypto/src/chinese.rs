@@ -65,12 +65,12 @@ pub fn decrypt_bytes_with_keys(
         "kgg" => crate::qmc::decrypt_kgg(data, keys),
         "ncm" => decrypt_ncm(data),
         "kwm" => decrypt_kwm(data),
-        "krc" => bail!("KRC 是歌词格式，不是音频文件"),
+        "krc" => bail!("KRC is a lyric format, not an audio file"),
         "qmc0" | "qmc2" | "qmc3" | "qmc4" | "qmc6" | "qmc8" | "qmcflac" | "qmcogg" | "tkm"
         | "mflac" | "mflac0" | "mflac1" | "mgg" | "mgg0" | "mgg1" | "mggl" => {
             crate::qmc::decrypt_qmc(data)
         }
-        other => bail!("暂不支持 .{} 格式", if other.is_empty() { "?" } else { other }),
+        other => bail!("unsupported format .{}", if other.is_empty() { "?" } else { other }),
     }
 }
 
@@ -111,13 +111,13 @@ pub(crate) fn sniff_audio(data: &[u8]) -> Result<String> {
     if ext != "bin" {
         Ok(ext.to_owned())
     } else {
-        bail!("解密后无法识别音频格式")
+        bail!("unrecognized audio format after decryption")
     }
 }
 
 pub(crate) fn read_u32_le(data: &[u8], at: usize) -> Result<u32> {
     data.get(at..at + 4)
-        .ok_or_else(|| Error::new("文件头长度不足"))
+        .ok_or_else(|| Error::new("file header too short"))
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
@@ -134,12 +134,12 @@ fn kugou_md5(input: &[u8]) -> [u8; 16] {
 
 fn decrypt_kgm_with_keys(data: &[u8], keys: &crate::qmc::KeyStore) -> Result<(Vec<u8>, String)> {
     if data.len() < 0x44 || (!data.starts_with(&KGM_MAGIC) && !data.starts_with(&VPR_MAGIC)) {
-        bail!("无效的 KGM 文件头");
+        bail!("invalid KGM file header");
     }
     let audio_offset = read_u32_le(data, 0x10)? as usize;
     let version = read_u32_le(data, 0x14)?;
     if audio_offset > data.len() {
-        bail!("KGM 音频偏移超出文件范围");
+        bail!("KGM audio offset out of file range");
     }
 
     let mut audio = data[audio_offset..].to_vec();
@@ -148,7 +148,7 @@ fn decrypt_kgm_with_keys(data: &[u8], keys: &crate::qmc::KeyStore) -> Result<(Ve
             // 参考实现（unlock-music）对 v3 只定义了槽位 1。
             let slot = read_u32_le(data, 0x18)?;
             if slot != 1 {
-                bail!("不支持的 KGM 加密槽位 {slot}");
+                bail!("unsupported KGM cipher slot {slot}");
             }
             decrypt_kgm_v3(data, &mut audio);
         }
@@ -158,23 +158,23 @@ fn decrypt_kgm_with_keys(data: &[u8], keys: &crate::qmc::KeyStore) -> Result<(Ve
             let hash_len = read_u32_le(data, 0x44)? as usize;
             let hash_end = 0x48usize
                 .checked_add(hash_len)
-                .ok_or_else(|| Error::new("KGM audio hash 溢出"))?;
+                .ok_or_else(|| Error::new("KGM audio hash overflow"))?;
             if hash_len == 0 || hash_end > data.len() {
-                bail!("KGM audio hash 无效");
+                bail!("invalid KGM audio hash");
             }
             let hash = String::from_utf8_lossy(&data[0x48..hash_end])
                 .trim_end_matches('\0')
                 .to_string();
             let ekey = keys.lookup(&hash).ok_or_else(|| {
                 Error::new(format!(
-                    "KGM v5 需要 ekey：audio_hash={hash} 无密钥（用 --ekey/--ekey-file/--keys-json/--mmkv 提供）"
+                    "KGM v5 requires ekey: no key for audio_hash={hash} (provide via --ekey/--ekey-file/--keys-json/--mmkv)"
                 ))
             })?;
             let cipher = crate::qmc::QmcCipher::new(crate::qmc::derive_key(ekey)?)
-                .ok_or_else(|| Error::new("KGM v5 ekey 无法建立解密器"))?;
+                .ok_or_else(|| Error::new("KGM v5: cannot build decryptor from ekey"))?;
             cipher.decrypt(&mut audio, 0);
         }
-        other => bail!("不支持的 KGM 加密版本 {other}"),
+        other => bail!("unsupported KGM cipher version {other}"),
     }
     let format = sniff_audio(&audio)?;
     Ok((audio, format))
@@ -204,7 +204,7 @@ fn decrypt_kwm(data: &[u8]) -> Result<(Vec<u8>, String)> {
     if data.len() < 0x400
         || (!data.starts_with(KWM_MAGIC_1) && !data.starts_with(KWM_MAGIC_2))
     {
-        bail!("无效的 KWM 文件头");
+        bail!("invalid KWM file header");
     }
     let key = &data[0x18..0x20];
     let key_int = u64::from_le_bytes(key.try_into().unwrap()).to_string();
@@ -231,16 +231,16 @@ fn decrypt_kwm(data: &[u8]) -> Result<(Vec<u8>, String)> {
 
 fn decrypt_ncm(data: &[u8]) -> Result<(Vec<u8>, String)> {
     if data.len() < 14 || !data.starts_with(NCM_MAGIC) {
-        bail!("无效的 NCM 文件头");
+        bail!("invalid NCM file header");
     }
     let mut offset = 10usize;
     let key_len = read_u32_le(data, offset)? as usize;
     offset = offset
         .checked_add(4)
         .and_then(|v| v.checked_add(key_len))
-        .ok_or_else(|| Error::new("NCM key 长度溢出"))?;
+        .ok_or_else(|| Error::new("NCM key length overflow"))?;
     if offset > data.len() || key_len == 0 {
-        bail!("NCM key 数据不完整");
+        bail!("incomplete NCM key data");
     }
     let mut key_blob = data[offset - key_len..offset].to_vec();
     for b in &mut key_blob {
@@ -249,7 +249,7 @@ fn decrypt_ncm(data: &[u8]) -> Result<(Vec<u8>, String)> {
     let key_plain = aes128_ecb_decrypt(&NCM_CORE_KEY, &key_blob)?;
     let key_plain = pkcs7_unpad(&key_plain)?;
     if key_plain.len() <= 17 {
-        bail!("NCM 音频密钥无效");
+        bail!("invalid NCM audio key");
     }
     let key_box = ncm_key_box(&key_plain[17..]);
 
@@ -257,9 +257,9 @@ fn decrypt_ncm(data: &[u8]) -> Result<(Vec<u8>, String)> {
     offset = offset
         .checked_add(4)
         .and_then(|v| v.checked_add(meta_len))
-        .ok_or_else(|| Error::new("NCM 元数据长度溢出"))?;
+        .ok_or_else(|| Error::new("NCM metadata length overflow"))?;
     if offset > data.len() {
-        bail!("NCM 元数据不完整");
+        bail!("incomplete NCM metadata");
     }
 
     // 封面帧布局（参照 unlock-music ncm.go / ncmdump.rs）：
@@ -267,14 +267,14 @@ fn decrypt_ncm(data: &[u8]) -> Result<(Vec<u8>, String)> {
     // 其中 frameLen = imageLen 字段 + 图片字节数，末尾 crc32 用 +8 显式跳过。
     offset = offset
         .checked_add(5)
-        .ok_or_else(|| Error::new("NCM 封面帧偏移溢出"))?;
+        .ok_or_else(|| Error::new("NCM cover frame offset overflow"))?;
     let frame_len = read_u32_le(data, offset)? as usize;
     let audio_start = offset
         .checked_add(8)
         .and_then(|v| v.checked_add(frame_len))
-        .ok_or_else(|| Error::new("NCM 封面帧长度溢出"))?;
+        .ok_or_else(|| Error::new("NCM cover frame length overflow"))?;
     if audio_start > data.len() {
-        bail!("NCM 封面帧不完整");
+        bail!("incomplete NCM cover frame");
     }
     let mut audio = data[audio_start..].to_vec();
     for (i, b) in audio.iter_mut().enumerate() {
@@ -286,12 +286,12 @@ fn decrypt_ncm(data: &[u8]) -> Result<(Vec<u8>, String)> {
 
 fn pkcs7_unpad(data: &[u8]) -> Result<Vec<u8>> {
     let Some(&last) = data.last() else {
-        bail!("PKCS#7 数据为空")
+        bail!("empty PKCS#7 data")
     };
     let n = last as usize;
     if n == 0 || n > 16 || n > data.len() || !data[data.len() - n..].iter().all(|b| *b as usize == n)
     {
-        bail!("PKCS#7 填充无效");
+        bail!("invalid PKCS#7 padding");
     }
     Ok(data[..data.len() - n].to_vec())
 }
@@ -524,7 +524,7 @@ mod tests {
         let mut file = build_kgm_v3(7);
         file.resize(0x48, 0); // 头部守卫要求 >= 0x44
         let err = decrypt_bytes(&file, "song.kgm").unwrap_err();
-        assert!(err.to_string().contains("槽位"));
+        assert!(err.to_string().contains("slot"));
     }
 
     // ---- 容器扩展名 / 嗅探 ----

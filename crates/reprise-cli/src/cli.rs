@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "reprise",
     version,
-    about = "Apple Music 密钥获取与解密工具（hiro 的 Rust 移植）",
+    about = "Apple Music key acquisition & decryption tool (Rust port of hiro)",
     subcommand_required = true,
     arg_required_else_help = true
 )]

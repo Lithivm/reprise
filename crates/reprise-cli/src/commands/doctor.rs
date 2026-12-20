@@ -26,7 +26,7 @@ pub fn doctor(args: &DoctorArgs) -> Result<i32> {
         report["net"] = reprise_runtime::doctor::probe_net();
     }
     if args.selftest {
-        eprintln!("warning: `--selftest`（kotone 自检）不适用于 reprised，已忽略");
+        eprintln!("warning: `--selftest` (kotone self-check) is not applicable to reprised; ignored");
     }
     print_json(&report);
     Ok(0)

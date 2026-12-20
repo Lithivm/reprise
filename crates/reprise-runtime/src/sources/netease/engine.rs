@@ -1079,19 +1079,19 @@ fn fetch_range_once(
 /// 校验成品文件的大小，以及服务端公布 MD5 时的 MD5。
 pub fn verify_file(path: &Path, expected_size: u64, md5: Option<&str>) -> Result<(), String> {
     let len = std::fs::metadata(path)
-        .map_err(|e| format!("无法读取文件：{e}"))?
+        .map_err(|e| format!("cannot read file: {e}"))?
         .len();
     if expected_size > 0 && len != expected_size {
-        return Err(format!("文件大小不符（应为 {expected_size}，实际 {len}）"));
+        return Err(format!("file size mismatch (expected {expected_size}, got {len})"));
     }
     if let Some(expected) = md5.filter(|m| m.len() == 32) {
         let mut data =
-            std::fs::read(path).map_err(|e| format!("读取文件失败：{e}"))?;
+            std::fs::read(path).map_err(|e| format!("failed to read file: {e}"))?;
         let digest = reprise_crypto::md5::md5(&data);
         data.clear();
         let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err("文件校验失败（MD5 不匹配），请重试".into());
+            return Err("file verification failed (MD5 mismatch); please retry".into());
         }
     }
     Ok(())
@@ -1334,7 +1334,7 @@ impl Engine {
         let mut song = self
             .resolver
             .resolve(level, track.id, upcoming, fresh)
-            .map_err(|e| TrackError::failed(FailKind::Network, format!("获取下载地址失败：{e}")))?;
+            .map_err(|e| TrackError::failed(FailKind::Network, format!("failed to fetch download URL: {e}")))?;
         if !song.is_usable() {
             // 客户端专用下载端点在流式端点只给试听时有时能成功。
             if let Ok(Some(d)) = self.api.download_url(track.id, level) {
@@ -1349,14 +1349,14 @@ impl Engine {
                 || track.availability() == Availability::VipRequired
                 || track.is_vip_only()
             {
-                let hint = if logged_in { "需要 VIP 会员" } else { "需要登录（VIP 歌曲）" };
+                let hint = if logged_in { "VIP membership required" } else { "login required (VIP track)" };
                 TrackError::failed(FailKind::VipRequired, hint)
             } else if track.availability() == Availability::PurchaseRequired {
-                TrackError::failed(FailKind::VipRequired, "需要单独购买")
+                TrackError::failed(FailKind::VipRequired, "requires separate purchase")
             } else {
                 TrackError::failed(
                     FailKind::Network,
-                    format!("暂无可用音源（无版权或已下架，code {}）", song.code),
+                    format!("no available source (unlicensed or removed, code {})", song.code),
                 )
             });
         }
@@ -1410,7 +1410,7 @@ impl Engine {
             Some(s) => s,
             None => {
                 return Err(last_err
-                    .unwrap_or_else(|| TrackError::failed(FailKind::Network, "暂无可用音源")))
+                    .unwrap_or_else(|| TrackError::failed(FailKind::Network, "no available source")))
             }
         };
         let ext = pick_extension(&song);
@@ -1430,7 +1430,7 @@ impl Engine {
             return Err(TrackError::failed(
                 FailKind::Quality,
                 format!(
-                    "没有「{}」音质，最高仅有「{}」",
+                    "quality \"{}\" not available; best is \"{}\"",
                     opts.level.label(),
                     song.level.as_deref().and_then(Level::parse).map(|l| l.label()).unwrap_or("?")
                 ),
@@ -1439,7 +1439,7 @@ impl Engine {
 
         let file_name = match opts.name_template.as_deref() {
             Some(tmpl) => crate::sources::naming::render_name(&fields, tmpl, &ext)
-                .map_err(|e| TrackError::failed(FailKind::Other, format!("命名模板渲染失败：{e}")))?,
+                .map_err(|e| TrackError::failed(FailKind::Other, format!("naming template render failed: {e}")))?,
             None => format!(
                 "{:02} - {}.{ext}",
                 track.track_no,
@@ -1488,12 +1488,12 @@ impl Engine {
                     continue;
                 }
                 Err(FetchError::Io(e)) => {
-                    return Err(TrackError::failed(FailKind::Disk, format!("磁盘错误：{e}")));
+                    return Err(TrackError::failed(FailKind::Disk, format!("disk error: {e}")));
                 }
                 Err(e) => {
                     return Err(TrackError::failed(
                         FailKind::Network,
-                        format!("下载失败：{e}"),
+                        format!("download failed: {e}"),
                     ));
                 }
             }
@@ -1534,7 +1534,7 @@ impl Engine {
                 cover_mime,
                 lyrics.as_deref(),
             ) {
-                warnings.push(format!("打标失败：{e}"));
+                warnings.push(format!("tagging failed: {e}"));
             }
         }
 
@@ -1795,7 +1795,7 @@ mod tests {
         let p = dir.join("f.bin");
         std::fs::write(&p, b"abc").unwrap();
         assert!(verify_file(&p, 3, Some("900150983cd24fb0d6963f7d28e17f72")).is_ok());
-        assert!(verify_file(&p, 4, None).unwrap_err().contains("大小"));
+        assert!(verify_file(&p, 4, None).unwrap_err().contains("size mismatch"));
         assert!(verify_file(&p, 3, Some("00000000000000000000000000000000"))
             .unwrap_err()
             .contains("MD5"));

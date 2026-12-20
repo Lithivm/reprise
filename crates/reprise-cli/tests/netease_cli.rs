@@ -48,7 +48,7 @@ fn netease_download_rejects_unknown_level() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("未知音质"), "{err}");
+    assert!(err.contains("unknown sound quality"), "{err}");
     fs::remove_dir_all(&state).ok();
 }
 
@@ -83,7 +83,7 @@ fn netease_login_cellphone_without_secret_errors() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("no password") || err.contains("密码"), "{err}");
+    assert!(err.contains("no password"), "{err}");
     fs::remove_dir_all(&state).ok();
 }
 

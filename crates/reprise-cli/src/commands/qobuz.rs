@@ -72,7 +72,7 @@ fn require_client(common: &QobuzCommon) -> Result<QobuzClient> {
     let session = resolve_credentials(common)?;
     if session.user_auth_token.is_empty() {
         return Err(Error::new(
-            "Qobuz 未登录：先运行 `reprise qobuz login --email <EMAIL> --password-file <FILE>`",
+            "Qobuz not logged in: run `reprise qobuz login --email <EMAIL> --password-file <FILE>` first",
         ));
     }
     build_client(common, session)
@@ -124,7 +124,7 @@ fn login(args: &QobuzLoginArgs, json: bool, quiet: bool) -> Result<i32> {
     let session = resolve_credentials(&args.common)?;
     if session.app_id.is_empty() || session.app_secret.is_empty() {
         return Err(Error::new(
-            "Qobuz app_id/app_secret 缺失：--app-id/--app-secret 或环境变量 QOBUZ_APP_ID/QOBUZ_APP_SECRET",
+            "Qobuz app_id/app_secret missing: --app-id/--app-secret or env QOBUZ_APP_ID/QOBUZ_APP_SECRET",
         ));
     }
     let email = args
@@ -132,7 +132,7 @@ fn login(args: &QobuzLoginArgs, json: bool, quiet: bool) -> Result<i32> {
         .clone()
         .or_else(|| std::env::var("QOBUZ_EMAIL").ok())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| Error::new("Qobuz 邮箱缺失：--email 或环境变量 QOBUZ_EMAIL"))?;
+        .ok_or_else(|| Error::new("Qobuz email missing: --email or env QOBUZ_EMAIL"))?;
     let password = read_password(args)?;
 
     let mut client = build_client(&args.common, session)?;
@@ -148,7 +148,7 @@ fn login(args: &QobuzLoginArgs, json: bool, quiet: bool) -> Result<i32> {
         json,
         quiet,
         &payload,
-        &format!("Qobuz 登录成功（user {}），会话已保存", session.user_id),
+        &format!("Qobuz login ok (user {}); session saved", session.user_id),
     );
     Ok(exit_codes::OK)
 }
@@ -180,7 +180,7 @@ fn search(args: &QobuzSearchArgs, json: bool, quiet: bool) -> Result<i32> {
             json,
             quiet,
             &payload,
-            &format!("找到 {} 张专辑", items.len()),
+            &format!("found {} albums", items.len()),
         );
     } else {
         let tracks = client.search_tracks(&args.query, args.limit)?;
@@ -205,7 +205,7 @@ fn search(args: &QobuzSearchArgs, json: bool, quiet: bool) -> Result<i32> {
             json,
             quiet,
             &payload,
-            &format!("找到 {} 首曲目", items.len()),
+            &format!("found {} tracks", items.len()),
         );
     }
     Ok(exit_codes::OK)
@@ -230,7 +230,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
             target
                 .id
                 .parse()
-                .map_err(|_| Error::new(format!("Qobuz 单曲 id 必须为数字：{}", target.id)))?,
+                .map_err(|_| Error::new(format!("Qobuz track id must be numeric: {}", target.id)))?,
         ),
     };
 
@@ -259,7 +259,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
             .map(|a| a.len())
             .unwrap_or(0);
         format!(
-            "专辑 «{}»：{} 首 → {}",
+            "album «{}»: {} tracks → {}",
             payload
                 .get("album")
                 .and_then(|a| a.get("title"))
@@ -270,7 +270,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
         )
     } else {
         format!(
-            "已下载 → {}（{}）",
+            "downloaded → {} ({})",
             payload.get("path").and_then(Value::as_str).unwrap_or(""),
             payload.get("quality").and_then(Value::as_str).unwrap_or("")
         )

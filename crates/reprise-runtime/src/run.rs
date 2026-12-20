@@ -1488,7 +1488,7 @@ impl Runtime {
                     }
                 });
                 if *any_panicked.lock().unwrap() {
-                    log.error("并发下载出现 worker 崩溃，回退串行重跑整张集合");
+                    log.error("concurrent download worker crashed; falling back to serial re-run of the whole collection");
                     // 重置文件名去重状态，避免并发半途的 used_names 残留影响串行重跑命名。
                     used_names.lock().unwrap().clear();
                     ran_serial = true;

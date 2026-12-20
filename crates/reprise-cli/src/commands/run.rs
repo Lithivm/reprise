@@ -102,20 +102,20 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
         .unwrap_or_else(|| "subplayback".to_owned());
     if source != "subplayback" && source != "enhanced-hls" {
         return Err(Error::new(format!(
-            "invalid --source: 必须是 subplayback 或 enhanced-hls（得到 {source:?}）"
+            "invalid --source: expected subplayback or enhanced-hls (got {source:?})"
         )));
     }
     let muxer = opt_or_cfg(args.muxer.as_ref(), &cfg, "muxer").unwrap_or_else(|| "none".to_owned());
     if muxer != "none" && muxer != "auto" {
         return Err(Error::new(format!(
-            "invalid --muxer: 必须是 none 或 auto（得到 {muxer:?}）"
+            "invalid --muxer: expected none or auto (got {muxer:?})"
         )));
     }
     let lyrics_format =
         opt_or_cfg(args.lyrics_format.as_ref(), &cfg, "lyrics_format").unwrap_or_else(|| "lrc".to_owned());
     if !matches!(lyrics_format.as_str(), "plain" | "lrc" | "karaoke" | "ttml") {
         return Err(Error::new(format!(
-            "invalid --lyrics-format: 必须是 plain/lrc/karaoke/ttml（得到 {lyrics_format:?}）"
+            "invalid --lyrics-format: expected plain/lrc/karaoke/ttml (got {lyrics_format:?})"
         )));
     }
     let artwork_format = validate_artwork_format_str(opt_or_cfg(
@@ -129,7 +129,7 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
         .unwrap_or(4);
     if concurrency < 1 || concurrency > 8 {
         return Err(Error::new(format!(
-            "invalid --concurrency: 必须在 1-8（得到 {concurrency}）"
+            "invalid --concurrency: expected 1-8 (got {concurrency})"
         )));
     }
     let song_concurrency = args
@@ -138,7 +138,7 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
         .unwrap_or(1);
     if song_concurrency < 1 || song_concurrency > 8 {
         return Err(Error::new(format!(
-            "invalid --song-concurrency: 必须在 1-8（得到 {song_concurrency}）"
+            "invalid --song-concurrency: expected 1-8 (got {song_concurrency})"
         )));
     }
 
@@ -246,7 +246,7 @@ pub fn resolve(args: &RunArgs, config: &RepriseConfig) -> Result<ResolvedRun> {
         urls.extend(read_batch_file(path)?);
     }
     if urls.is_empty() {
-        return Err(Error::new("至少需要一个 URL（位置参数或 --batch-file）"));
+        return Err(Error::new("at least one URL required (positional or --batch-file)"));
     }
     let batch_mode = batch_file.is_some() || urls.len() > 1;
 
@@ -270,17 +270,17 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
         || args.duration.is_some()
         || args.limit.is_some()
     {
-        eprintln!("warning: radio 参数（--subtitles/--duration/--limit）尚未实现，已忽略");
+        eprintln!("warning: radio options (--subtitles/--duration/--limit) are not implemented; ignored");
     }
     if args.cacert.is_some() || args.insecure || cfg_bool(&cfg, "insecure") == Some(true) {
-        eprintln!("warning: --cacert/--insecure 当前版本不支持，已忽略");
+        eprintln!("warning: --cacert/--insecure are not supported yet; ignored");
     }
     if cfg.get("timeout").is_some() || cfg.get("retries").is_some() {
-        eprintln!("warning: 配置项 timeout/retries 当前版本不支持，已忽略");
+        eprintln!("warning: config keys timeout/retries are not supported yet; ignored");
     }
     if args.dry_run || args.list_variants {
         return Err(Error::new(
-            "--dry-run/--list-variants 尚未实现（计划 WP6-2）；当前版本直接执行下载",
+            "--dry-run/--list-variants are not implemented yet (planned WP6-2); the current version downloads directly",
         ));
     }
 
@@ -327,9 +327,9 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
     if let Some(fps) = payload.get("fps_cert").and_then(Value::as_object) {
         let path = fps.get("path").and_then(Value::as_str).unwrap_or("");
         match fps.get("source").and_then(Value::as_str) {
-            Some("fetched") => log.info(&format!("FPS 证书已获取并缓存于 {path}")),
-            Some("cache") => log.info(&format!("FPS 证书从缓存加载：{path}")),
-            Some("explicit") => log.info(&format!("FPS 证书从 --cert 加载：{path}")),
+            Some("fetched") => log.info(&format!("FPS certificate fetched and cached at {path}")),
+            Some("cache") => log.info(&format!("FPS certificate loaded from cache: {path}")),
+            Some("explicit") => log.info(&format!("FPS certificate loaded from --cert: {path}")),
             _ => {}
         }
     }

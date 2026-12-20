@@ -30,5 +30,5 @@ fn search_rejects_unknown_source_before_network() {
     let out = run_bin(&["search", "whatever", "--source", "tidal"]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr_str(&out);
-    assert!(err.contains("未知源"), "{err}");
+    assert!(err.contains("unknown source"), "{err}");
 }

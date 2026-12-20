@@ -192,7 +192,7 @@ fn device_unimplemented_subcommand_exits_1() {
     // device new 尚未实现（需网络/预配占槽位）→ 退出 1；slots/unbind 已实现。
     let out = run_bin(&["device", "new"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stderr_str(&out).contains("尚未实现"), "{}", stderr_str(&out));
+    assert!(stderr_str(&out).contains("not implemented yet"), "{}", stderr_str(&out));
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn device_slots_without_profile_fails_gracefully() {
     let out = run_bin(&["device", "slots", "--state", dir.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = stderr_str(&out);
-    assert!(!stderr.contains("尚未实现"), "{}", stderr);
+    assert!(!stderr.contains("not implemented yet"), "{}", stderr);
 }
 
 #[test]

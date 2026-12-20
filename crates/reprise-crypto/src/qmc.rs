@@ -389,42 +389,42 @@ impl QmcCipher {
 /// - 其余：静态流全文件解密。
 pub fn decrypt_qmc(data: &[u8]) -> Result<(Vec<u8>, String)> {
     if data.len() < 4 {
-        bail!("QMC 文件太短");
+        bail!("QMC file too short");
     }
     if data.len() >= 16 && data.ends_with(b"musicex\0") {
         let trailer = &data[data.len() - 16..];
         let footer_len = u32::from_le_bytes(trailer[..4].try_into().unwrap()) as usize;
         let version = u32::from_le_bytes(trailer[4..8].try_into().unwrap());
         if footer_len != 0xc0 || version != 1 || footer_len >= data.len() {
-            bail!("musicex 尾部版本或长度无效");
+            bail!("invalid musicex trailer version or length");
         }
-        bail!("musicex 文件需要 QQ 音乐会话取钥，暂不支持离线解密");
+        bail!("musicex files require a QQ Music session for keys; offline decryption is not supported");
     }
     let last4 = &data[data.len() - 4..];
     let (audio_len, cipher) = if last4 == b"STag" {
-        bail!("STag 文件不包含可离线使用的密钥");
+        bail!("STag files contain no offline-usable key");
     } else if last4 == b"QTag" {
         if data.len() < 8 {
-            bail!("QTag 文件太短");
+            bail!("QTag file too short");
         }
         let key_len =
             u32::from_be_bytes(data[data.len() - 8..data.len() - 4].try_into().unwrap()) as usize;
         let audio_len = data
             .len()
             .checked_sub(8 + key_len)
-            .ok_or_else(|| Error::new("QTag 密钥长度无效"))?;
+            .ok_or_else(|| Error::new("invalid QTag key length"))?;
         let raw = &data[audio_len..data.len() - 8];
         let key_end = raw
             .iter()
             .position(|b| *b == b',')
-            .ok_or_else(|| Error::new("QTag ekey 不完整"))?;
+            .ok_or_else(|| Error::new("incomplete QTag ekey"))?;
         let cipher = QmcCipher::new(
             derive_key(
                 std::str::from_utf8(&raw[..key_end])
-                    .map_err(|_| Error::new("QTag ekey 不是文本"))?,
+                    .map_err(|_| Error::new("QTag ekey is not text"))?,
             )?,
         )
-        .ok_or_else(|| Error::new("QTag ekey 无效"))?;
+        .ok_or_else(|| Error::new("invalid QTag ekey"))?;
         (audio_len, cipher)
     } else {
         // 旧式 ekey 尾部：[ekey 文本][u32 LE 长度]。unlock-music 接受最大
@@ -434,13 +434,13 @@ pub fn decrypt_qmc(data: &[u8]) -> Result<(Vec<u8>, String)> {
             let audio_len = data
                 .len()
                 .checked_sub(4 + key_len)
-                .ok_or_else(|| Error::new("QMC 密钥长度无效"))?;
+                .ok_or_else(|| Error::new("invalid QMC key length"))?;
             let raw = &data[audio_len..data.len() - 4];
             let raw_text = std::str::from_utf8(raw)
-                .map_err(|_| Error::new("QMC ekey 不是文本"))?
+                .map_err(|_| Error::new("QMC ekey is not text"))?
                 .trim_end_matches('\0');
             let cipher = QmcCipher::new(derive_key(raw_text)?)
-                .ok_or_else(|| Error::new("QMC ekey 无效"))?;
+                .ok_or_else(|| Error::new("invalid QMC ekey"))?;
             (audio_len, cipher)
         } else {
             (data.len(), QmcCipher::static_cipher())
@@ -467,17 +467,17 @@ pub struct KggHeader {
 /// audio_hash 位于 0x44（长度 u32 LE）+ 0x48（字符串，裁尾部 NUL）。
 pub fn parse_kgg_header(data: &[u8]) -> Result<KggHeader> {
     if data.len() < 0x4C || !data.starts_with(&KGM_MAGIC) {
-        bail!("无效的 KGG 文件");
+        bail!("invalid KGG file");
     }
     let audio_offset = read_u32_le(data, 0x10)? as usize;
     let crypto_ver = read_u32_le(data, 0x14)?;
     if crypto_ver != 5 {
-        bail!("不支持的 KGG 加密版本 {crypto_ver}");
+        bail!("unsupported KGG cipher version {crypto_ver}");
     }
     let pos = 0x44; // 0x3C + 8
     let hash_len = read_u32_le(data, pos)? as usize;
     if hash_len == 0 || pos + 4 + hash_len > data.len() {
-        bail!("KGG audio hash 无效");
+        bail!("invalid KGG audio hash");
     }
     let audio_hash = String::from_utf8_lossy(&data[pos + 4..pos + 4 + hash_len])
         .trim_end_matches('\0')
@@ -492,16 +492,16 @@ pub fn parse_kgg_header(data: &[u8]) -> Result<KggHeader> {
 pub fn decrypt_kgg(data: &[u8], keys: &KeyStore) -> Result<(Vec<u8>, String)> {
     let header = parse_kgg_header(data)?;
     if header.audio_offset > data.len() {
-        bail!("KGG 音频偏移超出文件范围");
+        bail!("KGG audio offset out of file range");
     }
     let ekey = keys.lookup(&header.audio_hash).ok_or_else(|| {
         Error::new(format!(
-            "KGG 需要 ekey：audio_hash={} 无密钥（用 --ekey/--ekey-file/--keys-json/--mmkv 提供）",
+            "KGG requires ekey: no key for audio_hash={} (provide via --ekey/--ekey-file/--keys-json/--mmkv)",
             header.audio_hash
         ))
     })?;
     let cipher = QmcCipher::new(derive_key(ekey)?)
-        .ok_or_else(|| Error::new("KGG ekey 无法建立解密器"))?;
+        .ok_or_else(|| Error::new("KGG: cannot build decryptor from ekey"))?;
     let mut audio = data[header.audio_offset..].to_vec();
     cipher.decrypt(&mut audio, 0);
     let format = sniff_audio(&audio)?;

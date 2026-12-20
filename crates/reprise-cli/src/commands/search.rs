@@ -60,7 +60,7 @@ pub fn execute(args: &SearchArgs, _config: &RepriseConfig, json_out: bool, quiet
         "total": total,
         "results": results.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
     });
-    let summary = format!("「{}」共 {} 条结果", args.query, total);
+    let summary = format!("\"{}\": {} results", args.query, total);
     emit_action_output(json_out, quiet, &payload, &summary);
     Ok(exit_codes::OK)
 }
@@ -78,7 +78,7 @@ fn parse_sources(specs: &[String]) -> Result<Vec<Source>> {
             "qobuz" => Source::Qobuz,
             other => {
                 return Err(Error::new(format!(
-                    "未知源 {other:?}；可用：apple|netease|qobuz"
+                    "unknown source {other:?}; available: apple|netease|qobuz"
                 )));
             }
         };

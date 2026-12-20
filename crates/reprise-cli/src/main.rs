@@ -124,7 +124,7 @@ fn run(argv: Vec<String>) -> i32 {
             }
             other => {
                 eprintln!(
-                    "error: `device {}` 尚未实现（见 TODO.md 阶段规划）",
+                    "error: `device {}` is not implemented yet (see TODO.md stage plan)",
                     device_command_name(other)
                 );
                 Ok(exit_codes::ACTION_FAILED)

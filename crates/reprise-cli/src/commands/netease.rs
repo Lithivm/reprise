@@ -65,7 +65,7 @@ fn save_session(client: &NeteaseClient, common: &NeteaseCommon) -> Result<()> {
     client
         .session()
         .save(Path::new(&common.state))
-        .map_err(|e| Error::new(format!("保存会话失败：{e}")))
+        .map_err(|e| Error::new(format!("failed to save session: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -88,7 +88,7 @@ fn read_password(args: &NeteaseLoginArgs) -> Result<String> {
         }
     }
     // stdin 一行（与 qobuz login 一致：提示走 stderr，可管道喂入）。
-    eprint!("网易云密码: ");
+    eprint!("NetEase Cloud Music password: ");
     std::io::stderr().flush().ok();
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line).map_err(|e| {
@@ -115,14 +115,14 @@ fn login(args: &NeteaseLoginArgs, json: bool, quiet: bool) -> Result<i32> {
         let imported = client.update_session(|s| s.import_cookie_text(&text));
         if !imported {
             return Err(Error::new(
-                "cookie 文本里没有可识别的 cookie（需要 MUSIC_A / MUSIC_U 等）",
+                "no recognizable cookie in the text (need MUSIC_A / MUSIC_U etc.)",
             ));
         }
         let account = match client.refresh_account() {
             Ok(account) => account,
             Err(e) => {
                 return Err(Error::new(format!(
-                    "cookie 校验失败（{e}）；请从浏览器复制最新 cookie"
+                    "cookie validation failed ({e}); please copy a fresh cookie from your browser"
                 )));
             }
         };
@@ -138,7 +138,7 @@ fn login(args: &NeteaseLoginArgs, json: bool, quiet: bool) -> Result<i32> {
             json,
             quiet,
             &payload,
-            &format!("已登录：{}（cookie 导入）", account.nickname),
+            &format!("logged in: {} (cookie import)", account.nickname),
         );
         return Ok(exit_codes::OK);
     }
@@ -152,7 +152,7 @@ fn login(args: &NeteaseLoginArgs, json: bool, quiet: bool) -> Result<i32> {
                 json,
                 quiet,
                 &json!({ "phone": phone }),
-                &format!("验证码已发送至 {phone}；收到后运行 `reprise netease login --cellphone {phone} --captcha <验证码>`"),
+                &format!("verification code sent to {phone}; then run `reprise netease login --cellphone {phone} --captcha <code>`"),
             );
             return Ok(exit_codes::OK);
         }
@@ -173,7 +173,7 @@ fn login(args: &NeteaseLoginArgs, json: bool, quiet: bool) -> Result<i32> {
             json,
             quiet,
             &payload,
-            &format!("已登录：{}（手机）", account.nickname),
+            &format!("logged in: {} (phone)", account.nickname),
         );
         return Ok(exit_codes::OK);
     }
@@ -182,14 +182,14 @@ fn login(args: &NeteaseLoginArgs, json: bool, quiet: bool) -> Result<i32> {
     let client = build_client(&args.common, http);
     let key = client.qr_login_key()?;
     let url = NeteaseClient::qr_login_url(&key);
-    eprintln!("请用手机网易云 App 扫码（或打开 {url}）");
+    eprintln!("scan with the NetEase Cloud Music mobile app (or open {url})");
     let deadline = Instant::now() + Duration::from_secs(args.timeout.max(1));
     let mut last_state = String::new();
     loop {
         match client.qr_login_check(&key) {
             Ok(QrState::Waiting) => {}
             Ok(QrState::Scanned { nickname, .. }) => {
-                let state = format!("已扫码（{nickname}），等待手机确认…");
+                let state = format!("scanned ({nickname}); waiting for confirmation on the phone…");
                 if state != last_state {
                     eprintln!("{state}");
                     last_state = state;
@@ -207,23 +207,23 @@ fn login(args: &NeteaseLoginArgs, json: bool, quiet: bool) -> Result<i32> {
                     "qr_url": url,
                 });
                 let summary = match &account {
-                    Some(a) => format!("已登录：{}", a.nickname),
-                    None => "已登录（扫码）".to_owned(),
+                    Some(a) => format!("logged in: {}", a.nickname),
+                    None => "logged in (QR scan)".to_owned(),
                 };
                 emit_action_output(json, quiet, &payload, &summary);
                 return Ok(exit_codes::OK);
             }
             Ok(QrState::Expired) => {
-                return Err(Error::new("二维码已超时，请重新运行登录"));
+                return Err(Error::new("QR code expired; please run login again"));
             }
             Ok(QrState::Other { code, message }) => {
-                return Err(Error::new(format!("扫码登录失败（{code}）：{message}")));
+                return Err(Error::new(format!("QR login failed ({code}): {message}")));
             }
-            Err(e) => return Err(Error::new(format!("扫码登录失败：{e}"))),
+            Err(e) => return Err(Error::new(format!("QR login failed: {e}"))),
         }
         if Instant::now() >= deadline {
             return Err(Error::new(format!(
-                "登录超时（{} 秒）；请重试或改用 --cookie-file 导入",
+                "login timed out after {} s; retry or import via --cookie-file",
                 args.timeout
             )));
         }
@@ -260,7 +260,7 @@ fn search(args: &NeteaseSearchArgs, json: bool, quiet: bool) -> Result<i32> {
         json,
         quiet,
         &payload,
-        &format!("「{}」命中 {} 首", args.query, items.len()),
+        &format!("\"{}\": {} tracks", args.query, items.len()),
     );
     Ok(exit_codes::OK)
 }
@@ -278,7 +278,7 @@ fn download(
     // 预校验（保留原报错文案）；编排层构建 EngineOptions 时会再解析一次。
     Level::parse(&args.level).ok_or_else(|| {
         Error::new(format!(
-            "未知音质 {:?}；可用：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
+            "unknown sound quality {:?}; available: standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
             args.level
         ))
     })?;
@@ -291,7 +291,7 @@ fn download(
             }
             if Level::parse(part).is_none() {
                 return Err(Error::new(format!(
-                    "未知音质 {:?}（--quality-priority）；可用：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
+                    "unknown sound quality {:?} (--quality-priority); available: standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
                     part
                 )));
             }
@@ -315,7 +315,7 @@ fn download(
             let pct = done * 100 / total;
             let prev = last_pct.swap(pct, Ordering::Relaxed);
             if pct >= 100 || prev + 1 < pct {
-                eprintln!("  进度 {done}/{total} 字节（{pct}%）");
+                eprintln!("  progress {done}/{total} bytes ({pct}%)");
             }
         })
     };
@@ -375,7 +375,7 @@ fn download(
         .map(|a| a.len())
         .unwrap_or(0);
     let summary = format!(
-        "「{}」共 {} 首：成功 {}，失败 {} → {}",
+        "\"{}\": {} tracks, {} ok, {} failed → {}",
         payload
             .get("collection")
             .and_then(|c| c.get("name"))
@@ -411,6 +411,6 @@ fn logout(args: &NeteaseCommon, json: bool, quiet: bool) -> Result<i32> {
     // 远端登出尽力而为（未登录时失败无妨）；本地会话一定清除。
     let _ = client.logout();
     save_session(&client, args)?;
-    emit_action_output(json, quiet, &json!({ "logged_out": true }), "已退出登录");
+    emit_action_output(json, quiet, &json!({ "logged_out": true }), "logged out");
     Ok(exit_codes::OK)
 }
