@@ -8,6 +8,7 @@
 //! 均为 `impl RepriseApp` 块，保持「GUI 薄壳、业务在 runtime」。
 
 mod i18n;
+mod icons;
 mod search_input;
 mod settings;
 mod view_account;
@@ -55,12 +56,12 @@ pub enum Tab {
     Settings,
 }
 
-pub const TABS: [(Tab, &str); 5] = [
-    (Tab::Download, "tab_download"),
-    (Tab::Queue, "tab_queue"),
-    (Tab::Account, "tab_account"),
-    (Tab::Logs, "tab_logs"),
-    (Tab::Settings, "tab_settings"),
+pub const TABS: [(Tab, &str, &str); 5] = [
+    (Tab::Download, "tab_download", "arrow-down-tray"),
+    (Tab::Queue, "tab_queue", "queue-list"),
+    (Tab::Account, "tab_account", "user-circle"),
+    (Tab::Logs, "tab_logs", "document-text"),
+    (Tab::Settings, "tab_settings", "cog-6-tooth"),
 ];
 
 /// 深/浅主题调色板（system 暂回落 dark，跟随系统检测待补）。
@@ -649,15 +650,21 @@ impl Render for RepriseApp {
             .w(px(160.0))
             .p(px(8.0))
             .gap_2()
-            .children(TABS.map(|(t, label)| {
+            .children(TABS.map(|(t, label, icon)| {
                 let active = t == self.tab;
+                let fg = if active { pal.fg } else { pal.muted };
                 let mut item = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded_md()
                     .cursor_pointer()
                     .bg(rgb(if active { pal.card_hover } else { pal.bg }))
-                    .text_color(rgb(if active { pal.fg } else { pal.muted }))
+                    .text_color(rgb(fg))
+                    .child(crate::icons::icon(icon, fg, 16.0))
                     .child(SharedString::from(self.t(label)));
                 item.interactivity().on_click(cx.listener(move |this, _, _, _| this.tab = t));
                 item

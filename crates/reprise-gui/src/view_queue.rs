@@ -3,6 +3,7 @@
 
 use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
 
+use crate::icons::icon;
 use crate::{ItemStatus, QueueItem, RepriseApp};
 
 impl RepriseApp {
@@ -99,7 +100,7 @@ impl RepriseApp {
                 .rounded_md()
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
-                .child(SharedString::from(self.t("open_loc")));
+                .child(icon("folder-open", pal.fg, 16.0));
             open.interactivity().on_click(cx.listener(move |_, _, _, _| {
                 RepriseApp::open_location(&path);
             }));
@@ -113,7 +114,7 @@ impl RepriseApp {
                 .rounded_md()
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
-                .child(SharedString::from(self.t("retry")));
+                .child(icon("arrow-path", pal.fg, 16.0));
             retry.interactivity().on_click(cx.listener(move |this, _, _, _| {
                 let Some(old) = this.queue.get(idx) else { return };
                 let params = old.params.clone();

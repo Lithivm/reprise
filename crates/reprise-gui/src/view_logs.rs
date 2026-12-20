@@ -3,6 +3,7 @@
 
 use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
 
+use crate::icons::icon;
 use crate::RepriseApp;
 
 const LOG_RING: usize = 500;
@@ -24,7 +25,7 @@ impl RepriseApp {
             .rounded_md()
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
-            .child(SharedString::from(self.t("clear")));
+            .child(icon("trash", pal.fg, 16.0));
         clear.interactivity().on_click(cx.listener(|this, _, _, _| this.logs.clear()));
 
         if self.logs.is_empty() {

@@ -3,6 +3,7 @@
 
 use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
 
+use crate::icons::icon;
 use crate::settings::CONFIG_PATH;
 use crate::view_download::sources_capsules;
 use crate::RepriseApp;
@@ -67,7 +68,7 @@ impl RepriseApp {
             .bg(rgb(pal.accent))
             .cursor_pointer()
             .text_color(rgb(0xffffff))
-            .child(SharedString::from(self.t("save")));
+            .child(icon("check", 0xffffff, 16.0));
         save.interactivity().on_click(cx.listener(|this, _, _, cx| {
             this.save_settings(cx);
         }));

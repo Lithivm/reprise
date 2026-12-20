@@ -5,6 +5,7 @@
 
 use gpui::{div, px, rgb, rgba, prelude::*, Context, ParentElement, SharedString, Styled};
 
+use crate::icons::icon;
 use crate::{ModalState, RepriseApp};
 use reprise_runtime::sources::Source;
 
@@ -19,7 +20,7 @@ impl RepriseApp {
                 .cursor_pointer()
                 .bg(rgb(pal.card_hover))
                 .text_color(rgb(pal.fg))
-                .child(SharedString::from(self.t("search")));
+                .child(icon("magnifying-glass", pal.fg, 16.0));
             btn.interactivity()
                 .on_click(cx.listener(|this, _, _, cx| this.start_search(cx)));
             btn
@@ -236,7 +237,7 @@ impl RepriseApp {
                 let mut b = div()
                     .px(px(4.0))
                     .cursor_pointer()
-                    .child("◀");
+                    .child(icon("chevron-left", pal.fg, 12.0));
                 b.interactivity().on_click(cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         if i > 0 {
@@ -247,7 +248,7 @@ impl RepriseApp {
                 b
             };
             let right = {
-                let mut b = div().px(px(4.0)).cursor_pointer().child("▶");
+                let mut b = div().px(px(4.0)).cursor_pointer().child(icon("chevron-right", pal.fg, 12.0));
                 b.interactivity().on_click(cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         if i + 1 < m.chain.len() {
@@ -258,7 +259,7 @@ impl RepriseApp {
                 b
             };
             let remove = {
-                let mut b = div().px(px(4.0)).cursor_pointer().child("×");
+                let mut b = div().px(px(4.0)).cursor_pointer().child(icon("x-mark", pal.fg, 12.0));
                 b.interactivity().on_click(cx.listener(move |this, _, _, _| {
                     if let Some(m) = this.modal.as_mut() {
                         m.chain.remove(i);
@@ -277,7 +278,7 @@ impl RepriseApp {
                 .rounded_full()
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
-                .child(self.t("add"));
+                .child(icon("plus", pal.fg, 12.0));
             b.interactivity().on_click(cx.listener(move |this, _, _, _| {
                 let Some(m) = this.modal.as_mut() else { return };
                 let options = sources_capsules(m.hit.source);
@@ -339,7 +340,7 @@ impl RepriseApp {
                 .bg(rgb(pal.accent))
                 .cursor_pointer()
                 .text_color(rgb(0xffffff))
-                .child(SharedString::from(self.t("modal_download")));
+                .child(icon("arrow-down-tray", 0xffffff, 16.0));
             b.interactivity().on_click(cx.listener(|this, _, _, _| {
                 if let Some(m) = this.modal.take() {
                     let hit = m.hit.clone();
@@ -356,7 +357,7 @@ impl RepriseApp {
                 .rounded_md()
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
-                .child(SharedString::from("×"));
+                .child(icon("x-mark", pal.fg, 16.0));
             b.interactivity().on_click(cx.listener(|this, _, _, _| this.modal = None));
             b
         };

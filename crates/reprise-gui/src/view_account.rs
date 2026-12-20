@@ -12,6 +12,7 @@ use std::sync::Arc;
 use reprise_net::http::HttpGet;
 
 use crate::search_input::TextInput;
+use crate::icons::icon;
 use crate::{QrStatus, RepriseApp};
 const TEST_URLS: [&str; 3] = [
     "https://music.apple.com",
@@ -82,7 +83,7 @@ impl RepriseApp {
                 .rounded_md()
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
-                .child(SharedString::from(self.t("test_conn")));
+                .child(icon("signal", pal.fg, 16.0));
             if busy {
                 test = test.child(SharedString::from("…"));
             }
@@ -116,7 +117,7 @@ impl RepriseApp {
             .bg(rgb(pal.accent))
             .cursor_pointer()
             .text_color(rgb(0xffffff))
-            .child(SharedString::from(self.t("login")));
+            .child(icon("arrow-right-on-rectangle", 0xffffff, 16.0));
         login.interactivity().on_click(cx.listener(|this, _, _, cx| {
             this.start_apple_login(cx);
         }));
@@ -127,7 +128,7 @@ impl RepriseApp {
             .rounded_md()
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
-            .child(SharedString::from(self.t("two_fa")));
+            .child(icon("lock-closed", pal.fg, 16.0));
         submit_otp.interactivity().on_click(cx.listener(|this, _, _, cx| {
             let code = this.acct.apple_2fa.update(cx, |t, _| t.content());
             *this.acct.otp_slot.lock().unwrap() = Some(code);
@@ -153,7 +154,7 @@ impl RepriseApp {
             .bg(rgb(pal.accent))
             .cursor_pointer()
             .text_color(rgb(0xffffff))
-            .child(SharedString::from(self.t("login")));
+            .child(icon("arrow-right-on-rectangle", 0xffffff, 16.0));
         login.interactivity().on_click(cx.listener(|this, _, _, cx| {
             this.start_qobuz_login(cx);
         }));
@@ -176,7 +177,7 @@ impl RepriseApp {
                 .rounded_md()
                 .bg(rgb(pal.card_hover))
                 .cursor_pointer()
-                .child(SharedString::from(self.t("refresh_qr")));
+                .child(icon("arrow-path", pal.fg, 16.0));
             btn.interactivity().on_click(cx.listener(|this, _, _, _| {
                 this.start_netease_qr();
             }));
@@ -208,7 +209,7 @@ impl RepriseApp {
             .rounded_md()
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
-            .child(SharedString::from(self.t("refresh_qr")));
+            .child(icon("arrow-path", pal.fg, 16.0));
         refresh.interactivity().on_click(cx.listener(|this, _, _, _| {
             this.start_netease_qr();
         }));
