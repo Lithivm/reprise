@@ -1224,27 +1224,37 @@ impl RepriseApp {
                     .flex_1()
                     .h_full(),
             )
-            // 三个按钮用普通客户区交互元素，不用 window_control_area：后者被 gpui 当作
-            // 平台非客户区处理，鼠标在按钮间移动时 hover 状态不随重绘更新；客户区元素
-            // 与应用其余控件走同一套 hover 重绘路径。点击改走 on_mouse_down + 窗口 API。
+            // 最小化/关闭用客户区按钮：on_mouse_down + 窗口 API（minimize_window/
+            // remove_window），hover 与应用其余控件走同一条重绘路径。
             .child(widgets::click(
                 ctrl("window-minimize", pal.muted, pal.card_hover),
                 cx,
                 |_this, window, _cx| window.minimize_window(),
             ))
-            .child(widgets::click(
-                ctrl(
-                    if maximized {
-                        "window-restore"
-                    } else {
-                        "window-maximize"
-                    },
-                    pal.muted,
-                    pal.card_hover,
-                ),
-                cx,
-                |_this, window, _cx| window.zoom_window(),
-            ))
+            // 最大化交给平台（window_control_area::Max）：客户区按钮只能调
+            // zoom_window()，而它在 Windows 上只发 SW_MAXIMIZE——只最大化、不还原，
+            // 点第二次没反应。NC 区域的点击若没有元素消费，gpui 会落回 Windows 默认
+            // 行为，在最大化/还原之间切换（gpui_platform_windows 对 WM_NCLBUTTONDOWN
+            // 的注释明确说明了这一点）。
+            .child(
+                div()
+                    .window_control_area(WindowControlArea::Max)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(45.0))
+                    .h_full()
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
+                    .child(crate::icons::icon(
+                        if maximized {
+                            "window-restore"
+                        } else {
+                            "window-maximize"
+                        },
+                        pal.muted,
+                        15.0,
+                    )),
+            )
             .child(widgets::click(
                 ctrl("x-mark", pal.fg, pal.danger),
                 cx,
