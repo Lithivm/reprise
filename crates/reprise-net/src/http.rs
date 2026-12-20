@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
 
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Proxy};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,8 +162,14 @@ impl UreqClient {
 
     /// Native TLS with an explicit proxy.
     pub fn with_proxy(proxy: Option<Proxy>) -> Self {
+        // ureq 3.x 默认 `RootCerts::WebPki`（Mozilla 内置根）。部分站点（如网易云
+        // interface.music.163.com 的 DigiCert 交叉签名链）在该配置下经 native-tls
+        // 校验会报 “unable to find any user-specified roots in the final cert chain”。
+        // 显式改用平台根证书库（Windows schannel / macOS Security.framework），
+        // 与浏览器/系统信任一致。
         let tls = TlsConfig::builder()
             .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
             .build();
         let config = Agent::config_builder()
             .http_status_as_error(false)
