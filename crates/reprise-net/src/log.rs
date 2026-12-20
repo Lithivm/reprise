@@ -6,7 +6,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// UI 日志 sink（GUI 日志页注册以接收日志行副本；CLI 不注册，保持纯 stderr）。
-type LogSink = Arc<dyn Fn(String) + Send + Sync>;
+/// 结构化日志记录：交给注册的 sink（GUI 按级别着色/过滤用）。
+#[derive(Debug, Clone)]
+pub struct LogRecord {
+    pub level: Level,
+    pub module: String,
+    pub message: String,
+}
+
+type LogSink = Arc<dyn Fn(LogRecord) + Send + Sync>;
 
 static SINKS: RwLock<Vec<LogSink>> = RwLock::new(Vec::new());
 
@@ -15,7 +23,7 @@ pub fn add_log_sink(sink: LogSink) {
     SINKS.write().unwrap().push(sink);
 }
 
-pub const LOGGER_ROOT: &str = "hiro";
+pub const LOGGER_ROOT: &str = "reprise";
 pub const REDACTED: &str = "<redacted>";
 
 static LOG_LEVEL: AtomicU8 = AtomicU8::new(1);
@@ -702,9 +710,9 @@ impl Level {
         match self {
             Level::Debug => "DEBUG",
             Level::Info => "INFO",
-            Level::Warning => "WARNING",
+            Level::Warning => "WARN",
             Level::Error => "ERROR",
-            Level::Critical => "CRITICAL",
+            Level::Critical => "ERROR",
         }
     }
 }
@@ -735,34 +743,27 @@ impl Logger {
         if (level as u8) < log_level() {
             return;
         }
-        let rendered = redact_text(message);
-        let line = match level {
-            Level::Error | Level::Critical => {
-                if rendered.starts_with("[ERROR]") {
-                    rendered
-                } else {
-                    format!("[ERROR] {rendered}")
-                }
-            }
-            Level::Warning => {
-                if rendered.starts_with("[hiro]") {
-                    rendered
-                } else {
-                    format!("[hiro] [WARN] {rendered}")
-                }
-            }
-            Level::Info => {
-                if rendered.starts_with("[hiro]") {
-                    rendered
-                } else {
-                    format!("[hiro] {rendered}")
-                }
-            }
-            Level::Debug => format!("[hiro] [DEBUG] {rendered}"),
+        let redacted = redact_text(message);
+        // 模块名 = 层级名去掉 root 前缀；root logger 不带模块段。
+        let module = self
+            .name
+            .strip_prefix(&format!("{LOGGER_ROOT}."))
+            .unwrap_or("")
+            .to_owned();
+        let mod_tag = if module.is_empty() {
+            String::new()
+        } else {
+            format!("[{module}] ")
         };
+        // 格式：[级别] [模块] 消息；stderr 纯文本不带色码。
+        let line = format!("[{}] {mod_tag}{redacted}", level.as_str());
         eprintln!("{}", strip_ansi(&line));
         for sink in SINKS.read().unwrap().iter() {
-            sink(line.clone());
+            sink(LogRecord {
+                level,
+                module: module.clone(),
+                message: redacted.clone(),
+            });
         }
     }
 
@@ -791,7 +792,7 @@ impl Logger {
     }
 }
 
-/// Return a logger under the `hiro.*` namespace.
+/// Return a logger under the `reprise.*` namespace.
 pub fn get_logger(name: &str) -> Logger {
     let full_name = if name == LOGGER_ROOT || name.starts_with(&format!("{LOGGER_ROOT}.")) {
         name.to_owned()

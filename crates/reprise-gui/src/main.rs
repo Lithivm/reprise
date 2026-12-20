@@ -216,7 +216,7 @@ pub struct RepriseApp {
     pub queue: Vec<QueueItem>,
     pub events_rx: Receiver<UiEvent>,
     pub events_tx: Sender<UiEvent>,
-    pub logs_rx: Receiver<String>,
+    pub logs_rx: Receiver<reprise_net::log::LogRecord>,
     pub settings: Settings,
     pub editing: Settings,
     /// 设置页字符串字段的编辑实体（保存时读回 editing）。
@@ -225,7 +225,7 @@ pub struct RepriseApp {
     pub edit_name_tpl: Entity<TextInput>,
     pub edit_dir_tpl: Entity<TextInput>,
     /// 日志缓冲（ring，最多 500 行）。
-    pub logs: Vec<String>,
+    pub logs: Vec<reprise_net::log::LogRecord>,
     pub modal: Option<ModalState>,
     pub acct: AccountState,
     /// 打开的下拉（模态并发/设置下拉共用一个槽）。
@@ -666,7 +666,10 @@ impl Render for RepriseApp {
                     .text_color(rgb(fg))
                     .child(crate::icons::icon(icon, fg, 16.0))
                     .child(SharedString::from(self.t(label)));
-                item.interactivity().on_click(cx.listener(move |this, _, _, _| this.tab = t));
+                item.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
+                    this.tab = t;
+                    reprise_net::log::get_logger("gui").info(&format!("ui click tab {}", t as u8));
+                }));
                 item
             }));
 
@@ -684,6 +687,10 @@ impl Render for RepriseApp {
             .flex()
             .bg(rgb(pal.bg))
             .text_color(rgb(pal.fg))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|_, _, _, cx| {
+                // 鼠标监听不会自动 notify：任何按下都标脏重绘，覆盖所有按钮动作。
+                cx.notify();
+            }))
             .child(tab_bar)
             .child(content);
         if self.modal.is_some() {

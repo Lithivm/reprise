@@ -3,13 +3,15 @@
 
 use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
 
+use reprise_net::log::{level_label, Level, LogRecord};
+
 use crate::icons::icon;
 use crate::RepriseApp;
 
 const LOG_RING: usize = 500;
 
 impl RepriseApp {
-    pub fn append_logs(&mut self, lines: Vec<String>) {
+    pub fn append_logs(&mut self, lines: Vec<LogRecord>) {
         self.logs.extend(lines);
         if self.logs.len() > LOG_RING {
             let drop = self.logs.len() - LOG_RING;
@@ -26,7 +28,7 @@ impl RepriseApp {
             .bg(rgb(pal.card_hover))
             .cursor_pointer()
             .child(icon("trash", pal.fg, 16.0));
-        clear.interactivity().on_click(cx.listener(|this, _, _, _| this.logs.clear()));
+        clear.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.logs.clear()));
 
         if self.logs.is_empty() {
             return div()
@@ -43,11 +45,25 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .gap_0()
-            .children(self.logs.iter().map(|line| {
+            .children(self.logs.iter().map(|rec| {
+                // 按级别着色：ERROR 红 / WARN 橙 / DEBUG 灰 / INFO 默认前景色。
+                let color = match rec.level {
+                    Level::Error | Level::Critical => 0xef4444,
+                    Level::Warning => 0xf59e0b,
+                    Level::Debug => 0x6b7280,
+                    Level::Info => pal.fg,
+                };
+                let mod_tag = if rec.module.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}] ", rec.module)
+                };
+                let text = format!("[{}] {mod_tag}{}", level_label(rec.level), rec.message);
                 div()
                     .text_sm()
                     .whitespace_normal()
-                    .child(SharedString::from(line.clone()))
+                    .text_color(rgb(color))
+                    .child(SharedString::from(text))
             }));
 
         div()
