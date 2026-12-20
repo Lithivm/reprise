@@ -65,6 +65,12 @@ impl TextInput {
         self.content.to_string()
     }
 
+    /// 预填内容（设置页初始化用）。
+    pub fn set_content(&mut self, text: &str) {
+        self.content = SharedString::from(text);
+        self.selected_range = 0..0;
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
@@ -288,17 +294,6 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
-    fn reset(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.content = "".into();
-        self.selected_range = 0..0;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        self.last_layout = None;
-        self.last_bounds = None;
-        self.is_selecting = false;
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
-    }
 }
 
 impl EntityInputHandler for TextInput {

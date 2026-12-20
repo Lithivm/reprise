@@ -3,20 +3,33 @@
 //! 构建前置（实测见 TODO.md 阶段 8「gpui 工具链探针」）：
 //! - `GPUI_FXC_PATH` 指向 Windows SDK 的 `fxc.exe`；
 //! - PATH 里有 WinLibs mingw64 的 `windres`/`gcc`（embed-resource 编译窗口 manifest 用）。
+//!
+//! 模块划分：本文件只有外壳（tab/状态/worker 事件泵）；五个视图在 view_*.rs，
+//! 均为 `impl RepriseApp` 块，保持「GUI 薄壳、业务在 runtime」。
 
+mod i18n;
 mod search_input;
+mod settings;
+mod view_account;
+mod view_download;
+mod view_logs;
+mod view_queue;
+mod view_settings;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, px, rgb, size, prelude::*, App, Bounds, Context, Entity, IntoElement, ParentElement,
     Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
+use i18n::Lang;
 use search_input::TextInput;
+use settings::{Settings, CONFIG_PATH};
 
 use reprise_net::{HttpAll, UreqClient};
 use reprise_runtime::orchestrate::{
@@ -27,13 +40,14 @@ use reprise_runtime::sources::naming::NamingTemplates;
 use reprise_runtime::sources::netease::link::ResourceKind;
 use reprise_runtime::sources::netease::session::Session;
 use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient};
+use reprise_runtime::sources::netease::client::QrState;
 use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession};
 use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceResult};
 use reprise_runtime::sources::Source;
 
 /// 左侧 tab 顺序即定稿顺序。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub enum Tab {
     Download,
     Queue,
     Account,
@@ -41,44 +55,137 @@ enum Tab {
     Settings,
 }
 
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Download, "下载"),
-    (Tab::Queue, "队列"),
-    (Tab::Account, "账户"),
-    (Tab::Logs, "日志"),
-    (Tab::Settings, "设置"),
+pub const TABS: [(Tab, &str); 5] = [
+    (Tab::Download, "tab_download"),
+    (Tab::Queue, "tab_queue"),
+    (Tab::Account, "tab_account"),
+    (Tab::Logs, "tab_logs"),
+    (Tab::Settings, "tab_settings"),
 ];
 
-/// 队列任务的可重建参数（Apple 排队待账户页接线，本刀不含）。
+/// 深/浅主题调色板（system 暂回落 dark，跟随系统检测待补）。
+pub struct Palette {
+    pub bg: u32,
+    pub card: u32,
+    pub card_hover: u32,
+    pub fg: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub ok: u32,
+    pub danger: u32,
+    pub danger_bg: u32,
+}
+
+impl Palette {
+    pub fn for_theme(theme: &str) -> Self {
+        if theme == "light" {
+            Palette {
+                bg: 0xf5f5f5,
+                card: 0xffffff,
+                card_hover: 0xe8e8e8,
+                fg: 0x1a1a1a,
+                muted: 0x6a6a6a,
+                accent: 0x2f6f3f,
+                ok: 0x2f6f3f,
+                danger: 0x8a2f2f,
+                danger_bg: 0xf3dcdc,
+            }
+        } else {
+            Palette {
+                bg: 0x181818,
+                card: 0x222222,
+                card_hover: 0x2f2f2f,
+                fg: 0xe0e0e0,
+                muted: 0x9a9a9a,
+                accent: 0x2f6f3f,
+                ok: 0x2f6f3f,
+                danger: 0x8a2f2f,
+                danger_bg: 0x3a2222,
+            }
+        }
+    }
+}
+
+/// 队列任务的可重建参数（Apple 入队待账户接线，本刀不含）。
 #[derive(Clone)]
-enum JobParams {
-    Qobuz { target: QobuzTarget, quality: String },
-    Netease { target: String },
+pub enum JobParams {
+    Qobuz {
+        target: QobuzTarget,
+        quality: String,
+        out_dir: String,
+        embed_cover: bool,
+    },
+    Netease {
+        target: String,
+        quality_priority: Option<String>,
+        out_dir: String,
+        embed_cover: bool,
+        write_lyrics: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ItemStatus {
+pub enum ItemStatus {
     Running,
     Done,
     Failed,
 }
 
-struct QueueItem {
-    params: JobParams,
-    label: String,
-    source: Source,
-    status: ItemStatus,
-    bytes_done: u64,
-    bytes_total: u64,
+pub struct QueueItem {
+    pub params: JobParams,
+    pub label: String,
+    pub source: Source,
+    pub status: ItemStatus,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
     /// 最近一次字节采样（算速度用）。
-    sample: Option<(u64, Instant)>,
-    speed_bps: f64,
-    error: Option<String>,
-    out_paths: Vec<String>,
+    pub sample: Option<(u64, Instant)>,
+    pub speed_bps: f64,
+    pub error: Option<String>,
+    pub out_paths: Vec<String>,
+}
+
+/// 下载模态：源锁定的 hit + 临时质量链 + 并发选择。
+pub struct ModalState {
+    pub hit: SearchHit,
+    pub chain: Vec<String>,
+    pub concurrency: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QrStatus {
+    Waiting,
+    Scanned,
+    Confirmed,
+    Expired,
+    None,
+}
+
+pub struct QrSession {
+    pub key: String,
+    pub width: usize,
+    /// 行主序布尔矩阵（true=黑模块）。
+    pub cells: Vec<bool>,
+    pub status: QrStatus,
+}
+
+pub struct AccountState {
+    pub expanded: [bool; 3],
+    pub apple_email: Entity<TextInput>,
+    pub apple_pwd: Entity<TextInput>,
+    pub apple_2fa: Entity<TextInput>,
+    /// 2FA 回调槽：login 回调轮询此处等用户填码。
+    pub otp_slot: Arc<Mutex<Option<String>>>,
+    pub qobuz_email: Entity<TextInput>,
+    pub qobuz_pwd: Entity<TextInput>,
+    pub qr: Option<QrSession>,
+    /// 每源状态文案（登录/测试连接结果）。
+    pub status: [String; 3],
+    pub busy: [bool; 3],
 }
 
 /// worker 线程 → UI 的事件。
-enum UiEvent {
+pub enum UiEvent {
     SearchDone(Vec<SourceResult>),
     Progress { idx: usize, event: ProgressEvent },
     Done {
@@ -87,43 +194,104 @@ enum UiEvent {
         errors: Vec<String>,
         skipped: usize,
     },
+    /// 账户操作结果（idx = 源序号 0 Apple / 1 Qobuz / 2 网易云）。
+    AcctMsg { idx: usize, msg: String },
+    /// 网易云 QR 状态轮询更新。
+    QrStatus(QrStatus),
+    /// 网易云 QR 初始化（key + 模块矩阵）。
+    QrInit { key: String, width: usize, cells: Vec<bool> },
 }
 
-/// 全局状态（阶段 7 逐步填充：设置/账户/日志等）。
-struct RepriseApp {
-    tab: Tab,
-    input: Entity<TextInput>,
+/// 全局状态（阶段 7）。
+pub struct RepriseApp {
+    pub tab: Tab,
+    pub input: Entity<TextInput>,
     /// [Apple, Qobuz, 网易云] 搜索源开关。
-    sources: [bool; 3],
-    searching: bool,
-    results: Vec<SourceResult>,
-    queue: Vec<QueueItem>,
-    events_rx: Receiver<UiEvent>,
-    events_tx: Sender<UiEvent>,
+    pub sources: [bool; 3],
+    pub searching: bool,
+    pub results: Vec<SourceResult>,
+    /// 展开的结果卡片（分组键）。
+    pub expanded: Option<String>,
+    pub queue: Vec<QueueItem>,
+    pub events_rx: Receiver<UiEvent>,
+    pub events_tx: Sender<UiEvent>,
+    pub logs_rx: Receiver<String>,
+    pub settings: Settings,
+    pub editing: Settings,
+    /// 设置页字符串字段的编辑实体（保存时读回 editing）。
+    pub edit_out: Entity<TextInput>,
+    pub edit_proxy: Entity<TextInput>,
+    pub edit_name_tpl: Entity<TextInput>,
+    pub edit_dir_tpl: Entity<TextInput>,
+    /// 日志缓冲（ring，最多 500 行）。
+    pub logs: Vec<String>,
+    pub modal: Option<ModalState>,
+    pub acct: AccountState,
+    /// 打开的下拉（模态并发/设置下拉共用一个槽）。
+    pub open_drop: Option<String>,
 }
 
 impl RepriseApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let (log_tx, log_rx) = mpsc::channel();
+        reprise_net::log::add_log_sink(Arc::new(move |line| {
+            let _ = log_tx.send(line);
+        }));
+        let settings = Settings::load(Path::new(CONFIG_PATH));
         Self {
             tab: Tab::Download,
             input: cx.new(|cx| TextInput::new(cx)),
             sources: [true, true, true],
             searching: false,
             results: Vec::new(),
+            expanded: None,
             queue: Vec::new(),
             events_rx: rx,
             events_tx: tx,
+            logs_rx: log_rx,
+            settings: settings.clone(),
+            editing: settings.clone(),
+            edit_out: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.out_dir); t }),
+            edit_proxy: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.proxy); t }),
+            edit_name_tpl: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.name_template); t }),
+            edit_dir_tpl: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.dir_template); t }),
+            logs: Vec::new(),
+            modal: None,
+            acct: AccountState {
+                expanded: [false, false, false],
+                apple_email: cx.new(|cx| TextInput::new(cx)),
+                apple_pwd: cx.new(|cx| TextInput::new(cx)),
+                apple_2fa: cx.new(|cx| TextInput::new(cx)),
+                otp_slot: Arc::new(Mutex::new(None)),
+                qobuz_email: cx.new(|cx| TextInput::new(cx)),
+                qobuz_pwd: cx.new(|cx| TextInput::new(cx)),
+                qr: None,
+                status: [String::new(), String::new(), String::new()],
+                busy: [false, false, false],
+            },
+            open_drop: None,
         }
     }
 
-    fn start_search(&mut self, cx: &mut Context<Self>) {
+    pub fn lang(&self) -> Lang {
+        Lang::from_str(&self.settings.language)
+    }
+    pub fn t(&self, key: &str) -> &'static str {
+        i18n::t(self.lang(), key)
+    }
+    pub fn pal(&self) -> Palette {
+        Palette::for_theme(&self.settings.theme)
+    }
+
+    pub fn start_search(&mut self, cx: &mut Context<Self>) {
         let query = self.input.update(cx, |t, _| t.content());
         if query.trim().is_empty() {
             return;
         }
         self.searching = true;
         self.results.clear();
+        self.expanded = None;
 
         let mut sources = Vec::new();
         if self.sources[0] {
@@ -163,7 +331,9 @@ impl RepriseApp {
         });
     }
 
-    fn queue_hit(&mut self, hit: &SearchHit) {
+    /// 入队：质量链来自模态（临时），其余选项来自已保存设置。
+    pub fn queue_hit(&mut self, hit: &SearchHit, chain: &[String]) {
+        let s = &self.settings;
         let params = match hit.source {
             Source::Qobuz => {
                 let Ok(id) = hit.source_id.parse::<i64>() else {
@@ -171,11 +341,21 @@ impl RepriseApp {
                 };
                 JobParams::Qobuz {
                     target: QobuzTarget::Track(id),
-                    quality: "best".to_owned(),
+                    quality: chain.first().cloned().unwrap_or_else(|| "best".into()),
+                    out_dir: s.out_dir.clone(),
+                    embed_cover: s.embed_cover,
                 }
             }
             Source::Netease => JobParams::Netease {
                 target: hit.source_id.clone(),
+                quality_priority: if chain.is_empty() {
+                    None
+                } else {
+                    Some(chain.join(","))
+                },
+                out_dir: s.out_dir.clone(),
+                embed_cover: s.embed_cover,
+                write_lyrics: s.fetch_lyrics,
             },
             // Apple 排队待账户页接线（需登录会话）。
             Source::Apple => return,
@@ -197,7 +377,7 @@ impl RepriseApp {
         spawn_worker(idx, self.queue[idx].params.clone(), self.events_tx.clone());
     }
 
-    fn apply(&mut self, event: UiEvent) {
+    pub fn apply(&mut self, event: UiEvent, _cx: &mut Context<Self>) {
         match event {
             UiEvent::SearchDone(results) => {
                 self.results = results;
@@ -235,6 +415,7 @@ impl RepriseApp {
                 errors,
                 skipped,
             } => {
+                let skipped_msg = self.t("skipped").to_owned();
                 let Some(item) = self.queue.get_mut(idx) else {
                     return;
                 };
@@ -244,12 +425,59 @@ impl RepriseApp {
                     item.error = Some(errors.join("; "));
                 } else if skipped > 0 && item.out_paths.is_empty() {
                     item.status = ItemStatus::Done;
-                    item.error = Some("已跳过（文件存在）".to_owned());
+                    item.error = Some(skipped_msg);
                 } else {
                     item.status = ItemStatus::Done;
                 }
             }
+            UiEvent::AcctMsg { idx, msg } => {
+                self.acct.status[idx] = msg;
+                self.acct.busy[idx] = false;
+            }
+            UiEvent::QrStatus(status) => {
+                if let Some(qr) = self.acct.qr.as_mut() {
+                    qr.status = status;
+                }
+            }
+            UiEvent::QrInit { key, width, cells } => {
+                self.acct.qr = Some(QrSession {
+                    key: key.clone(),
+                    width,
+                    cells,
+                    status: QrStatus::Waiting,
+                });
+                // 轮询线程：每 2s 查一次扫码状态，确认/过期即停。
+                let tx = self.events_tx.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let client = NeteaseClient::new(
+                        Arc::new(UreqClient::new()),
+                        Session::load(Path::new("state")).unwrap_or_default(),
+                        ClientOptions::default(),
+                    );
+                    let qs = match client.qr_login_check(&key) {
+                        Ok(QrState::Waiting) => QrStatus::Waiting,
+                        Ok(QrState::Scanned { .. }) => QrStatus::Scanned,
+                        Ok(QrState::Confirmed) => QrStatus::Confirmed,
+                        Ok(QrState::Expired) => QrStatus::Expired,
+                        Ok(QrState::Other { .. }) => QrStatus::Waiting,
+                        Err(_) => QrStatus::Expired,
+                    };
+                    let stop = matches!(qs, QrStatus::Confirmed | QrStatus::Expired);
+                    let _ = tx.send(UiEvent::QrStatus(qs));
+                    if stop {
+                        break;
+                    }
+                });
+            }
         }
+    }
+
+    /// 打开文件所在目录（Windows explorer）。
+    pub fn open_location(path: &str) {
+        let dir = Path::new(path);
+        let dir = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(dir);
+        let _ = Command::new("explorer").arg(dir).spawn();
     }
 }
 
@@ -264,7 +492,7 @@ fn qobuz_app_client(http: Arc<dyn HttpAll>) -> Option<QobuzClient> {
 }
 
 /// worker：构造客户端 + 调统一编排层；进度/结果经 mpsc 回 UI。
-fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
+pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
     std::thread::spawn(move || {
         let progress: ProgressFn = {
             let tx = tx.clone();
@@ -274,14 +502,19 @@ fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
         };
         let http: Arc<dyn HttpAll> = Arc::new(UreqClient::new());
         let outcome = match params {
-            JobParams::Qobuz { target, quality } => {
+            JobParams::Qobuz {
+                target,
+                quality,
+                out_dir,
+                embed_cover,
+            } => {
                 let id = std::env::var("QOBUZ_APP_ID").unwrap_or_default();
                 let secret = std::env::var("QOBUZ_APP_SECRET").unwrap_or_default();
                 if id.is_empty() || secret.is_empty() {
                     let _ = tx.send(UiEvent::Done {
                         idx,
                         files: Vec::new(),
-                        errors: vec!["Qobuz app 凭据缺失（QOBUZ_APP_ID/QOBUZ_APP_SECRET）".to_owned()],
+                        errors: vec!["Qobuz app credentials missing (QOBUZ_APP_ID/QOBUZ_APP_SECRET)".to_owned()],
                         skipped: 0,
                     });
                     return;
@@ -303,10 +536,10 @@ fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                         client,
                         target,
                         options: QobuzOptions {
-                            out_dir: PathBuf::from("downloads"),
+                            out_dir: PathBuf::from(out_dir),
                             quality,
                             overwrite: true,
-                            embed_cover: true,
+                            embed_cover,
                             naming: NamingTemplates {
                                 name_template: None,
                                 dir_template: None,
@@ -316,7 +549,13 @@ fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                     Some(progress),
                 )
             }
-            JobParams::Netease { target } => {
+            JobParams::Netease {
+                target,
+                quality_priority,
+                out_dir,
+                embed_cover,
+                write_lyrics,
+            } => {
                 let client = NeteaseClient::new(
                     http.clone(),
                     Session::load(Path::new("state")).unwrap_or_default(),
@@ -329,12 +568,16 @@ fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                         target,
                         bare_id_kind: ResourceKind::Song,
                         options: NeteaseOptions {
-                            out_dir: PathBuf::from("downloads"),
-                            level: "lossless".to_owned(),
-                            quality_priority: None,
+                            out_dir: PathBuf::from(out_dir),
+                            level: quality_priority
+                                .as_deref()
+                                .and_then(|p| p.split(',').next())
+                                .unwrap_or("lossless")
+                                .to_owned(),
+                            quality_priority,
                             overwrite: true,
-                            embed_cover: true,
-                            write_lyrics: true,
+                            embed_cover,
+                            write_lyrics,
                             allow_lower_quality: true,
                             name_template: None,
                             dir_template: None,
@@ -365,7 +608,7 @@ fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
     });
 }
 
-fn fmt_speed(bps: f64) -> String {
+pub fn fmt_speed(bps: f64) -> String {
     if bps <= 0.0 {
         return String::new();
     }
@@ -378,20 +621,28 @@ fn fmt_speed(bps: f64) -> String {
 
 impl Render for RepriseApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 排干 worker 事件；有运行中任务则请求下一帧继续轮询。
+        // 排干 worker 事件与日志 sink；有运行中任务则请求下一帧继续轮询。
         let mut drained = false;
         while let Ok(ev) = self.events_rx.try_recv() {
-            self.apply(ev);
+            self.apply(ev, cx);
             drained = true;
         }
-        if drained && !self.queue.iter().any(|q| q.status == ItemStatus::Running) {
-            // 收尾后再请求一帧，确保终态渲染。
-            window.request_animation_frame();
+        let mut logs = Vec::new();
+        while let Ok(line) = self.logs_rx.try_recv() {
+            logs.push(line);
+            drained = true;
+        }
+        if !logs.is_empty() {
+            self.append_logs(logs);
         }
         if self.queue.iter().any(|q| q.status == ItemStatus::Running) {
             window.request_animation_frame();
+        } else if drained {
+            // 收尾后再请求一帧，确保终态渲染。
+            window.request_animation_frame();
         }
 
+        let pal = self.pal();
         let tab_bar = div()
             .flex()
             .flex_col()
@@ -405,214 +656,33 @@ impl Render for RepriseApp {
                     .py(px(6.0))
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(if active { rgb(0x2f2f2f) } else { rgb(0x181818) })
-                    .text_color(rgb(if active { 0xffffff } else { 0x9a9a9a }))
-                    .child(SharedString::from(label));
+                    .bg(rgb(if active { pal.card_hover } else { pal.bg }))
+                    .text_color(rgb(if active { pal.fg } else { pal.muted }))
+                    .child(SharedString::from(self.t(label)));
                 item.interactivity().on_click(cx.listener(move |this, _, _, _| this.tab = t));
                 item
             }));
 
         let content = match self.tab {
-            Tab::Download => self.render_download(cx),
-            Tab::Queue => self.render_queue(cx),
-            Tab::Account => placeholder("账户：三源卡片 + 登录/2FA/二维码 + 测试连接（待建）"),
-            Tab::Logs => placeholder("日志：stderr logger 接入（待建）"),
-            Tab::Settings => placeholder("设置：主题/语言/并发/输出目录/质量偏好链（待建）"),
+            Tab::Download => self.view_download(cx),
+            Tab::Queue => self.view_queue(cx),
+            Tab::Account => self.view_account(cx),
+            Tab::Logs => self.view_logs(cx),
+            Tab::Settings => self.view_settings(cx),
         };
 
-        div()
+        let mut root = div()
             .size_full()
+            .relative()
             .flex()
-            .bg(rgb(0x181818))
-            .text_color(rgb(0xe0e0e0))
+            .bg(rgb(pal.bg))
+            .text_color(rgb(pal.fg))
             .child(tab_bar)
-            .child(content)
-    }
-}
-
-fn placeholder(text: &str) -> gpui::Div {
-    div()
-        .flex_1()
-        .p(px(16.0))
-        .child(div().text_2xl().child(SharedString::from(text)))
-}
-
-impl RepriseApp {
-    fn render_download(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let search_btn = {
-            let mut btn = div()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded_md()
-                .cursor_pointer()
-                .bg(rgb(0x3a3a3a))
-                .text_color(rgb(0xffffff))
-                .child("搜索");
-            btn.interactivity()
-                .on_click(cx.listener(|this, _, _, cx| this.start_search(cx)));
-            btn
-        };
-        let chips = div().flex().flex_row().gap_2().children(
-            ["Apple", "Qobuz", "网易云"]
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let mut chip = div()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(if self.sources[i] { rgb(0x2f6f3f) } else { rgb(0x2a2a2a) })
-                        .child(*name);
-                    chip.interactivity().on_click(cx.listener(move |this, _, _, _| {
-                        this.sources[i] = !this.sources[i];
-                    }));
-                    chip
-                }),
-        );
-
-        let results = div().flex().flex_col().gap_2().children(self.results.iter().map(|sr| {
-            let header = format!(
-                "{}（{}）{}",
-                sr.source,
-                sr.hits.len(),
-                sr.error.as_deref().map(|e| format!(" — {e}")).unwrap_or_default()
-            );
-            let mut col = div().flex().flex_col().gap_1().child(
-                div().text_sm().text_color(rgb(0x9a9a9a)).child(header),
-            );
-            col = col.children(sr.hits.iter().take(10).map(|hit: &SearchHit| {
-                let hit = hit.clone();
-                let mut row = div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded_md()
-                    .bg(rgb(0x222222))
-                    .child(format!("{} — {} · {}", hit.title, hit.artist, hit.album));
-                row.interactivity().on_click(cx.listener(move |this, _, _, _| {
-                    this.queue_hit(&hit);
-                }));
-                row
-            }));
-            col
-        }));
-
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p(px(16.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .w(px(640.0))
-                    .child(self.input.clone())
-                    .child(search_btn),
-            )
-            .child(chips)
-            .child(if self.searching {
-                div().text_2xl().child("搜索中…")
-            } else {
-                results
-            })
-    }
-
-    fn render_queue(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let rows = div().flex().flex_col().gap_2().children(self.queue.iter().enumerate().map(
-            |(_idx, item)| {
-                let pct = if item.bytes_total > 0 {
-                    (item.bytes_done as f64 / item.bytes_total as f64).min(1.0)
-                } else {
-                    0.0
-                };
-                let status_text = match item.status {
-                    ItemStatus::Running => format!(
-                        "{}{} {}",
-                        if item.speed_bps > 0.0 {
-                            format!("{} · ", fmt_speed(item.speed_bps))
-                        } else {
-                            String::new()
-                        },
-                        format!("{}%", (pct * 100.0) as u32),
-                        item.error.clone().unwrap_or_default()
-                    ),
-                    ItemStatus::Done => format!("完成 → {}", item.out_paths.first().cloned().unwrap_or_default()),
-                    ItemStatus::Failed => format!("失败：{}", item.error.clone().unwrap_or_default()),
-                };
-                let bar_color = match item.status {
-                    ItemStatus::Failed => rgb(0x8a2f2f),
-                    ItemStatus::Done => rgb(0x2f6f3f),
-                    ItemStatus::Running => rgb(0x3f6f8f),
-                };
-                let mut card = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p(px(8.0))
-                    .rounded_md()
-                    .bg(if item.status == ItemStatus::Failed { rgb(0x3a2222) } else { rgb(0x222222) })
-                    .child(div().child(format!("{} · {}", item.source, item.label)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(240.0))
-                                    .h(px(8.0))
-                                    .rounded_full()
-                                    .bg(rgb(0x333333))
-                                    .child(
-                                        div()
-                                            .h(px(8.0))
-                                            .rounded_full()
-                                            .w(px((240.0 * pct) as f32))
-                                            .bg(bar_color),
-                                    ),
-                            )
-                            .child(div().text_sm().child(status_text)),
-                    );
-                if item.status == ItemStatus::Failed {
-                    let mut retry = div()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgb(0x3a3a3a))
-                        .child("重试");
-                    let params = item.params.clone();
-                    let label = item.label.clone();
-                    let source = item.source;
-                    retry.interactivity().on_click(cx.listener(move |this, _, _, _| {
-                        let idx = this.queue.len();
-                        this.queue.push(QueueItem {
-                            params: params.clone(),
-                            label: label.clone(),
-                            source,
-                            status: ItemStatus::Running,
-                            bytes_done: 0,
-                            bytes_total: 0,
-                            sample: None,
-                            speed_bps: 0.0,
-                            error: None,
-                            out_paths: Vec::new(),
-                        });
-                        spawn_worker(idx, params.clone(), this.events_tx.clone());
-                    }));
-                    card = card.child(retry);
-                }
-                card
-            },
-        ));
-        div().flex_1().flex().flex_col().gap_2().p(px(16.0)).child(rows)
+            .child(content);
+        if self.modal.is_some() {
+            root = root.child(self.render_modal(cx));
+        }
+        root
     }
 }
 

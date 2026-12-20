@@ -1,0 +1,158 @@
+//! 设置读写：与 CLI 共用同一份 `reprise.toml`。
+//!
+//! - 标准键（out/proxy/concurrency/song_concurrency/name_template/dir_template/overwrite）
+//!   写在 `[defaults]` 段，CLI 可识别；
+//! - GUI 私有键（theme/language/每供应商质量链/cover/lyrics）写在 `[gui]` 段，
+//!   CLI 解析时跳过该段（见 reprise-cli config.rs）。
+
+use std::path::Path;
+
+pub const CONFIG_PATH: &str = "reprise.toml";
+
+#[derive(Clone)]
+pub struct Settings {
+    pub theme: String, // dark | light | system
+    pub language: String, // zh | en
+    pub out_dir: String,
+    pub proxy: String,
+    pub concurrency: u32,
+    pub song_concurrency: u32,
+    pub name_template: String,
+    pub dir_template: String,
+    pub overwrite: bool,
+    pub embed_cover: bool,
+    pub fetch_lyrics: bool,
+    /// 每供应商全局质量偏好链（左→右命中即停）。
+    pub chain_apple: Vec<String>,
+    pub chain_netease: Vec<String>,
+    pub chain_qobuz: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            language: "zh".into(),
+            out_dir: "downloads".into(),
+            proxy: String::new(),
+            concurrency: 4,
+            song_concurrency: 1,
+            name_template: String::new(),
+            dir_template: String::new(),
+            overwrite: false,
+            embed_cover: true,
+            fetch_lyrics: true,
+            chain_apple: vec!["lossless".into()],
+            chain_netease: vec!["lossless".into(), "higher".into()],
+            chain_qobuz: vec!["best".into()],
+        }
+    }
+}
+
+fn str_val(table: &toml::Table, key: &str, fallback: &str) -> String {
+    table
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn bool_val(table: &toml::Table, key: &str, fallback: bool) -> bool {
+    table.get(key).and_then(|v| v.as_bool()).unwrap_or(fallback)
+}
+
+fn num_val(table: &toml::Table, key: &str, fallback: u32) -> u32 {
+    table.get(key).and_then(|v| v.as_integer()).unwrap_or(fallback as i64) as u32
+}
+
+fn str_list(table: &toml::Table, key: &str, fallback: Vec<String>) -> Vec<String> {
+    table
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or(fallback)
+}
+
+impl Settings {
+    /// 读取 `reprise.toml`（不存在则全默认）。解析失败不致命：回默认值。
+    pub fn load(path: &Path) -> Self {
+        let mut s = Settings::default();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return s;
+        };
+        let Ok(doc) = text.parse::<toml::Table>() else {
+            return s;
+        };
+        if let Some(defaults) = doc.get("defaults").and_then(|v| v.as_table()) {
+            s.out_dir = str_val(defaults, "out", &s.out_dir);
+            s.proxy = str_val(defaults, "proxy", &s.proxy);
+            s.concurrency = num_val(defaults, "concurrency", s.concurrency);
+            s.song_concurrency = num_val(defaults, "song_concurrency", s.song_concurrency);
+            s.name_template = str_val(defaults, "name_template", &s.name_template);
+            s.dir_template = str_val(defaults, "dir_template", &s.dir_template);
+            s.overwrite = bool_val(defaults, "overwrite", s.overwrite);
+        }
+        if let Some(gui) = doc.get("gui").and_then(|v| v.as_table()) {
+            s.theme = str_val(gui, "theme", &s.theme);
+            s.language = str_val(gui, "language", &s.language);
+            s.embed_cover = bool_val(gui, "embed_cover", s.embed_cover);
+            s.fetch_lyrics = bool_val(gui, "fetch_lyrics", s.fetch_lyrics);
+            s.chain_apple = str_list(gui, "chain_apple", s.chain_apple);
+            s.chain_netease = str_list(gui, "chain_netease", s.chain_netease);
+            s.chain_qobuz = str_list(gui, "chain_qobuz", s.chain_qobuz);
+        }
+        s
+    }
+
+    /// 写回 `reprise.toml`（保留未知段原样；只重写 defaults/gui 两段）。
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let mut doc = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .unwrap_or_default();
+
+        let mut defaults = toml::Table::new();
+        defaults.insert("out".into(), toml::Value::String(self.out_dir.clone()));
+        if !self.proxy.is_empty() {
+            defaults.insert("proxy".into(), toml::Value::String(self.proxy.clone()));
+        }
+        defaults.insert("concurrency".into(), toml::Value::Integer(self.concurrency as i64));
+        defaults.insert(
+            "song_concurrency".into(),
+            toml::Value::Integer(self.song_concurrency as i64),
+        );
+        if !self.name_template.is_empty() {
+            defaults.insert("name_template".into(), toml::Value::String(self.name_template.clone()));
+        }
+        if !self.dir_template.is_empty() {
+            defaults.insert("dir_template".into(), toml::Value::String(self.dir_template.clone()));
+        }
+        defaults.insert("overwrite".into(), toml::Value::Boolean(self.overwrite));
+        doc.insert("defaults".into(), toml::Value::Table(defaults));
+
+        let mut gui = toml::Table::new();
+        gui.insert("theme".into(), toml::Value::String(self.theme.clone()));
+        gui.insert("language".into(), toml::Value::String(self.language.clone()));
+        gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
+        gui.insert("fetch_lyrics".into(), toml::Value::Boolean(self.fetch_lyrics));
+        gui.insert(
+            "chain_apple".into(),
+            toml::Value::Array(self.chain_apple.iter().map(|v| toml::Value::String(v.clone())).collect()),
+        );
+        gui.insert(
+            "chain_netease".into(),
+            toml::Value::Array(self.chain_netease.iter().map(|v| toml::Value::String(v.clone())).collect()),
+        );
+        gui.insert(
+            "chain_qobuz".into(),
+            toml::Value::Array(self.chain_qobuz.iter().map(|v| toml::Value::String(v.clone())).collect()),
+        );
+        doc.insert("gui".into(), toml::Value::Table(gui));
+
+        std::fs::write(path, toml::to_string(&doc).unwrap_or_default())
+    }
+}

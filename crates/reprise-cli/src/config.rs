@@ -580,6 +580,11 @@ pub fn load_config(explicit: Option<&str>) -> Result<RepriseConfig> {
         }
         let table = value.as_table().unwrap();
         let section = raw_key.trim().to_lowercase();
+        // GUI 私有段（主题/语言/每供应商质量链等）：CLI 不消费，直接跳过，
+        // 避免 GUI 写入的 reprise.toml 让 CLI 报 unknown section。
+        if section == "gui" {
+            continue;
+        }
         if GLOBAL_SECTIONS.contains(&section.as_str()) {
             section_globals.insert(section, table.clone());
             continue;

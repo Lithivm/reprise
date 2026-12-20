@@ -122,10 +122,12 @@ CLI 设计原则（先定接口再实现）：
 > - UI chrome 中英双语；**后端错误文案为英文**（见阶段 8 英化项）。
 - 新建 `reprise-gui` crate；业务逻辑复用共享库（session/runtime/config），GUI 只是薄壳
 - [x] 应用骨架与全局状态
-- [ ] 设备初始化与登录（含 2FA，复用 auth 会话）
-- [ ] 链接/搜索 → 选曲 → 下载队列与进度
-- [ ] 设置（读写同一份 TOML 配置）与日志/错误展示
-- [ ] GUI 冒烟测试
+- [x] 设备初始化与登录（含 2FA，复用 auth 会话）——GUI 账户页：Apple 邮箱/密码/2FA（登录回调轮询 otp_slot）、Qobuz 登录持久化、网易云窗口内二维码 + 轮询；测试连接按源 ping。
+- [x] 链接/搜索 → 选曲 → 下载队列与进度——下载页分组卡片/展开源行/居中模态（临时质量链 + 并发下拉）；队列页进度条/速度/重试/打开文件位置；worker 线程调统一编排层。
+- [x] 设置（读写同一份 TOML 配置）与日志/错误展示——设置页草稿表单写回 reprise.toml（标准键进 [defaults]，GUI 私有进 [gui]，CLI 跳过该段）；日志页接 stderr logger sink。
+- [ ] GUI 冒烟测试（开窗口冒烟已过；交互式冒烟待做）
+
+> 已知待调（用户后续调整）：质量链拖拽重排暂以 ◀▶ 按钮代替；system 主题暂回落 dark；密码框暂不掩码；Apple 入队待接线（RunOptions 无 Default + 需登录会话）；封面暂为占位块（SearchHit 无 artwork 字段）。
 
 ### 阶段 8：端到端集成与收尾
 - [x] **gpui 工具链探针（2026-12-20 实测）**：crates.io `gpui`+`gpui_platform` 0.3.0，依赖声明 `default-features=false, features=["font-kit"]`（`windows-manifest` 被 gpui_platform 强制开启，embed-resource 需 windres+gcc）；**stable ≥1.100**（`trim_prefix` 1.100 稳定化；rust-std 必须与 rustc 同版本，半残工具链会报 `core compiled by an incompatible version` 等怪错）；Windows SDK 10.0.18362 提供 `fxc.exe`（用 `GPUI_FXC_PATH` 指定）；WinLibs mingw64 提供 windres/gcc（资源编译需 gcc 在 PATH）。windows-gnu 下 check/build/链接/开窗口冒烟全过。

@@ -11,3 +11,6 @@ gpui_platform = "0.3.0"
 reprise-net = { path = "../reprise-net" }
 reprise-runtime = { path = "../reprise-runtime" }
 unicode-segmentation = "1"
+qrcode = "0.14"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }

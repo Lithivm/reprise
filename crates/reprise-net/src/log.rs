@@ -3,6 +3,17 @@
 //! Port of hiro/log.py (AGPL-3.0, reimplemented) without the Python loguru dependency.
 
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, RwLock};
+
+/// UI 日志 sink（GUI 日志页注册以接收日志行副本；CLI 不注册，保持纯 stderr）。
+type LogSink = Arc<dyn Fn(String) + Send + Sync>;
+
+static SINKS: RwLock<Vec<LogSink>> = RwLock::new(Vec::new());
+
+/// 注册一个日志 sink；每次 `Logger::log` 输出后会同步调用（已 redact 的行）。
+pub fn add_log_sink(sink: LogSink) {
+    SINKS.write().unwrap().push(sink);
+}
 
 pub const LOGGER_ROOT: &str = "hiro";
 pub const REDACTED: &str = "<redacted>";
@@ -750,6 +761,9 @@ impl Logger {
             Level::Debug => format!("[hiro] [DEBUG] {rendered}"),
         };
         eprintln!("{}", strip_ansi(&line));
+        for sink in SINKS.read().unwrap().iter() {
+            sink(line.clone());
+        }
     }
 
     pub fn debug(&self, message: &str) {
