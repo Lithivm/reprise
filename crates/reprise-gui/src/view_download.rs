@@ -8,7 +8,7 @@ use reprise_runtime::sources::{
     search::{SearchHit, SearchKind, SourceResult},
 };
 
-use crate::{ModalState, RepriseApp, Tab, icons::icon, widgets};
+use crate::{ModalState, RepriseApp, SearchFilter, Tab, icons::icon, widgets};
 
 pub(crate) const PROVIDERS: [Source; 3] = [Source::Apple, Source::Qobuz, Source::Netease];
 
@@ -63,6 +63,30 @@ impl RepriseApp {
                 move |this, _, _| this.sources[index] = !this.sources[index],
             ));
         }
+        let mut kinds = div().flex().flex_wrap().gap_2().items_center().child(
+            div()
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(self.t("search_type")),
+        );
+        for (index, (filter, label)) in [
+            (SearchFilter::All, "type_all"),
+            (SearchFilter::Tracks, "kind_track"),
+            (SearchFilter::Albums, "kind_album"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = self.t(label);
+            kinds = kinds.child(widgets::chip(
+                ("search-type", index),
+                label,
+                self.filter == filter,
+                pal,
+                cx,
+                move |this, _, _| this.filter = filter,
+            ));
+        }
         let controls = widgets::panel(pal)
             .flex()
             .flex_col()
@@ -85,6 +109,7 @@ impl RepriseApp {
                     .child(search),
             )
             .child(sources)
+            .child(kinds)
             .when(!can_search, |el| {
                 el.child(
                     div()

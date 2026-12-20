@@ -68,6 +68,13 @@ pub enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchFilter {
+    All,
+    Tracks,
+    Albums,
+}
+
 pub const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Download, "tab_download", "arrow-down-tray"),
     (Tab::Queue, "tab_queue", "queue-list"),
@@ -234,6 +241,7 @@ pub struct RepriseApp {
     pub input: Entity<TextInput>,
     /// [Apple, Qobuz, 网易云] 搜索源开关。
     pub sources: [bool; 3],
+    pub filter: SearchFilter,
     pub searching: bool,
     /// 每次搜索自增；只接收与当前代号一致的结果（防慢响应覆盖新搜索）。
     pub search_gen: u64,
@@ -303,6 +311,7 @@ impl RepriseApp {
             dropdown_focus: cx.focus_handle(),
             input: cx.new(|cx| TextInput::new(cx)),
             sources: [true, true, true],
+            filter: SearchFilter::All,
             searching: false,
             search_gen: 0,
             results: Vec::new(),
@@ -442,6 +451,7 @@ impl RepriseApp {
             Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
             ClientOptions::default(),
         );
+        let filter = self.filter;
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
             let results = search::unified_search(
@@ -452,7 +462,8 @@ impl RepriseApp {
                 &SearchOptions {
                     limit: 30,
                     sources,
-                    include_albums: true,
+                    include_tracks: filter != SearchFilter::Albums,
+                    include_albums: filter != SearchFilter::Tracks,
                 },
             );
             let _ = tx.send(UiEvent::SearchDone {
