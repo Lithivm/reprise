@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/reprise-auth", "crates/reprise-crypto", "crates/reprise-net", "crates/reprise-runtime", "crates/reprise-cli"]
+members = [
+    "crates/reprise-auth",
+    "crates/reprise-crypto",
+    "crates/reprise-net",
+    "crates/reprise-runtime",
+    "crates/reprise-cli",
+    "crates/reprise-gui",
+]
 
 [workspace.package]
 version = "0.1.0"

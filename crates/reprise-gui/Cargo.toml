@@ -1,0 +1,9 @@
+[package]
+name = "reprise-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = "0.3.0"
