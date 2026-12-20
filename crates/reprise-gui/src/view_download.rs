@@ -274,7 +274,7 @@ impl RepriseApp {
                             .flex_1()
                             .flex_shrink_0()
                             .text_sm()
-                            .child(crate::branding::provider(source, 18.0))
+                            .child(crate::branding::provider_small(source, 18.0))
                             .child(widgets::source_name(self, source)),
                     )
                     .child(div().flex().flex_wrap().gap_1().children(
