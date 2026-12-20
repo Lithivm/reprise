@@ -23,6 +23,7 @@ use reprise_net::urls::{
 };
 use reprise_net::UreqClient;
 use reprise_runtime::media_outputs::MediaOutputs;
+use reprise_runtime::orchestrate::{self, DownloadJob, AppleJob};
 use reprise_runtime::run::RunOptions;
 use reprise_runtime::runtime::{CreateOptions, Runtime};
 
@@ -284,7 +285,7 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
     }
 
     let ResolvedRun {
-        mut options,
+        options,
         urls,
         batch_mode,
         state,
@@ -310,13 +311,17 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
         },
     )?;
 
-    // ---- 分发：单 URL → run；批量 → run_batch ----
-    let payload = if batch_mode {
-        runtime.run_batch(&urls, &options)?
-    } else {
-        options.url = urls[0].clone();
-        runtime.run(&options)?
-    };
+    // ---- 分发走统一编排层（单 URL → run；批量 → run_batch） ----
+    let payload = orchestrate::download(
+        DownloadJob::Apple(AppleJob {
+            runtime,
+            urls,
+            options,
+        }),
+        None,
+    )
+    .map_err(|e| Error::new(e.to_string()))
+    .map(|outcome| outcome.native)?;
 
     // ---- FPS 证书日志（hiro cli.py:1279-1288） ----
     if let Some(fps) = payload.get("fps_cert").and_then(Value::as_object) {

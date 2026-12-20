@@ -16,9 +16,10 @@ use serde_json::{json, Value};
 use reprise_net::error::{Error, Result};
 use reprise_net::{HttpAll, UreqClient};
 use reprise_runtime::sources::naming::NamingTemplates;
-use reprise_runtime::sources::qobuz::{
-    self, QobuzClient, QobuzSession, TargetKind, resolve_target,
+use reprise_runtime::orchestrate::{
+    self, DownloadJob, QobuzJob, QobuzOptions, QobuzTarget,
 };
+use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession, TargetKind, resolve_target};
 
 use crate::cli::{
     QobuzArgs, QobuzCommand, QobuzCommon, QobuzDownloadArgs, QobuzLoginArgs, QobuzSearchArgs,
@@ -218,99 +219,67 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
     let client = require_client(&args.common)?;
     let hint = args.kind.as_deref().unwrap_or(default_kind);
     let target = resolve_target(&args.target, Some(hint))?;
-    let out_dir = Path::new(&args.out);
-    let cover = !args.no_cover;
     let naming = NamingTemplates {
         name_template: args.name_template.clone(),
         dir_template: args.dir_template.clone(),
     };
+    // 单曲 id 必须为数字（保留原报错文案）；CLI 层解析后装入统一任务。
+    let target = match target.kind {
+        TargetKind::Album => QobuzTarget::Album(target.id),
+        TargetKind::Track => QobuzTarget::Track(
+            target
+                .id
+                .parse()
+                .map_err(|_| Error::new(format!("Qobuz 单曲 id 必须为数字：{}", target.id)))?,
+        ),
+    };
 
-    match target.kind {
-        TargetKind::Album => {
-            let report = client.download_album(
-                &target.id,
-                out_dir,
-                &args.quality,
-                args.overwrite,
-                cover,
-                &naming,
-            )?;
-            let downloaded: Vec<Value> = report
-                .downloaded
-                .iter()
-                .map(|item| {
-                    json!({
-                        "path": item.path,
-                        "format_id": item.format_id,
-                        "quality": qobuz::format::name(item.format_id),
-                        "bytes": item.bytes,
-                        "resumed": item.resumed,
-                    })
-                })
-                .collect();
-            let failed: Vec<Value> = report
-                .failed
-                .iter()
-                .map(|(id, error)| json!({ "track_id": id, "error": error }))
-                .collect();
-            let payload = json!({
-                "album": {
-                    "id": report.album.id,
-                    "title": report.album.title,
-                    "artist": report.album.artist,
-                },
-                "dir": report.dir,
-                "downloaded": downloaded,
-                "failed": failed,
-            });
-            emit_action_output(
-                json,
-                quiet,
-                &payload,
-                &format!(
-                    "专辑 «{}»：{} 首 → {}",
-                    report.album.title,
-                    downloaded.len(),
-                    report.dir.display()
-                ),
-            );
-            if failed.is_empty() {
-                Ok(exit_codes::OK)
-            } else {
-                // 部分曲目失败：报告已输出，退出码标记动作失败。
-                Ok(exit_codes::ACTION_FAILED)
-            }
-        }
-        TargetKind::Track => {
-            let track_id: i64 = target.id.parse().map_err(|_| {
-                Error::new(format!("Qobuz 单曲 id 必须为数字：{}", target.id))
-            })?;
-            let downloaded = client.download_single(
-                track_id,
-                out_dir,
-                &args.quality,
-                args.overwrite,
-                cover,
-                &naming,
-            )?;
-            let payload = json!({
-                "path": downloaded.path,
-                "format_id": downloaded.format_id,
-                "quality": qobuz::format::name(downloaded.format_id),
-                "bytes": downloaded.bytes,
-                "resumed": downloaded.resumed,
-            });
-            emit_action_output(
-                json,
-                quiet,
-                &payload,
-                &format!(
-                    "已下载 → {}（{}）",
-                    downloaded.path.display(),
-                    qobuz::format::name(downloaded.format_id)
-                ),
-            );
-            Ok(exit_codes::OK)
-        }
+    let outcome = orchestrate::download(
+        DownloadJob::Qobuz(QobuzJob {
+            client,
+            target,
+            options: QobuzOptions {
+                out_dir: Path::new(&args.out).to_path_buf(),
+                quality: args.quality.clone(),
+                overwrite: args.overwrite,
+                embed_cover: !args.no_cover,
+                naming,
+            },
+        }),
+        None,
+    )
+    .map_err(|e| Error::new(e.to_string()))?;
+
+    // native 已对齐既有 JSON 契约，直接透传。
+    let payload = outcome.native;
+    let summary = if payload.get("album").is_some() {
+        let count = payload
+            .get("downloaded")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        format!(
+            "专辑 «{}»：{} 首 → {}",
+            payload
+                .get("album")
+                .and_then(|a| a.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            count,
+            payload.get("dir").and_then(Value::as_str).unwrap_or("")
+        )
+    } else {
+        format!(
+            "已下载 → {}（{}）",
+            payload.get("path").and_then(Value::as_str).unwrap_or(""),
+            payload.get("quality").and_then(Value::as_str).unwrap_or("")
+        )
+    };
+    emit_action_output(json, quiet, &payload, &summary);
+    if outcome.failed.is_empty() {
+        Ok(exit_codes::OK)
+    } else {
+        // 部分曲目失败：报告已输出，退出码标记动作失败。
+        Ok(exit_codes::ACTION_FAILED)
     }
 }

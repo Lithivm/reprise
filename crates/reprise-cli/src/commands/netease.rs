@@ -20,9 +20,10 @@ use reprise_net::{HttpAll, UreqClient};
 use reprise_runtime::sources::netease::client::LoginSecret;
 use reprise_runtime::sources::netease::link::ResourceKind;
 use reprise_runtime::sources::netease::session::Session;
-use reprise_runtime::sources::netease::{
-    ClientOptions, Engine, EngineOptions, Level, NeteaseClient, QrState,
+use reprise_runtime::orchestrate::{
+    self, DownloadJob, NeteaseJob, NeteaseOptions, ProgressEvent, ProgressFn,
 };
+use reprise_runtime::sources::netease::{ClientOptions, Level, NeteaseClient, QrState};
 
 use crate::cli::{
     NeteaseArgs, NeteaseCommand, NeteaseCommon, NeteaseDownloadArgs, NeteaseLoginArgs,
@@ -274,58 +275,40 @@ fn download(
     json: bool,
     quiet: bool,
 ) -> Result<i32> {
-    let level = Level::parse(&args.level).ok_or_else(|| {
+    // 预校验（保留原报错文案）；编排层构建 EngineOptions 时会再解析一次。
+    Level::parse(&args.level).ok_or_else(|| {
         Error::new(format!(
             "未知音质 {:?}；可用：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
             args.level
         ))
     })?;
     // ⑥ 音质回退优先级（降序逗号分隔）；缺省空 → 引擎只试 level。
-    let mut quality_priority = Vec::new();
     if let Some(spec) = args.quality_priority.as_deref() {
         for part in spec.split(',') {
             let part = part.trim();
             if part.is_empty() {
                 continue;
             }
-            match Level::parse(part) {
-                Some(lvl) => {
-                    if !quality_priority.contains(&lvl) {
-                        quality_priority.push(lvl);
-                    }
-                }
-                None => {
-                    return Err(Error::new(format!(
-                        "未知音质 {:?}（--quality-priority）；可用：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
-                        part
-                    )));
-                }
+            if Level::parse(part).is_none() {
+                return Err(Error::new(format!(
+                    "未知音质 {:?}（--quality-priority）；可用：standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
+                    part
+                )));
             }
         }
     }
     let http = build_http(&args.common)?;
     let client = build_client(&args.common, http.clone());
-    let collection = client.resolve_input(&args.target, kind)?;
 
-    let opts = EngineOptions {
-        level,
-        out_dir: PathBuf::from(&args.out),
-        overwrite: args.overwrite,
-        embed_cover: !args.no_cover,
-        write_lyrics: !args.no_lyrics,
-        allow_lower_quality: args.allow_lower_quality,
-        quality_priority,
-        name_template: args.name_template.clone(),
-        dir_template: args.dir_template.clone(),
-    };
-    let engine = Engine::new(client, http);
-    engine.start_controller();
-
-    // 进度：百分比变化 ≥1% 才打一行 stderr（引擎按 64KB 粒度回调，太密）。
+    // 进度：百分比变化 ≥1% 才打一行 stderr（FileBytes 回调太密）。
     let last_pct = Arc::new(AtomicU64::new(0));
-    let progress: reprise_runtime::sources::netease::engine::ProgressFn = {
+    let progress: ProgressFn = {
         let last_pct = last_pct.clone();
-        Arc::new(move |done: u64, total: u64| {
+        Arc::new(move |event| {
+            let (done, total) = match event {
+                ProgressEvent::FileBytes { done, total } => (done, total),
+                _ => return,
+            };
             if total == 0 {
                 return;
             }
@@ -337,47 +320,80 @@ fn download(
         })
     };
 
-    let (done, failed) = engine.download_collection(&collection.tracks, &opts, progress);
-    engine.stop_controller();
+    let outcome = orchestrate::download(
+        DownloadJob::Netease(NeteaseJob {
+            client,
+            http,
+            target: args.target.clone(),
+            bare_id_kind: kind,
+            options: NeteaseOptions {
+                out_dir: PathBuf::from(&args.out),
+                level: args.level.clone(),
+                quality_priority: args.quality_priority.clone(),
+                overwrite: args.overwrite,
+                embed_cover: !args.no_cover,
+                write_lyrics: !args.no_lyrics,
+                allow_lower_quality: args.allow_lower_quality,
+                name_template: args.name_template.clone(),
+                dir_template: args.dir_template.clone(),
+            },
+        }),
+        Some(progress),
+    )
+    .map_err(|e| Error::new(e.to_string()))?;
 
-    let done_items: Vec<Value> = done
-        .iter()
-        .map(|t| {
-            json!({
-                "id": t.id,
-                "path": t.path.display().to_string(),
-                "bytes": t.bytes,
-                "level": t.level,
-                "warnings": t.warnings,
-            })
-        })
-        .collect();
-    let failed_items: Vec<Value> = failed
-        .iter()
-        .map(|e| json!({ "error": e.to_string() }))
-        .collect();
-    let payload = json!({
-        "collection": {
-            "kind": format!("{:?}", collection.kind),
-            "id": collection.id,
-            "name": collection.name,
-            "total": collection.tracks.len(),
-        },
-        "downloaded": done_items,
-        "failed": failed_items,
-    });
+    // native 已对齐既有 JSON 契约；skipped 历史上并入 failed（带
+    // 「skipped (exists): …」文案），保持契约不另立键。
+    let mut payload = outcome.native;
+    if let Some(skipped) = payload
+        .get("skipped")
+        .and_then(Value::as_array)
+        .cloned()
+    {
+        let failed = payload
+            .get_mut("failed")
+            .and_then(Value::as_array_mut)
+            .expect("native 必含 failed");
+        for path in skipped {
+            failed.push(json!({
+                "error": format!("skipped (exists): {}", path.as_str().unwrap_or(""))
+            }));
+        }
+        payload
+            .as_object_mut()
+            .expect("native 为对象")
+            .remove("skipped");
+    }
+    let done_count = payload
+        .get("downloaded")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let failed_count = payload
+        .get("failed")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
     let summary = format!(
         "「{}」共 {} 首：成功 {}，失败 {} → {}",
-        collection.name,
-        collection.tracks.len(),
-        done.len(),
-        failed.len(),
+        payload
+            .get("collection")
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        payload
+            .get("collection")
+            .and_then(|c| c.get("total"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        done_count,
+        failed_count,
         args.out
     );
     emit_action_output(json, quiet, &payload, &summary);
-    if failed.is_empty() {
+    if failed_count == 0 {
         Ok(exit_codes::OK)
-    } else if done.is_empty() {
+    } else if done_count == 0 {
         Ok(exit_codes::ACTION_FAILED)
     } else {
         // 部分成功：仍返回成功，失败项在 payload/summary 里可见。
