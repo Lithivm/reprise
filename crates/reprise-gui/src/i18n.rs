@@ -134,7 +134,9 @@ fn zh(key: &str) -> &'static str {
         "files_group" => "文件与元数据",
         "files_hint" => "配置输出位置及文件写入选项。",
         "transfer_group" => "连接与并发",
-        "transfer_hint" => "分别设置段级与曲目级并发；代理留空时跟随系统代理。",
+        "transfer_hint" => "分别设置段级与曲目级并发；不同平台使用适用的设置。",
+        "network_group" => "网络",
+        "network_hint" => "下载与登录使用的网络代理。留空时跟随系统代理，填写自定义代理则优先。",
         "quality_hint" => "Apple Music 和网易云按顺序匹配；Qobuz 选择一个音质。",
         "settings_save_hint" => "保存后写入 reprise.toml。",
         "conn_ok" => "连接正常",
@@ -259,9 +261,9 @@ fn en(key: &str) -> &'static str {
         "files_group" => "Files and metadata",
         "files_hint" => "Choose where files go and what to write.",
         "transfer_group" => "Connection and concurrency",
-        "transfer_hint" => {
-            "Segment and track concurrency are configured separately. An empty proxy follows the system proxy."
-        }
+        "transfer_hint" => "Segment and track concurrency are configured separately.",
+        "network_group" => "Network",
+        "network_hint" => "Network proxy for downloads and logins. Empty follows the system proxy; a custom value takes precedence.",
         "quality_hint" => "Apple Music and NetEase match in order. Qobuz uses a single quality.",
         "settings_save_hint" => "Save to write changes to reprise.toml.",
         "conn_ok" => "Connection OK",

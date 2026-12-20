@@ -125,7 +125,10 @@ impl RepriseApp {
                         conc_options(),
                         &tracks,
                     )),
-            )
+            );
+        // 网络卡片：代理单独成卡（不再挤在“连接与并发”里）。
+        let network = self
+            .settings_group("network_group", "network_hint")
             .child(self.row_field(self.t("proxy"), &self.edit_proxy));
         let quality = self
             .settings_group("quality_chain", "quality_hint")
@@ -185,6 +188,7 @@ impl RepriseApp {
                         .child(appearance)
                         .child(files)
                         .child(transfer)
+                        .child(network)
                         .child(quality),
                 ),
             )
