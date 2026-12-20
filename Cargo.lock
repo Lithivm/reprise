@@ -4273,6 +4273,9 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "reprise-net",
+ "reprise-runtime",
+ "unicode-segmentation",
 ]
 
 [[package]]

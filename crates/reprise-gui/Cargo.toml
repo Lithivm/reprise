@@ -1,9 +1,13 @@
 [package]
 name = "reprise-gui"
 version.workspace = true
-edition.workspace = true
+# gpui 0.3 示例代码用了 let-chains，需要 2024 edition（其余 crate 仍 2021）。
+edition = "2024"
 license.workspace = true
 
 [dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = "0.3.0"
+reprise-net = { path = "../reprise-net" }
+reprise-runtime = { path = "../reprise-runtime" }
+unicode-segmentation = "1"
