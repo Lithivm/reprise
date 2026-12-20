@@ -355,6 +355,8 @@ impl RepriseApp {
             edit_proxy: cx.new(|cx| {
                 let mut t = TextInput::new(cx);
                 t.set_content(&settings.proxy);
+                // 占位提示代理 URL 格式；留空则跟随系统代理（见“网络”卡片说明）。
+                t.set_placeholder("http://127.0.0.1:7890");
                 t
             }),
             logs: Vec::new(),

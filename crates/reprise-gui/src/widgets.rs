@@ -10,6 +10,7 @@ use gpui::{
 use crate::RepriseApp;
 use crate::icons::icon;
 use crate::theme::Palette;
+use crate::view_download::quality_label;
 
 pub struct Dropdown {
     id: &'static str,
@@ -484,7 +485,7 @@ pub fn chain_editor<T: 'static>(
         let drag = ChainDrag {
             owner,
             from: i,
-            label: q.clone().into(),
+            label: quality_label(q).into(),
             bg: pal.card_hover,
             fg: pal.fg,
         };
@@ -503,7 +504,7 @@ pub fn chain_editor<T: 'static>(
             .text_color(rgb(pal.fg))
             .text_sm()
             .cursor_move()
-            .child(SharedString::from(q.clone()))
+            .child(SharedString::from(quality_label(q)))
             .child(remove)
             .on_drag(drag, move |info: &ChainDrag, position, _, cx| {
                 cx.new(|_| ChainGhost {

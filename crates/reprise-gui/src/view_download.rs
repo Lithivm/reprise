@@ -630,10 +630,14 @@ impl RepriseApp {
 pub fn quality_label(quality: &str) -> &str {
     match quality {
         "best" => "Best",
-        "alac" | "lossless" => "Lossless",
-        "hires" | "hi-res" | "hi_res_lossless" => "Hi-Res",
+        // Apple 档标注采样率/码率（Apple 官方：Lossless 最高 24-bit/48kHz，Hi-Res 最高 24-bit/192kHz，AAC 256kbps）；
+        // 网易云 lossless 与 Qobuz/网易云 hires 保持简短标签，避免误标。
+        "alac" => "Lossless · 24-bit/48kHz",
+        "lossless" => "Lossless",
+        "hi-res" | "hi_res_lossless" => "Hi-Res · 24-bit/192kHz",
+        "hires" => "Hi-Res",
         "atmos" => "Atmos",
-        "aac" => "AAC",
+        "aac" => "AAC · 256 kbps",
         "auto" => "Auto",
         "cd" => "CD",
         "mp3" => "MP3",
