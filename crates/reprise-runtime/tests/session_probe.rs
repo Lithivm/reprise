@@ -531,6 +531,7 @@ fn run_ctx(state_dir: &Path, http: RouteMock, skip_precheck: bool) -> RunContext
         progressive: true,
         resume: true,
         fsync: false,
+        segment_progress: None,
         relogin_options: ReloginOptions {
             enabled: false,
             email: None,

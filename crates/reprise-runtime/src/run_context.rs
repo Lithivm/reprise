@@ -183,6 +183,7 @@ pub struct RunContext {
     pub progressive: bool,
     pub resume: bool,
     pub fsync: bool,
+    pub segment_progress: Option<reprise_net::pipeline::StepProgressFn>,
 
     pub relogin_options: ReloginOptions,
 
@@ -360,6 +361,7 @@ impl Runtime {
             progressive: true,
             resume: true,
             fsync: true,
+            segment_progress: None,
             relogin_options: ReloginOptions {
                 enabled: options.relogin,
                 email: options.email.map(|s| s.to_owned()),

@@ -63,16 +63,31 @@ impl RepriseApp {
         page.child(widgets::scroll("queue-scroll").child(rows))
     }
 
-    fn render_queue_card(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn render_queue_card(&mut self, index: usize, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
+        let url = self.queue[index].cover_url.clone();
+        let cover = self.cover_tile(url.as_deref(), 42.0, cx);
         let item = &self.queue[index];
         let failed = item.status == ItemStatus::Failed;
+        let album_fraction = || {
+            if item.tracks.is_empty() || item.track_total == 0 {
+                return progress_fraction(item.bytes_done, item.bytes_total);
+            }
+            let done: f32 = item
+                .tracks
+                .values()
+                .map(|track| {
+                    if track.result.is_some() {
+                        1.0
+                    } else {
+                        progress_fraction(track.done, track.total).unwrap_or_default()
+                    }
+                })
+                .sum();
+            Some((done / item.track_total as f32).min(1.0))
+        };
         let (status, color, fraction) = match item.status {
-            ItemStatus::Running => (
-                "running",
-                pal.bar,
-                progress_fraction(item.bytes_done, item.bytes_total),
-            ),
+            ItemStatus::Running => ("running", pal.bar, album_fraction()),
             ItemStatus::Done => (
                 if item.error.is_some() {
                     "skipped"
@@ -82,11 +97,7 @@ impl RepriseApp {
                 pal.ok,
                 Some(1.0),
             ),
-            ItemStatus::Failed => (
-                "failed",
-                pal.danger,
-                progress_fraction(item.bytes_done, item.bytes_total),
-            ),
+            ItemStatus::Failed => ("failed", pal.danger, album_fraction()),
         };
         let title = div()
             .flex()
@@ -94,7 +105,7 @@ impl RepriseApp {
             .gap_3()
             .flex_1()
             .min_w(px(160.0))
-            .child(crate::branding::provider(item.source, 42.0))
+            .child(cover)
             .child(
                 div()
                     .flex()
@@ -115,6 +126,29 @@ impl RepriseApp {
                             .child(widgets::source_name(self, item.source)),
                     ),
             );
+        let title = if item.album {
+            widgets::click(
+                title
+                    .id(("queue-album", index))
+                    .cursor_pointer()
+                    .child(crate::icons::icon(
+                        if item.expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        pal.muted,
+                        14.0,
+                    )),
+                cx,
+                move |this, _, _| {
+                    this.queue[index].expanded = !this.queue[index].expanded;
+                },
+            )
+            .into_any_element()
+        } else {
+            title.into_any_element()
+        };
         let mut actions = div().flex().flex_shrink_0().gap_2();
         if let Some(path) = item.out_paths.first().cloned() {
             actions = actions.child(widgets::icon_button(
@@ -140,17 +174,35 @@ impl RepriseApp {
                 move |this, _, _| this.retry_item(index),
             ));
         }
-        let progress_label = if item.status == ItemStatus::Running {
-            let percentage = fraction.map(|value| format!("{}%", (value * 100.0) as u32));
-            let speed = fmt_speed(item.speed_bps);
-            percentage
-                .into_iter()
-                .chain((!speed.is_empty()).then_some(speed))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        } else {
-            String::new()
-        };
+        let progress_label =
+            if item.status == ItemStatus::Running && item.last_activity.elapsed().as_secs() >= 30 {
+                self.t("queue_waiting").to_owned()
+            } else if item.status == ItemStatus::Running {
+                let percentage = fraction.map(|value| format!("{}%", (value * 100.0) as u32));
+                let speed = if item.tracks.is_empty() {
+                    fmt_speed(item.speed_bps)
+                } else {
+                    fmt_speed(
+                        item.tracks
+                            .values()
+                            .filter(|track| {
+                                track.result.is_none()
+                                    && track
+                                        .sample
+                                        .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
+                            })
+                            .map(|track| track.speed)
+                            .sum(),
+                    )
+                };
+                percentage
+                    .into_iter()
+                    .chain((!speed.is_empty()).then_some(speed))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                String::new()
+            };
         let progress = div()
             .flex()
             .flex_col()
@@ -207,6 +259,57 @@ impl RepriseApp {
                     .child(progress)
                     .child(actions),
             )
+            .when(item.album && item.expanded, |panel| {
+                let mut rows = div().flex().flex_col().gap_2().text_sm();
+                if item.tracks.is_empty() {
+                    rows = rows.child(self.t("queue_no_tracks"));
+                }
+                for track in item.tracks.values() {
+                    let fraction = if track.result == Some(true) {
+                        Some(1.0)
+                    } else {
+                        progress_fraction(track.done, track.total)
+                    };
+                    let status = match track.result {
+                        Some(true) => self.t("done").to_owned(),
+                        Some(false) => self.t("failed").to_owned(),
+                        None => {
+                            let speed = if track
+                                .sample
+                                .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
+                            {
+                                fmt_speed(track.speed)
+                            } else {
+                                String::new()
+                            };
+                            let percent =
+                                fraction.map(|value| format!("{}%", (value * 100.0) as u32));
+                            percent
+                                .into_iter()
+                                .chain((!speed.is_empty()).then_some(speed))
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        }
+                    };
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().truncate().child(track.label.clone()))
+                            .child(
+                                div().w(px(72.0)).h(px(4.0)).bg(rgb(pal.card_hover)).child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(fraction.unwrap_or_default()))
+                                        .bg(rgb(pal.bar)),
+                                ),
+                            )
+                            .child(div().text_color(rgb(pal.muted)).child(status)),
+                    );
+                }
+                panel.child(rows)
+            })
             .when_some(detail, |el, text| {
                 el.child(
                     div()

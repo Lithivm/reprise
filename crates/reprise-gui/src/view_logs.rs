@@ -1,6 +1,6 @@
 //! 日志页：接收运行时日志，按级别筛选最近 500 条记录。
 
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, rgb};
 use reprise_net::log::{Level, LogRecord, level_label};
 
 use crate::{RepriseApp, widgets};
@@ -29,6 +29,13 @@ impl RepriseApp {
         self.logs.extend(lines);
         let excess = self.logs.len().saturating_sub(LOG_RING);
         self.logs.drain(..excess);
+    }
+
+    fn visible_logs(&self, query: &str) -> impl Iterator<Item = &LogRecord> {
+        let query = query.trim().to_lowercase();
+        self.logs.iter().filter(move |record| {
+            self.log_filter.shows(record.level) && matches_query(record, &query)
+        })
     }
 
     pub fn view_logs(&mut self, cx: &mut Context<Self>) -> Div {
@@ -74,11 +81,26 @@ impl RepriseApp {
                 move |this, _, _| this.log_filter = filter,
             ));
         }
-        let shown = self
-            .logs
-            .iter()
-            .filter(|record| self.log_filter.shows(record.level))
-            .count();
+        let query = self.log_query.read(cx).content();
+        let shown = self.visible_logs(&query).count();
+        let copy = widgets::chip(
+            "logs-copy",
+            self.t("log_copy"),
+            false,
+            pal,
+            cx,
+            |this, _, cx| {
+                let query = this.log_query.read(cx).content();
+                let text = this
+                    .visible_logs(&query)
+                    .map(format_record)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            },
+        );
         let mut page = widgets::page()
             .child(widgets::page_header(
                 pal,
@@ -97,8 +119,10 @@ impl RepriseApp {
                         pal.muted,
                         format!("{shown} / {}", self.logs.len()),
                     ))
+                    .when(shown > 0, |el| el.child(copy))
                     .child(clear),
-            );
+            )
+            .child(div().flex_shrink_0().child(self.log_query.clone()));
         if shown == 0 {
             page = page.child(widgets::empty(
                 pal,
@@ -112,9 +136,7 @@ impl RepriseApp {
             ));
         } else {
             let lines = widgets::panel(pal).flex().flex_col().children(
-                self.logs
-                    .iter()
-                    .filter(|record| self.log_filter.shows(record.level))
+                self.visible_logs(&query)
                     .enumerate()
                     .map(|(index, record)| {
                         let color = match record.level {
@@ -162,9 +184,41 @@ impl RepriseApp {
     }
 }
 
+fn matches_query(record: &LogRecord, query: &str) -> bool {
+    query.is_empty()
+        || record.module.to_lowercase().contains(query)
+        || record.message.to_lowercase().contains(query)
+}
+
+fn format_record(record: &LogRecord) -> String {
+    if record.module.is_empty() {
+        format!("[{}] {}", level_label(record.level), record.message)
+    } else {
+        format!(
+            "[{}] [{}] {}",
+            level_label(record.level),
+            record.module,
+            record.message
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_matches_module_and_message_and_copy_preserves_context() {
+        let record = LogRecord {
+            level: Level::Warning,
+            module: "Worker".into(),
+            message: "Request timed out".into(),
+        };
+        assert!(matches_query(&record, "worker"));
+        assert!(matches_query(&record, "timed out"));
+        assert!(!matches_query(&record, "success"));
+        assert_eq!(format_record(&record), "[WARN] [Worker] Request timed out");
+    }
 
     #[test]
     fn error_filter_keeps_critical_records() {

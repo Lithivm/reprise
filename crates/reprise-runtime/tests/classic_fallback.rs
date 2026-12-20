@@ -150,6 +150,7 @@ fn run_ctx(guid: &str, dsid: &str) -> RunContext {
         progressive: true,
         resume: true,
         fsync: false,
+        segment_progress: None,
         relogin_options: ReloginOptions {
             enabled: false,
             email: None,

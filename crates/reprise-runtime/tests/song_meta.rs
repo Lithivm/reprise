@@ -284,6 +284,7 @@ fn ctx_with_storefront(storefront: &str) -> RunContext {
         progressive: true,
         resume: true,
         fsync: true,
+        segment_progress: None,
         relogin_options: ReloginOptions {
             enabled: false,
             email: None,

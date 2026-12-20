@@ -204,6 +204,7 @@ fn run_ctx(state_dir: &Path, http: Arc<RouteMock>) -> RunContext {
         progressive: true,
         resume: true,
         fsync: false,
+        segment_progress: None,
         relogin_options: ReloginOptions {
             enabled: false,
             email: None,

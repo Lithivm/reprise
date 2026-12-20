@@ -29,7 +29,7 @@ use reprise_net::dispatch::{
 };
 use reprise_net::error::{Error, Result};
 use reprise_net::log::{get_logger, sanitize_url};
-use reprise_net::pipeline::validate_concurrency;
+use reprise_net::pipeline::{validate_concurrency, StepProgressFn};
 use reprise_net::track::quality_candidates;
 use reprise_net::urls::{
     format_disc_dir_name, format_dir_name, format_track_filename, parse_link,
@@ -91,6 +91,29 @@ impl Drop for SemaphoreGuard<'_> {
     }
 }
 
+/// Apple 集合的逐曲进度事件：`run_collection` 在曲目边界与曲内发射，
+/// 上层（orchestrate）映射为 UI 进度事件。
+#[derive(Debug, Clone)]
+pub enum TrackProgress {
+    /// 曲目开始：`index` 从 0 起，`total` 为曲目总数，`label` 为曲目名。
+    Started {
+        index: usize,
+        total: usize,
+        label: String,
+    },
+    /// 曲内进度：`done`/`total` 为 segment 数（与 `segment_progress` 同口径）。
+    Bytes {
+        index: usize,
+        done: u64,
+        total: u64,
+    },
+    /// 曲目结束：`ok` 为成功。
+    Finished {
+        index: usize,
+        ok: bool,
+    },
+}
+
 /// [`Runtime::run`] 的关键字参数包（hiro `runtime.py` `run` 签名默认值）。
 pub struct RunOptions {
     pub url: String,
@@ -150,6 +173,9 @@ pub struct RunOptions {
     pub progressive: bool,
     pub resume: bool,
     pub fsync: bool,
+    pub segment_progress: Option<StepProgressFn>,
+    /// 逐曲进度回调：曲目边界 + 曲内 segment 进度；None 表示不上报。
+    pub track_progress: Option<Arc<dyn Fn(TrackProgress) + Send + Sync>>,
 }
 
 impl Default for RunOptions {
@@ -201,6 +227,8 @@ impl Default for RunOptions {
             progressive: true,
             resume: true,
             fsync: true,
+            segment_progress: None,
+            track_progress: None,
         }
     }
 }
@@ -1028,6 +1056,7 @@ impl Runtime {
         ctx.progressive = options.progressive;
         ctx.resume = options.resume;
         ctx.fsync = options.fsync;
+        ctx.segment_progress = options.segment_progress.clone();
         self.run_subscription_precheck(&mut ctx)
             .map_err(|error| Error::new(error.to_string()))?;
         if let Some(token) = &options.media_user_token {
@@ -1296,6 +1325,18 @@ impl Runtime {
             // B3b：per-track 工作提取为 run_one 闭包（共享状态按引用捕获），
             // 串行循环与 scoped 线程共用（B3b 并发）。
             let run_one = |pos: usize, track: &CatalogTrack, ctx: &RunContext| -> (bool, Value) {
+                // 逐曲进度：曲目开始（GUI 据此渲染逐曲行并拿到曲目总数）。
+                if let Some(cb) = options.track_progress.as_ref() {
+                    (cb)(TrackProgress::Started {
+                        index: pos,
+                        total: selected.len(),
+                        label: if track.title.is_empty() {
+                            track.adam_id.clone()
+                        } else {
+                            track.title.clone()
+                        },
+                    });
+                }
                 let resolved_holder = RefCell::new(Vec::new());
                 let track_link = &probe_links[pos];
                 let mut resolver: Option<Box<TargetResolver<'_>>> = None;
@@ -1396,7 +1437,7 @@ impl Runtime {
                 } else {
                     None
                 };
-                let base_options = ExecuteTrackOptions {
+                let mut base_options = ExecuteTrackOptions {
                     link: &track_link,
                     adam_id: &track.adam_id,
                     target,
@@ -1414,9 +1455,27 @@ impl Runtime {
                     target_resolver: resolver.as_ref().map(|boxed| &**boxed),
                     prefetched: prefetched_streams.get(&pos),
                     cover_position,
+                    segment_progress: None,
                 };
-                match self.execute_with_fallback(ctx, base_options, validated.quality_priority)
-                {
+                // 每曲 segment 进度覆盖：归因到当前曲（index=pos），同时保留原回调
+                // （FileSteps 语义，供单曲/总体进度条使用）。
+                if let Some(cb) = options.track_progress.as_ref() {
+                    let cb = cb.clone();
+                    let original = ctx.segment_progress.clone();
+                    base_options.segment_progress = Some(Arc::new(move |done, total| {
+                        (cb)(TrackProgress::Bytes {
+                            index: pos,
+                            done,
+                            total,
+                        });
+                        if let Some(orig) = &original {
+                            (orig)(done, total);
+                        }
+                    }));
+                }
+                let outcome =
+                    match self.execute_with_fallback(ctx, base_options, validated.quality_priority)
+                    {
                     Ok(result) => (true, track_success_payload(pos + 1, track, &result)),
                     Err(error) => {
                         log.error(&format!(
@@ -1443,7 +1502,15 @@ impl Runtime {
                             "error": error.to_string(),
                         }))
                     }
+                };
+                // 逐曲进度：曲目结束。
+                if let Some(cb) = options.track_progress.as_ref() {
+                    (cb)(TrackProgress::Finished {
+                        index: pos,
+                        ok: outcome.0,
+                    });
                 }
+                outcome
             };
             let song_concurrency = options.song_concurrency.max(1) as usize;
             // hiro `_run_song_jobs` 守卫：lease 启用、song_concurrency<=1 或仅一首 → 串行。
@@ -1713,6 +1780,7 @@ impl Runtime {
                 target_resolver: resolver.as_ref().map(|boxed| &**boxed),
                 prefetched: None,
                 cover_position: None,
+                segment_progress: None,
             };
             self.execute_with_fallback(ctx, base_options, validated.quality_priority)
                 .map_err(|error| Error::new(error.to_string()))
@@ -1808,6 +1876,7 @@ impl Runtime {
         ctx.progressive = options.progressive;
         ctx.resume = options.resume;
         ctx.fsync = options.fsync;
+        ctx.segment_progress = options.segment_progress.clone();
         if let Some(token) = &options.media_user_token {
             let mut core = lock_mutex(&ctx.session_core);
             core.media_user_token = Some(token.clone());
@@ -2330,6 +2399,7 @@ impl Runtime {
                     target_resolver: resolver.as_ref().map(|boxed| &**boxed),
                     prefetched: batch_prefetched.get(&index),
                     cover_position,
+                    segment_progress: None,
                 };
                 match self.execute_with_fallback(&mut ctx, base_options, validated.quality_priority) {
                     Ok(result) => succeeded.push(batch_success_payload(

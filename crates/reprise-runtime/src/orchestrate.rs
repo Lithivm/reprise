@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use reprise_net::http::HttpAll;
 
-use crate::run::RunOptions;
+use crate::run::{RunOptions, TrackProgress};
 use crate::runtime::Runtime;
 use crate::sources::naming::NamingTemplates;
 use crate::sources::netease::client::NeteaseClient;
@@ -40,11 +40,37 @@ use crate::sources::Source;
 /// 统一进度事件。GUI 下载队列按此渲染进度条/日志。
 #[derive(Debug, Clone)]
 pub enum ProgressEvent {
+    TrackStarted {
+        index: usize,
+        /// 曲目总数（GUI 据此渲染逐曲行并计算 album 总进度）。
+        total: usize,
+        label: String,
+    },
+    TrackBytes {
+        index: usize,
+        done: u64,
+        total: u64,
+    },
+    TrackFinished {
+        index: usize,
+        ok: bool,
+    },
     /// 任务开始：`total` 为预期文件数（集合目标按曲目展开；单文件目标为 1）。
     /// Qobuz 源内无展开钩子，专辑目标只发任务级事件（total=1），见模块头注。
-    Started { total: usize, label: String },
-    /// 当前文件字节级进度（仅源具备该能力时上报；当前仅网易云）。
-    FileBytes { done: u64, total: u64 },
+    Started {
+        total: usize,
+        label: String,
+    },
+    /// 当前文件字节级进度（网易云：已下载/总字节）。
+    FileBytes {
+        done: u64,
+        total: u64,
+    },
+    /// 当前文件内部步骤进度（Apple：已处理/总 HLS segment）。
+    FileSteps {
+        done: u64,
+        total: u64,
+    },
     /// 单文件完成。`quality` 为实际落盘音质（各源自定义标签）。
     FileDone {
         label: String,
@@ -53,9 +79,15 @@ pub enum ProgressEvent {
         quality: String,
     },
     /// 单文件已存在跳过（非错误）。
-    FileSkipped { label: String, path: PathBuf },
+    FileSkipped {
+        label: String,
+        path: PathBuf,
+    },
     /// 单文件失败（不中止整个任务，继续后续文件）。
-    FileFailed { label: String, error: String },
+    FileFailed {
+        label: String,
+        error: String,
+    },
     /// 任务结束。
     Finished {
         ok: usize,
@@ -296,6 +328,31 @@ fn apple(job: AppleJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
             label: target.clone(),
         },
     );
+    if let Some(progress) = progress.clone() {
+        options.segment_progress = Some(Arc::new(move |done, total| {
+            emit(
+                &Some(progress.clone()),
+                ProgressEvent::FileSteps { done, total },
+            );
+        }));
+    }
+    // 逐曲进度：runtime 在曲目边界/曲内发射 → 映射为 UI 逐曲事件。
+    if let Some(progress) = progress.clone() {
+        options.track_progress = Some(Arc::new(move |event: TrackProgress| {
+            let mapped = match event {
+                TrackProgress::Started { index, total, label } => {
+                    ProgressEvent::TrackStarted { index, total, label }
+                }
+                TrackProgress::Bytes { index, done, total } => {
+                    ProgressEvent::TrackBytes { index, done, total }
+                }
+                TrackProgress::Finished { index, ok } => {
+                    ProgressEvent::TrackFinished { index, ok }
+                }
+            };
+            progress(mapped);
+        }) as Arc<dyn Fn(TrackProgress) + Send + Sync>);
+    }
 
     let native = if urls.len() == 1 {
         options.url = urls[0].clone();
@@ -345,7 +402,11 @@ fn apple_summary(native: &Value) -> (Vec<DownloadFile>, Vec<FailedFile>) {
                     .map(|el| DownloadFile {
                         path: PathBuf::from(el.get("output").and_then(Value::as_str).unwrap_or("")),
                         bytes: el.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-                        quality: el.get("variant").and_then(Value::as_str).unwrap_or("").to_owned(),
+                        quality: el
+                            .get("variant")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
                     })
                     .collect()
             })
@@ -362,7 +423,11 @@ fn apple_summary(native: &Value) -> (Vec<DownloadFile>, Vec<FailedFile>) {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned(),
-                        error: el.get("error").and_then(Value::as_str).unwrap_or("").to_owned(),
+                        error: el
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
                     })
                     .collect()
             })
@@ -423,7 +488,15 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
     let native = match target {
         QobuzTarget::Album(id) => {
             let report = client
-                .download_album(&id, &out_dir, &quality, overwrite, embed_cover, &naming, concurrency)
+                .download_album(
+                    &id,
+                    &out_dir,
+                    &quality,
+                    overwrite,
+                    embed_cover,
+                    &naming,
+                    concurrency,
+                )
                 .map_err(|e| OrchestrateError::Source {
                     source: Source::Qobuz,
                     message: e.to_string(),
@@ -493,8 +566,16 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         .map(|arr| {
             arr.iter()
                 .map(|el| FailedFile {
-                    ident: el.get("track_id").and_then(Value::as_str).unwrap_or("").to_owned(),
-                    error: el.get("error").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    ident: el
+                        .get("track_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    error: el
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
                 })
                 .collect()
         })
@@ -572,12 +653,13 @@ fn netease(
         }
     }
 
-    let collection = client
-        .resolve_input(&target, bare_id_kind)
-        .map_err(|e| OrchestrateError::Source {
-            source: Source::Netease,
-            message: e.to_string(),
-        })?;
+    let collection =
+        client
+            .resolve_input(&target, bare_id_kind)
+            .map_err(|e| OrchestrateError::Source {
+                source: Source::Netease,
+                message: e.to_string(),
+            })?;
     let tracks = collection.tracks;
     emit(
         &progress,
@@ -606,18 +688,36 @@ fn netease(
         Skipped(PathBuf),
         Failed(FailedFile),
     }
-    let run_track = |track: &crate::sources::netease::models::Track| -> TrackOutcome {
+    let track_total = tracks.len();
+    let run_track = |index, track: &crate::sources::netease::models::Track| -> TrackOutcome {
         let label = track.name.clone();
+        emit(
+            &progress,
+            ProgressEvent::TrackStarted {
+                index,
+                total: track_total,
+                label: label.clone(),
+            },
+        );
         // 逐曲独立回调 → FileBytes 带「当前曲」语义。
         let bytes_cb: crate::sources::netease::engine::ProgressFn = {
             let progress = progress.clone();
             Arc::new(move |done: u64, total: u64| {
                 if let Some(f) = &progress {
+                    f(ProgressEvent::TrackBytes { index, done, total });
                     f(ProgressEvent::FileBytes { done, total });
                 }
             })
         };
-        match engine.download_track(track, &opts, bytes_cb) {
+        let result = engine.download_track(track, &opts, bytes_cb);
+        emit(
+            &progress,
+            ProgressEvent::TrackFinished {
+                index,
+                ok: matches!(&result, Ok(_) | Err(TrackError::Skipped(_))),
+            },
+        );
+        match result {
             Ok(result) => {
                 let path = result.path;
                 let bytes = result.bytes;
@@ -675,7 +775,11 @@ fn netease(
     // 曲目级并发：<=1 或单曲串行；否则按索引顺序收集、并发执行，输出顺序保持稳定。
     let concurrency = concurrency.max(1) as usize;
     let outcomes: Vec<TrackOutcome> = if concurrency == 1 || tracks.len() <= 1 {
-        tracks.iter().map(&run_track).collect()
+        tracks
+            .iter()
+            .enumerate()
+            .map(|(i, track)| run_track(i, track))
+            .collect()
     } else {
         let slots: std::sync::Mutex<Vec<Option<TrackOutcome>>> =
             std::sync::Mutex::new((0..tracks.len()).map(|_| None).collect());
@@ -688,7 +792,7 @@ fn netease(
                     if i >= tracks.len() {
                         break;
                     }
-                    let out = run_track(&tracks[i]);
+                    let out = run_track(i, &tracks[i]);
                     slots.lock().unwrap()[i] = Some(out);
                 });
             }
@@ -753,7 +857,11 @@ fn native_files(native: &Value) -> Vec<DownloadFile> {
     let one = |el: &Value| DownloadFile {
         path: PathBuf::from(el.get("path").and_then(Value::as_str).unwrap_or("")),
         bytes: el.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-        quality: el.get("quality").and_then(Value::as_str).unwrap_or("").to_owned(),
+        quality: el
+            .get("quality")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
     };
     match native.get("downloaded") {
         Some(Value::Array(arr)) => arr.iter().map(one).collect(),
@@ -819,7 +927,8 @@ mod tests {
                 _url: &str,
                 _headers: &std::collections::BTreeMap<String, String>,
                 _range: Option<(u64, u64)>,
-            ) -> std::result::Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError> {
+            ) -> std::result::Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError>
+            {
                 unreachable!("invalid level: must not reach network")
             }
         }
@@ -829,7 +938,8 @@ mod tests {
                 _url: &str,
                 _headers: &std::collections::BTreeMap<String, String>,
                 _body: &[u8],
-            ) -> std::result::Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError> {
+            ) -> std::result::Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError>
+            {
                 unreachable!("invalid level: must not reach network")
             }
         }

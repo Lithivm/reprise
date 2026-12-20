@@ -45,6 +45,8 @@ pub struct SegmentKey {
     pub iv: Option<Vec<u8>>,
 }
 
+pub type StepProgressFn = std::sync::Arc<dyn Fn(u64, u64) + Send + Sync>;
+
 pub struct WriteOptions<'a> {
     pub iv: Option<&'a [u8]>,
     pub keys: Option<&'a [SegmentKey]>,
@@ -56,6 +58,7 @@ pub struct WriteOptions<'a> {
     pub progressive: bool,
     pub fsync: bool,
     pub total_segments: Option<usize>,
+    pub progress: Option<StepProgressFn>,
 }
 
 impl Default for WriteOptions<'_> {
@@ -71,6 +74,7 @@ impl Default for WriteOptions<'_> {
             progressive: false,
             fsync: true,
             total_segments: None,
+            progress: None,
         }
     }
 }
@@ -84,6 +88,7 @@ pub struct DownloadOptions<'a> {
     pub concurrency: usize,
     pub retry: RetryPolicy,
     pub fsync: bool,
+    pub progress: Option<StepProgressFn>,
 }
 
 impl Default for DownloadOptions<'_> {
@@ -97,6 +102,7 @@ impl Default for DownloadOptions<'_> {
             concurrency: DEFAULT_CONCURRENCY,
             retry: RetryPolicy::default(),
             fsync: true,
+            progress: None,
         }
     }
 }
@@ -286,6 +292,9 @@ where
             handle.flush().map_err(|e| io_error("flush part file", e))?;
             count += 1;
             written_bytes += plain.len() as u64;
+            if let Some(progress) = &options.progress {
+                progress(count as u64, total.unwrap_or(0) as u64);
+            }
             if let Some(total) = total {
                 if count % step == 0 || count == total {
                     let pct = ((count as f64 * 100.0) / total as f64).round() as usize;
@@ -663,6 +672,7 @@ pub fn download_and_decrypt_segments(
             progressive: options.progressive,
             fsync: options.fsync,
             total_segments: Some(parts.len()),
+            progress: options.progress.clone(),
         },
     )
 }

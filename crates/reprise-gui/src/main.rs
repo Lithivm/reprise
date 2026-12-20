@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    Window, WindowBounds, WindowControlArea, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use i18n::Lang;
@@ -120,6 +120,16 @@ pub enum ItemStatus {
     Failed,
 }
 
+#[derive(Default)]
+pub struct TrackProgress {
+    label: String,
+    done: u64,
+    total: u64,
+    speed: f64,
+    sample: Option<(u64, Instant)>,
+    result: Option<bool>,
+}
+
 pub struct QueueItem {
     pub params: JobParams,
     pub label: String,
@@ -132,6 +142,12 @@ pub struct QueueItem {
     pub speed_bps: f64,
     pub error: Option<String>,
     pub out_paths: Vec<String>,
+    pub cover_url: Option<String>,
+    pub expanded: bool,
+    pub album: bool,
+    pub track_total: usize,
+    pub tracks: BTreeMap<usize, TrackProgress>,
+    pub last_activity: Instant,
 }
 
 /// 下载模态：源锁定的 hit + 临时质量链 + 并发选择。
@@ -263,6 +279,7 @@ pub struct RepriseApp {
     pub edit_proxy: Entity<TextInput>,
     /// 日志缓冲（ring，最多 500 行）。
     pub logs: Vec<reprise_net::log::LogRecord>,
+    pub log_query: Entity<TextInput>,
     pub log_filter: view_logs::LogFilter,
     pub modal: Option<ModalState>,
     pub cover_tx: Sender<String>,
@@ -287,11 +304,13 @@ impl RepriseApp {
         let settings = Settings::load(Path::new(CONFIG_PATH));
         let (cover_tx, cover_rx) = mpsc::channel::<String>();
         let cover_rx = Arc::new(Mutex::new(cover_rx));
+        let cover_proxy = settings.proxy.clone();
         for _ in 0..4 {
             let rx = cover_rx.clone();
             let tx = tx.clone();
+            let cover_proxy = cover_proxy.clone();
             std::thread::spawn(move || {
-                let http = UreqClient::new();
+                let http = build_http_client(&cover_proxy);
                 loop {
                     let url = match rx.lock().unwrap().recv() {
                         Ok(url) => url,
@@ -310,8 +329,12 @@ impl RepriseApp {
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
             input: cx.new(|cx| TextInput::new(cx)),
-            sources: [true, true, true],
-            filter: SearchFilter::All,
+            sources: settings.search_sources,
+            filter: match settings.search_filter.as_str() {
+                "track" => SearchFilter::Tracks,
+                "album" => SearchFilter::Albums,
+                _ => SearchFilter::All,
+            },
             searching: false,
             search_gen: 0,
             results: Vec::new(),
@@ -335,6 +358,7 @@ impl RepriseApp {
                 t
             }),
             logs: Vec::new(),
+            log_query: cx.new(TextInput::new),
             log_filter: view_logs::LogFilter::All,
             modal: None,
             cover_tx,
@@ -358,7 +382,7 @@ impl RepriseApp {
             open_drop: None,
         };
         app.refresh_input_styles(cx);
-        for field in [&app.edit_out, &app.edit_proxy] {
+        for field in [&app.edit_out, &app.edit_proxy, &app.log_query] {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -382,6 +406,11 @@ impl RepriseApp {
         input.update(cx, |t, _| {
             t.set_style(normal);
             t.set_placeholder(&placeholder);
+        });
+        let log_placeholder = self.t("log_search");
+        self.log_query.update(cx, |t, _| {
+            t.set_style(normal);
+            t.set_placeholder(log_placeholder);
         });
         for (entity, is_masked) in [
             (self.edit_out.clone(), false),
@@ -444,7 +473,7 @@ impl RepriseApp {
             sources.push(Source::Netease);
         }
 
-        let http: Arc<dyn HttpAll> = Arc::new(UreqClient::new());
+        let http: Arc<dyn HttpAll> = Arc::new(build_http_client(&self.settings.proxy));
         let qobuz = qobuz_client(http.clone());
         let netease = NeteaseClient::new(
             http.clone(),
@@ -471,6 +500,24 @@ impl RepriseApp {
                 results,
             });
         });
+    }
+
+    fn persist_search_state(&mut self) {
+        let mut settings = self.settings.clone();
+        settings.search_sources = self.sources;
+        settings.search_filter = match self.filter {
+            SearchFilter::Tracks => "track",
+            SearchFilter::Albums => "album",
+            SearchFilter::All => "all",
+        }
+        .into();
+        self.settings.search_sources = settings.search_sources;
+        self.editing.search_sources = settings.search_sources;
+        self.settings.search_filter = settings.search_filter.clone();
+        self.editing.search_filter = settings.search_filter.clone();
+        if let Err(error) = settings.save_search_state(Path::new(CONFIG_PATH)) {
+            eprintln!("搜索筛选保存失败：{error}");
+        }
     }
 
     pub fn cover_image(&mut self, url: &str, cx: &mut Context<Self>) -> Option<Arc<gpui::Image>> {
@@ -567,8 +614,19 @@ impl RepriseApp {
             speed_bps: 0.0,
             error: None,
             out_paths: Vec::new(),
+            cover_url: hit.cover_url.clone(),
+            expanded: false,
+            album: hit.kind.is_album(),
+            track_total: 0,
+            tracks: BTreeMap::new(),
+            last_activity: Instant::now(),
         });
-        spawn_worker(idx, self.queue[idx].params.clone(), self.events_tx.clone());
+        spawn_worker(
+            idx,
+            self.queue[idx].params.clone(),
+            self.settings.proxy.clone(),
+            self.events_tx.clone(),
+        );
     }
 
     /// 原地重试失败/已完成项：重置状态后重跑 worker。
@@ -583,8 +641,11 @@ impl RepriseApp {
         item.sample = None;
         item.error = None;
         item.out_paths.clear();
+        item.tracks.clear();
+        item.track_total = 0;
+        item.last_activity = Instant::now();
         let params = item.params.clone();
-        spawn_worker(idx, params, self.events_tx.clone());
+        spawn_worker(idx, params, self.settings.proxy.clone(), self.events_tx.clone());
     }
 
     pub fn apply(&mut self, event: UiEvent, cx: &mut Context<Self>) {
@@ -614,7 +675,45 @@ impl RepriseApp {
                 let Some(item) = self.queue.get_mut(idx) else {
                     return;
                 };
+                item.last_activity = Instant::now();
                 match event {
+                    ProgressEvent::Started { total, .. } if item.album => {
+                        item.track_total = total;
+                    }
+                    ProgressEvent::TrackStarted { index, total, label } => {
+                        if item.album {
+                            item.track_total = total;
+                        }
+                        item.tracks.insert(
+                            index,
+                            TrackProgress {
+                                label,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    ProgressEvent::TrackBytes { index, done, total } => {
+                        if let Some(track) = item.tracks.get_mut(&index) {
+                            let now = Instant::now();
+                            if let Some((previous, time)) = track.sample {
+                                let elapsed = now.duration_since(time).as_secs_f64();
+                                if elapsed >= 0.2 {
+                                    track.speed = done.saturating_sub(previous) as f64 / elapsed;
+                                    track.sample = Some((done, now));
+                                }
+                            } else {
+                                track.sample = Some((done, now));
+                            }
+                            track.done = done;
+                            track.total = total;
+                        }
+                    }
+                    ProgressEvent::TrackFinished { index, ok } => {
+                        if let Some(track) = item.tracks.get_mut(&index) {
+                            track.result = Some(ok);
+                            track.speed = 0.0;
+                        }
+                    }
                     ProgressEvent::FileBytes { done, total } => {
                         item.bytes_done = done;
                         item.bytes_total = total;
@@ -626,6 +725,12 @@ impl RepriseApp {
                             }
                         }
                         item.sample = Some((done, now));
+                    }
+                    ProgressEvent::FileSteps { done, total } => {
+                        item.bytes_done = done;
+                        item.bytes_total = total;
+                        item.speed_bps = 0.0;
+                        item.sample = None;
                     }
                     ProgressEvent::FileDone { path, .. } => {
                         item.out_paths.push(path.display().to_string());
@@ -710,9 +815,17 @@ impl RepriseApp {
                 self.qr_polling = true;
                 // 单线程完成状态轮询：复用一个客户端，确认时落盘会话。
                 let tx = self.events_tx.clone();
+                let proxy = self.settings.proxy.clone();
                 std::thread::spawn(move || {
+                    let Ok(http) = netease_qr_http(&proxy) else {
+                        let _ = tx.send(UiEvent::QrStatus {
+                            generation,
+                            status: QrStatus::Expired,
+                        });
+                        return;
+                    };
                     let client = NeteaseClient::new(
-                        Arc::new(UreqClient::new()),
+                        Arc::new(http),
                         Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
                         ClientOptions::default(),
                     );
@@ -865,7 +978,7 @@ fn apple_chain_priority(chain: &[String]) -> Vec<String> {
     mapped
 }
 
-pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
+pub fn spawn_worker(idx: usize, params: JobParams, proxy: String, tx: Sender<UiEvent>) {
     std::thread::spawn(move || {
         let progress: ProgressFn = {
             let tx = tx.clone();
@@ -873,7 +986,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                 let _ = tx.send(UiEvent::Progress { idx, event });
             })
         };
-        let http: Arc<dyn HttpAll> = Arc::new(UreqClient::new());
+        let http: Arc<dyn HttpAll> = Arc::new(build_http_client(&proxy));
         let outcome = match params {
             JobParams::Apple {
                 url,
@@ -1027,6 +1140,41 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
     });
 }
 
+/// GUI 统一 HTTP 客户端构造：显式代理（设置页）优先；留空时走
+/// `UreqClient::new()` 的回退链（环境变量 → Windows 系统代理 → 直连）。
+pub fn build_http_client(proxy_setting: &str) -> UreqClient {
+    let trimmed = proxy_setting.trim();
+    if trimmed.is_empty() {
+        UreqClient::new()
+    } else {
+        UreqClient::with_proxy_url(trimmed).unwrap_or_else(|error| {
+            // 非法代理不阻塞请求：回退默认链并记日志（日志页可见）。
+            let log = reprise_net::log::get_logger("gui");
+            log.warn(&format!("proxy config invalid, falling back: {error}"));
+            UreqClient::new()
+        })
+    }
+}
+
+fn netease_qr_http(proxy: &str) -> Result<UreqClient, &'static str> {
+    if proxy.trim().is_empty() {
+        Ok(UreqClient::new())
+    } else {
+        UreqClient::with_proxy_url(proxy.trim())
+            .map_err(|_| "QR login: invalid proxy configuration")
+    }
+}
+
+fn qr_request_error(error: &reprise_runtime::sources::netease::Error) -> String {
+    use reprise_runtime::sources::netease::Error;
+    match error {
+        Error::Http(_) => "QR login: network request failed; check the connection and proxy".into(),
+        Error::Decode(_) => "QR login: unexpected server response".into(),
+        Error::Api { code, .. } => format!("QR login: server returned code {code}"),
+        Error::NeedLogin => "QR login: server requires an existing session (301)".into(),
+    }
+}
+
 pub fn fmt_speed(bps: f64) -> String {
     if bps <= 0.0 {
         return String::new();
@@ -1035,6 +1183,50 @@ pub fn fmt_speed(bps: f64) -> String {
         format!("{:.1} MB/s", bps / 1_000_000.0)
     } else {
         format!("{:.0} KB/s", bps / 1000.0)
+    }
+}
+
+impl RepriseApp {
+    /// 无框窗口的自绘标题栏：整条为拖拽区（双击最大化），右侧三个原生窗口控件
+    /// （最小化/最大化-还原/关闭）。配合 `TitlebarOptions::appears_transparent`
+    /// 隐藏系统标题栏；边缘缩放由 gpui 平台层处理。
+    fn window_titlebar(&self, pal: Palette, maximized: bool) -> gpui::Div {
+        let ctrl = |name: &'static str, area: WindowControlArea, color: u32, hover_bg: u32| {
+            div()
+                .window_control_area(area)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(45.0))
+                .h_full()
+                .hover(move |s| s.bg(rgb(hover_bg)))
+                .child(crate::icons::icon(name, color, 15.0))
+        };
+        div()
+            .window_control_area(WindowControlArea::Drag)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .h(px(38.0))
+            .flex_shrink_0()
+            .child(ctrl(
+                "window-minimize",
+                WindowControlArea::Min,
+                pal.muted,
+                pal.card_hover,
+            ))
+            .child(ctrl(
+                if maximized {
+                    "window-restore"
+                } else {
+                    "window-maximize"
+                },
+                WindowControlArea::Max,
+                pal.muted,
+                pal.card_hover,
+            ))
+            .child(ctrl("x-mark", WindowControlArea::Close, pal.fg, pal.danger))
     }
 }
 
@@ -1078,6 +1270,8 @@ impl Render for RepriseApp {
                     .items_center()
                     .gap_2()
                     .pb(px(22.0))
+                    // 无框窗口：侧栏顶部品牌区也可拖拽移动窗口。
+                    .window_control_area(WindowControlArea::Drag)
                     .child(branding::reprise(34.0))
                     .child(
                         div()
@@ -1146,6 +1340,14 @@ impl Render for RepriseApp {
             Tab::Settings => self.view_settings(cx),
         };
 
+        // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。
+        let content_col = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(self.window_titlebar(pal, window.is_maximized()))
+            .child(content);
         let mut root = div()
             .size_full()
             .relative()
@@ -1153,7 +1355,7 @@ impl Render for RepriseApp {
             .bg(rgb(pal.bg))
             .text_color(rgb(pal.fg))
             .child(tab_bar)
-            .child(content);
+            .child(content_col);
         if self.modal.is_some() {
             root = root.child(self.render_modal(cx));
         }
@@ -1174,6 +1376,8 @@ fn main() {
                 window_min_size: Some(size(px(680.), px(460.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Reprise".into()),
+                    // 无框窗口：隐藏系统标题栏（图标+应用名），改用应用内自绘标题栏。
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()

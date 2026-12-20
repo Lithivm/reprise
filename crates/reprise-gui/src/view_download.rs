@@ -60,7 +60,10 @@ impl RepriseApp {
                 self.sources[index],
                 pal,
                 cx,
-                move |this, _, _| this.sources[index] = !this.sources[index],
+                move |this, _, _| {
+                    this.sources[index] = !this.sources[index];
+                    this.persist_search_state();
+                },
             ));
         }
         let mut kinds = div().flex().flex_wrap().gap_2().items_center().child(
@@ -84,7 +87,10 @@ impl RepriseApp {
                 self.filter == filter,
                 pal,
                 cx,
-                move |this, _, _| this.filter = filter,
+                move |this, _, _| {
+                    this.filter = filter;
+                    this.persist_search_state();
+                },
             ));
         }
         let controls = widgets::panel(pal)
@@ -210,7 +216,12 @@ impl RepriseApp {
         )
     }
 
-    fn cover_tile(&mut self, url: Option<&str>, size: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn cover_tile(
+        &mut self,
+        url: Option<&str>,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let pal = self.pal();
         if let Some(url) = url.filter(|u| !u.is_empty()) {
             if let Some(image) = self.cover_image(url, cx) {
@@ -235,7 +246,10 @@ impl RepriseApp {
     ) -> Div {
         let pal = self.pal();
         let first = &hits[0];
-        let cover = self.cover_tile(first.cover_url.as_deref(), 52.0, cx);
+        let cover_url = hits
+            .iter()
+            .find_map(|hit| hit.cover_url.as_deref().filter(|url| !url.is_empty()));
+        let cover = self.cover_tile(cover_url, 52.0, cx);
         let kind_colors = if first.kind.is_album() {
             (pal.accent_soft, pal.accent_text)
         } else {
@@ -347,7 +361,10 @@ impl RepriseApp {
                             widgets::badge(pal.card_hover, pal.muted, quality_label(quality))
                         }),
                     ));
-                let hit = (*hit).clone();
+                let mut hit = (*hit).clone();
+                if hit.cover_url.as_deref().is_none_or(str::is_empty) {
+                    hit.cover_url = cover_url.map(str::to_owned);
+                }
                 widgets::click(row, cx, move |this, window, cx| {
                     let chain = match source {
                         Source::Apple => &this.settings.chain_apple,

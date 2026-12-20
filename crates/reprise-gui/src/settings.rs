@@ -1,7 +1,7 @@
 //! 设置读写：与 CLI 共用同一份 `reprise.toml`。
 //!
 //! - 标准键（out/proxy/concurrency/song_concurrency/name_template/dir_template/overwrite）
-//!   写在 `[defaults]` 段，CLI 可识别；
+//!   写在 `[defaults]` 段，CLI 可识别；可选字符串键为空时不落盘（CLI 会拒绝空模板）；
 //! - GUI 私有键（theme/language/每供应商质量链/cover/lyrics）写在 `[gui]` 段，
 //!   CLI 解析时跳过该段（见 reprise-cli config.rs）。
 
@@ -37,6 +37,10 @@ pub struct Settings {
     pub chain_apple: Vec<String>,
     pub chain_netease: Vec<String>,
     pub chain_qobuz: Vec<String>,
+    /// [Apple, Qobuz, 网易云] 搜索源开关。
+    pub search_sources: [bool; 3],
+    /// 搜索类型筛选：all | track | album。
+    pub search_filter: String,
 }
 
 impl Default for Settings {
@@ -57,6 +61,8 @@ impl Default for Settings {
             chain_apple: vec!["alac".into()],
             chain_netease: vec!["lossless".into(), "higher".into()],
             chain_qobuz: vec!["best".into()],
+            search_sources: [true; 3],
+            search_filter: "all".into(),
         }
     }
 }
@@ -122,9 +128,60 @@ impl Settings {
             s.chain_apple = str_list(gui, "chain_apple", s.chain_apple);
             s.chain_netease = str_list(gui, "chain_netease", s.chain_netease);
             s.chain_qobuz = str_list(gui, "chain_qobuz", s.chain_qobuz);
+            if let Some(arr) = gui.get("search_sources").and_then(|v| v.as_array()) {
+                s.search_sources = [false; 3];
+                for value in arr {
+                    match value.as_str() {
+                        Some("apple") => s.search_sources[0] = true,
+                        Some("qobuz") => s.search_sources[1] = true,
+                        Some("netease") => s.search_sources[2] = true,
+                        _ => {}
+                    }
+                }
+            }
+            let filter = str_val(gui, "search_filter", &s.search_filter);
+            s.search_filter = match filter.as_str() {
+                "all" | "track" | "album" => filter,
+                _ => "all".into(),
+            };
         }
         s.out_dir = resolve_out_dir(&s.out_dir);
         s
+    }
+
+    pub fn save_search_state(&self, path: &Path) -> std::io::Result<()> {
+        let mut doc = match std::fs::read_to_string(path) {
+            Ok(text) => text.parse::<toml::Table>().map_err(std::io::Error::other)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+            Err(error) => return Err(error),
+        };
+        let gui = doc
+            .entry("gui")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        self.write_search_state(
+            gui.as_table_mut()
+                .ok_or_else(|| std::io::Error::other("gui is not a TOML table"))?,
+        );
+        let text = toml::to_string(&doc).map_err(std::io::Error::other)?;
+        reprise_runtime::session::atomic_write_text(path, &text).map_err(std::io::Error::other)
+    }
+
+    fn write_search_state(&self, gui: &mut toml::Table) {
+        gui.insert(
+            "search_sources".into(),
+            toml::Value::Array(
+                ["apple", "qobuz", "netease"]
+                    .iter()
+                    .zip(self.search_sources)
+                    .filter(|(_, enabled)| *enabled)
+                    .map(|(name, _)| toml::Value::String((*name).into()))
+                    .collect(),
+            ),
+        );
+        gui.insert(
+            "search_filter".into(),
+            toml::Value::String(self.search_filter.clone()),
+        );
     }
 
     /// 写回 `reprise.toml`：保留未知段与 `defaults`/`gui` 内非 GUI 管理的键（CLI 键如
@@ -141,7 +198,6 @@ impl Settings {
             .cloned()
             .unwrap_or_default();
         defaults.insert("out".into(), toml::Value::String(self.out_dir.clone()));
-        defaults.insert("proxy".into(), toml::Value::String(self.proxy.clone()));
         defaults.insert(
             "concurrency".into(),
             toml::Value::Integer(self.concurrency as i64),
@@ -150,14 +206,19 @@ impl Settings {
             "song_concurrency".into(),
             toml::Value::Integer(self.song_concurrency as i64),
         );
-        defaults.insert(
-            "name_template".into(),
-            toml::Value::String(self.name_template.clone()),
-        );
-        defaults.insert(
-            "dir_template".into(),
-            toml::Value::String(self.dir_template.clone()),
-        );
+        // 可选字符串键：为空时不写入，并移除文件里已有的空值 —— CLI 对
+        // name/dir 模板做非空校验，写入空串会让 CLI 解析配置直接报错。
+        for (key, value) in [
+            ("proxy", self.proxy.as_str()),
+            ("name_template", self.name_template.as_str()),
+            ("dir_template", self.dir_template.as_str()),
+        ] {
+            if value.trim().is_empty() {
+                defaults.remove(key);
+            } else {
+                defaults.insert(key.into(), toml::Value::String(value.to_owned()));
+            }
+        }
         defaults.insert("overwrite".into(), toml::Value::Boolean(self.overwrite));
         doc.insert("defaults".into(), toml::Value::Table(defaults));
 
@@ -207,6 +268,7 @@ impl Settings {
                     .collect(),
             ),
         );
+        self.write_search_state(&mut gui);
         doc.insert("gui".into(), toml::Value::Table(gui));
 
         let text = toml::to_string(&doc).unwrap_or_default();
@@ -218,6 +280,61 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_state_round_trips_without_changing_other_settings() {
+        let temp = std::env::temp_dir().join(format!(
+            "reprise-search-settings-{}.toml",
+            std::process::id()
+        ));
+        let path = temp;
+        std::fs::write(&path, "[defaults]\ntimeout = 17\n[gui]\ntheme = 'dark'\n").unwrap();
+        let settings = Settings {
+            search_sources: [false; 3],
+            search_filter: "album".into(),
+            ..Settings::default()
+        };
+        settings.save_search_state(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.search_sources, [false; 3]);
+        assert_eq!(loaded.search_filter, "album");
+        assert_eq!(loaded.theme, "dark");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("timeout = 17")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn save_omits_empty_optional_strings_and_cleans_polluted_file() {
+        let dir = std::env::temp_dir().join(format!("reprise-gui-empty-tpl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reprise.toml");
+        // 模拟历史污染：GUI 曾写入空模板/空代理，CLI 解析这些键会报错。
+        std::fs::write(
+            &path,
+            "[defaults]\nname_template = \"\"\ndir_template = \"\"\nproxy = \"\"\ntimeout = 30\n",
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        settings.save(&path).unwrap();
+        let doc: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        let d = doc["defaults"].as_table().unwrap();
+        assert!(d.get("name_template").is_none());
+        assert!(d.get("dir_template").is_none());
+        assert!(d.get("proxy").is_none());
+        assert_eq!(d["timeout"].as_integer(), Some(30));
+        // 非空时照常写入。
+        let mut settings = Settings::load(&path);
+        settings.name_template = "{artist} - {title}".into();
+        settings.save(&path).unwrap();
+        let doc: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        let d = doc["defaults"].as_table().unwrap();
+        assert_eq!(d["name_template"].as_str(), Some("{artist} - {title}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn relative_out_dir_resolves_to_absolute() {

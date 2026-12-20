@@ -127,6 +127,14 @@ impl RepriseApp {
             ));
         card = card.child(widgets::click(head, cx, move |this, _, _| {
             this.acct.expanded[idx] = !this.acct.expanded[idx];
+            if idx == 2
+                && this.acct.expanded[idx]
+                && !this.account_logged_in(idx)
+                && this.acct.qr.is_none()
+                && this.acct.status[2].is_none()
+            {
+                this.start_netease_qr();
+            }
         }));
 
         if let Some(msg) = status {
@@ -166,8 +174,9 @@ impl RepriseApp {
                     this.acct.busy[idx] = true;
                     let tx = this.events_tx.clone();
                     let url = TEST_URLS[idx];
+                    let proxy = this.settings.proxy.clone();
                     std::thread::spawn(move || {
-                        let http = reprise_net::UreqClient::new();
+                        let http = crate::build_http_client(&proxy);
                         let ok = http
                             .get(url, &std::collections::BTreeMap::new(), None)
                             .is_ok();
@@ -289,7 +298,7 @@ impl RepriseApp {
                 self.t("refresh_qr"),
                 pal,
                 false,
-                false,
+                self.acct.busy[2],
                 cx,
                 |this, _, _| this.start_netease_qr(),
             );
@@ -298,12 +307,13 @@ impl RepriseApp {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(pal.muted))
-                        .child(self.t("qr_hint")),
-                )
+                .child(div().text_sm().text_color(rgb(pal.muted)).child(self.t(
+                    if self.acct.busy[2] {
+                        "qr_loading"
+                    } else {
+                        "qr_generate"
+                    },
+                )))
                 .child(btn);
         };
         let status_text = match qr.status {
@@ -318,15 +328,19 @@ impl RepriseApp {
         let grid = div()
             .w(px(qr.width as f32 * module))
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .overflow_hidden()
-            .children(qr.cells.iter().map(|black| {
+            .flex_col()
+            .flex_shrink_0()
+            .children(qr.cells.chunks_exact(qr.width).map(|row| {
                 div()
-                    .w(px(module))
-                    .h(px(module))
+                    .flex()
                     .flex_shrink_0()
-                    .bg(rgb(if *black { 0x000000 } else { 0xffffff }))
+                    .children(row.iter().map(|black| {
+                        div().size(px(module)).flex_shrink_0().bg(rgb(if *black {
+                            0x000000
+                        } else {
+                            0xffffff
+                        }))
+                    }))
             }));
         let refresh = widgets::icon_button(
             "netease-qr-refresh",
@@ -394,9 +408,11 @@ impl RepriseApp {
         self.acct.busy[0] = true;
         let tx = self.events_tx.clone();
         let otp = self.acct.otp_slot.clone();
+        let proxy = self.settings.proxy.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
-                let http: Arc<dyn reprise_net::HttpAll> = Arc::new(reprise_net::UreqClient::new());
+                let http: Arc<dyn reprise_net::HttpAll> =
+                    Arc::new(crate::build_http_client(&proxy));
                 let runtime = reprise_runtime::runtime::Runtime::create_with(
                     STATE_DIR,
                     &reprise_runtime::runtime::CreateOptions {
@@ -454,11 +470,13 @@ impl RepriseApp {
         }
         self.acct.busy[1] = true;
         let tx = self.events_tx.clone();
+        let proxy = self.settings.proxy.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
                 let (id, secret) = crate::qobuz_app_credentials()
                     .ok_or_else(|| "Qobuz app credentials missing".to_owned())?;
-                let http: Arc<dyn reprise_net::HttpAll> = Arc::new(reprise_net::UreqClient::new());
+                let http: Arc<dyn reprise_net::HttpAll> =
+                    Arc::new(crate::build_http_client(&proxy));
                 let mut client = reprise_runtime::sources::qobuz::QobuzClient::new(
                     http,
                     reprise_runtime::sources::qobuz::QobuzSession::unauthenticated(id, secret),
@@ -484,26 +502,44 @@ impl RepriseApp {
 
     /// 网易云 QR：取 key + 编模块矩阵，回 UI 后由 QrInit 启动轮询。
     fn start_netease_qr(&mut self) {
+        if self.acct.busy[2] {
+            return;
+        }
         self.qr_gen += 1;
         let generation = self.qr_gen;
         self.qr_polling = false;
         self.acct.qr = None;
+        self.acct.status[2] = None;
         self.acct.busy[2] = true;
         let tx = self.events_tx.clone();
+        let proxy = self.settings.proxy.clone();
         std::thread::spawn(move || {
+            let fail = |detail: String| {
+                let _ = tx.send(crate::UiEvent::AcctMsg {
+                    idx: 2,
+                    kind: AcctMsgKind::LoginFail,
+                    detail: Some(detail),
+                });
+            };
+            let http = match crate::netease_qr_http(&proxy) {
+                Ok(http) => http,
+                Err(detail) => {
+                    fail(detail.into());
+                    return;
+                }
+            };
             let client = reprise_runtime::sources::netease::NeteaseClient::new(
-                Arc::new(reprise_net::UreqClient::new()),
+                Arc::new(http),
                 reprise_runtime::sources::netease::session::Session::load(Path::new(STATE_DIR))
                     .unwrap_or_default(),
                 reprise_runtime::sources::netease::ClientOptions::default(),
             );
-            let Ok(key) = client.qr_login_key() else {
-                let _ = tx.send(crate::UiEvent::AcctMsg {
-                    idx: 2,
-                    kind: AcctMsgKind::LoginFail,
-                    detail: Some("qr: fetch key failed".to_owned()),
-                });
-                return;
+            let key = match client.qr_login_key() {
+                Ok(key) => key,
+                Err(error) => {
+                    fail(crate::qr_request_error(&error));
+                    return;
+                }
             };
             let text = reprise_runtime::sources::netease::NeteaseClient::qr_login_url(&key);
             let Ok(code) = qrcode::QrCode::new(text) else {

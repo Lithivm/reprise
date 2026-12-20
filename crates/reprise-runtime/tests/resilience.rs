@@ -140,6 +140,7 @@ fn run_ctx(state_dir: &Path, relogin: bool) -> RunContext {
         progressive: true,
         resume: true,
         fsync: false,
+        segment_progress: None,
         relogin_options: ReloginOptions {
             enabled: relogin,
             email: Some("user@example.com".to_owned()),

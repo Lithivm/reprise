@@ -66,6 +66,10 @@ const ICONS: &[(&str, &str)] = &[
         "arrow-right-on-rectangle",
         r"M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9",
     ),
+    // 无框标题栏窗口控件（最小化/最大化/还原）；关闭复用 x-mark。
+    ("window-minimize", r"M19.5 12h-15"),
+    ("window-maximize", r"M6 6h12v12H6V6Z"),
+    ("window-restore", r"M6.5 9.5h9v9h-9v-9Z M9.5 6.5h8v8"),
 ];
 
 /// 图标元素：`color` 为 0xRRGGBB，`size` 为像素边长。

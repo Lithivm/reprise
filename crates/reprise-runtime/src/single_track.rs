@@ -36,7 +36,9 @@ use reprise_net::dispatch::{
 };
 use reprise_net::error::{Error, Result};
 use reprise_net::log::{format_bytes, get_logger};
-use reprise_net::pipeline::{download_and_decrypt_segments, DownloadOptions, SegmentKey};
+use reprise_net::pipeline::{
+    download_and_decrypt_segments, DownloadOptions, SegmentKey, StepProgressFn,
+};
 use reprise_net::urls::{stream_template_tags, StoreLink};
 
 use crate::classic_fallback::{ClassicRunOptions, TargetResolver};
@@ -168,6 +170,9 @@ pub struct ExecuteTrackOptions<'a> {
     /// 批量覆盖写入时的封面位置（hiro 解析器内 `cover_positions[resolved] =
     /// pos - 1`；Some 时解析出目标后写入 `ctx.cover_positions`）。
     pub cover_position: Option<i64>,
+    /// 每曲 segment 进度覆盖（None → 用 `ctx.segment_progress`）：run_collection
+    /// 用它把 segment 进度归因到当前曲。
+    pub segment_progress: Option<StepProgressFn>,
 }
 
 /// hiro `doc.get('customerMessage') or 'AMD-Action'`。
@@ -596,6 +601,10 @@ impl Runtime {
                             concurrency: options.concurrency as usize,
                             retry: Default::default(),
                             fsync: ctx.fsync,
+                            progress: options
+                                .segment_progress
+                                .clone()
+                                .or_else(|| ctx.segment_progress.clone()),
                         },
                     )?
                 };
@@ -863,6 +872,10 @@ impl Runtime {
                         concurrency: options.concurrency as usize,
                         retry: Default::default(),
                         fsync: ctx.fsync,
+                        progress: options
+                            .segment_progress
+                            .clone()
+                            .or_else(|| ctx.segment_progress.clone()),
                     },
                 )?
             };
