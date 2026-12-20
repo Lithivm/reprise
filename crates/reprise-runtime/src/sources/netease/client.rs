@@ -22,7 +22,8 @@ use reprise_net::http::HttpAll;
 use crate::sources::netease::crypto::{anonymous_username, eapi_decrypt, eapi_params, md5_hex};
 use crate::sources::netease::link::{ParsedInput, ResourceKind, parse_input};
 use crate::sources::netease::models::{
-    Collection, CollectionKind, Level, Lyrics, PlaylistSummary, SongUrl, Track, str_of,
+    AlbumSummary, Collection, CollectionKind, Level, Lyrics, PlaylistSummary, SongUrl, Track,
+    str_of,
 };
 use crate::sources::netease::session::{Account, Session, SysRng};
 
@@ -720,6 +721,29 @@ impl NeteaseClient {
         Ok(songs
             .iter()
             .filter_map(|s| Track::from_json(s, None))
+            .collect())
+    }
+
+    /// 搜索专辑（eapi `/cloudsearch/pc`，type=10）。
+    pub fn search_albums(&self, keyword: &str, limit: u32) -> Result<Vec<AlbumSummary>> {
+        let body = self.eapi(
+            "/cloudsearch/pc",
+            json!({
+                "s": keyword,
+                "type": "10",
+                "limit": limit.to_string(),
+                "offset": "0",
+            }),
+        )?;
+        let albums = body
+            .get("result")
+            .and_then(|r| r.get("albums"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(albums
+            .iter()
+            .filter_map(AlbumSummary::from_json)
             .collect())
     }
 

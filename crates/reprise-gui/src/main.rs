@@ -26,6 +26,7 @@ pub use theme::Palette;
 /// 持久化会话目录（相对 cwd，与 CLI 一致）。
 pub const STATE_DIR: &str = "state";
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -41,7 +42,7 @@ use i18n::Lang;
 use search_input::TextInput;
 use settings::{CONFIG_PATH, Settings};
 
-use reprise_net::{HttpAll, UreqClient};
+use reprise_net::{HttpAll, HttpGet, UreqClient};
 use reprise_runtime::orchestrate::{
     self, DownloadJob, NeteaseJob, NeteaseOptions, ProgressEvent, ProgressFn, QobuzJob,
     QobuzOptions, QobuzTarget,
@@ -85,6 +86,7 @@ pub enum JobParams {
     },
     Netease {
         target: String,
+        bare_id_kind: ResourceKind,
         quality_priority: Option<String>,
         out_dir: String,
         embed_cover: bool,
@@ -115,6 +117,7 @@ pub struct QueueItem {
 }
 
 /// 下载模态：源锁定的 hit + 临时质量链 + 并发选择。
+#[derive(Clone)]
 pub struct ModalState {
     pub hit: SearchHit,
     pub chain: Vec<String>,
@@ -175,6 +178,10 @@ pub enum UiEvent {
         generation: u64,
         results: Vec<SourceResult>,
     },
+    CoverLoaded {
+        url: String,
+        bytes: Option<Vec<u8>>,
+    },
     Progress {
         idx: usize,
         event: ProgressEvent,
@@ -221,7 +228,7 @@ pub struct RepriseApp {
     pub search_gen: u64,
     pub results: Vec<SourceResult>,
     /// 展开的结果卡片（分组键）。
-    pub expanded: Option<(String, String)>,
+    pub expanded: Option<view_download::GroupKey>,
     pub queue: Vec<QueueItem>,
     pub events_rx: Receiver<UiEvent>,
     pub events_tx: Sender<UiEvent>,
@@ -239,6 +246,10 @@ pub struct RepriseApp {
     pub logs: Vec<reprise_net::log::LogRecord>,
     pub log_filter: view_logs::LogFilter,
     pub modal: Option<ModalState>,
+    pub cover_tx: Sender<String>,
+    pub cover_cache: HashMap<String, Arc<gpui::Image>>,
+    pub cover_pending: HashSet<String>,
+    pub cover_failed: HashSet<String>,
     pub acct: AccountState,
     /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
     pub qr_gen: u64,
@@ -255,6 +266,25 @@ impl RepriseApp {
             let _ = log_tx.send(line);
         }));
         let settings = Settings::load(Path::new(CONFIG_PATH));
+        let (cover_tx, cover_rx) = mpsc::channel::<String>();
+        let cover_rx = Arc::new(Mutex::new(cover_rx));
+        for _ in 0..4 {
+            let rx = cover_rx.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let http = UreqClient::new();
+                loop {
+                    let url = match rx.lock().unwrap().recv() {
+                        Ok(url) => url,
+                        Err(_) => break,
+                    };
+                    let bytes = fetch_cover_bytes(&http, &url);
+                    if tx.send(UiEvent::CoverLoaded { url, bytes }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let mut app = Self {
             tab: Tab::Download,
             appearance: window.appearance(),
@@ -287,6 +317,10 @@ impl RepriseApp {
             logs: Vec::new(),
             log_filter: view_logs::LogFilter::All,
             modal: None,
+            cover_tx,
+            cover_cache: HashMap::new(),
+            cover_pending: HashSet::new(),
+            cover_failed: HashSet::new(),
             acct: AccountState {
                 expanded: [false, false, false],
                 apple_email: cx.new(|cx| TextInput::new(cx)),
@@ -350,6 +384,7 @@ impl RepriseApp {
             || self.acct.busy.iter().any(|b| *b)
             || self.qr_polling
             || self.picking_dir
+            || !self.cover_pending.is_empty()
             || self.queue.iter().any(|q| q.status == ItemStatus::Running)
     }
 
@@ -403,7 +438,11 @@ impl RepriseApp {
                 &query,
                 qobuz.as_ref(),
                 Some(&netease),
-                &SearchOptions { limit: 30, sources },
+                &SearchOptions {
+                    limit: 30,
+                    sources,
+                    include_albums: true,
+                },
             );
             let _ = tx.send(UiEvent::SearchDone {
                 generation,
@@ -412,17 +451,35 @@ impl RepriseApp {
         });
     }
 
+    pub fn cover_image(&mut self, url: &str, cx: &mut Context<Self>) -> Option<Arc<gpui::Image>> {
+        let key = cover_request_url(url);
+        if let Some(image) = self.cover_cache.get(&key) {
+            return Some(image.clone());
+        }
+        if !self.cover_pending.contains(&key) && !self.cover_failed.contains(&key) {
+            self.cover_pending.insert(key.clone());
+            let _ = self.cover_tx.send(key);
+            cx.notify();
+        }
+        None
+    }
+
     /// 入队：质量链来自模态（临时），其余选项来自已保存设置。
     pub fn queue_hit(&mut self, hit: &SearchHit, chain: &[String], concurrency: u8) {
         let s = &self.settings;
         let concurrency = u32::from(concurrency.max(1));
         let params = match hit.source {
             Source::Qobuz => {
-                let Ok(id) = hit.source_id.parse::<i64>() else {
-                    return;
+                let target = if hit.kind.is_album() {
+                    QobuzTarget::Album(hit.source_id.clone())
+                } else {
+                    let Ok(id) = hit.source_id.parse::<i64>() else {
+                        return;
+                    };
+                    QobuzTarget::Track(id)
                 };
                 JobParams::Qobuz {
-                    target: QobuzTarget::Track(id),
+                    target,
                     quality: chain.first().cloned().unwrap_or_else(|| "best".into()),
                     out_dir: s.out_dir.clone(),
                     embed_cover: s.embed_cover,
@@ -431,6 +488,11 @@ impl RepriseApp {
             }
             Source::Netease => JobParams::Netease {
                 target: hit.source_id.clone(),
+                bare_id_kind: if hit.kind.is_album() {
+                    ResourceKind::Album
+                } else {
+                    ResourceKind::Song
+                },
                 quality_priority: if chain.is_empty() {
                     None
                 } else {
@@ -488,6 +550,17 @@ impl RepriseApp {
                 }
                 self.results = results;
                 self.searching = false;
+            }
+            UiEvent::CoverLoaded { url, bytes } => {
+                self.cover_pending.remove(&url);
+                if let Some(bytes) = bytes {
+                    if let Some(format) = detect_image_format(&bytes) {
+                        self.cover_cache
+                            .insert(url, Arc::new(gpui::Image::from_bytes(format, bytes)));
+                        return;
+                    }
+                }
+                self.cover_failed.insert(url);
             }
             UiEvent::Progress { idx, event } => {
                 let Some(item) = self.queue.get_mut(idx) else {
@@ -672,6 +745,50 @@ pub fn netease_available() -> bool {
 }
 
 /// worker：构造客户端 + 调统一编排层；进度/结果经 mpsc 回 UI。
+fn cover_request_url(url: &str) -> String {
+    if url.contains("mzstatic.com") {
+        url.replace("100x100bb", "300x300bb")
+    } else if url.contains("music.126.net") {
+        let base = url.split('?').next().unwrap_or(url);
+        format!("{base}?param=300y300")
+    } else if url.contains("qobuz.com") {
+        url.replace("_230.jpg", "_600.jpg")
+            .replace("_50.jpg", "_600.jpg")
+    } else {
+        url.to_owned()
+    }
+}
+
+fn fetch_cover_bytes(http: &UreqClient, url: &str) -> Option<Vec<u8>> {
+    let headers = BTreeMap::new();
+    match http.get(url, &headers, None) {
+        Ok(response)
+            if response.status == 200
+                && !response.body.is_empty()
+                && response.body.len() <= 8 * 1024 * 1024 =>
+        {
+            Some(response.body)
+        }
+        _ => None,
+    }
+}
+
+fn detect_image_format(bytes: &[u8]) -> Option<gpui::ImageFormat> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some(gpui::ImageFormat::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(gpui::ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(gpui::ImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(gpui::ImageFormat::Webp)
+    } else if bytes.starts_with(b"BM") {
+        Some(gpui::ImageFormat::Bmp)
+    } else {
+        None
+    }
+}
+
 pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
     std::thread::spawn(move || {
         let progress: ProgressFn = {
@@ -722,6 +839,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
             }
             JobParams::Netease {
                 target,
+                bare_id_kind,
                 quality_priority,
                 out_dir,
                 embed_cover,
@@ -738,7 +856,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                         client,
                         http: http.clone(),
                         target,
-                        bare_id_kind: ResourceKind::Song,
+                        bare_id_kind,
                         options: NeteaseOptions {
                             out_dir: PathBuf::from(out_dir),
                             level: quality_priority
@@ -941,4 +1059,42 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_urls_request_larger_images() {
+        assert_eq!(
+            cover_request_url("https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"),
+            "https://is1-ssl.mzstatic.com/image/thumb/x/300x300bb.jpg"
+        );
+        assert_eq!(
+            cover_request_url("http://p1.music.126.net/x.jpg?param=130y130"),
+            "http://p1.music.126.net/x.jpg?param=300y300"
+        );
+        assert_eq!(
+            cover_request_url("https://static.qobuz.com/images/covers/x_230.jpg"),
+            "https://static.qobuz.com/images/covers/x_600.jpg"
+        );
+        assert_eq!(
+            cover_request_url("https://example.com/a.jpg"),
+            "https://example.com/a.jpg"
+        );
+    }
+
+    #[test]
+    fn detects_cover_formats() {
+        assert_eq!(
+            detect_image_format(b"\x89PNG\r\n\x1a\nrest"),
+            Some(gpui::ImageFormat::Png)
+        );
+        assert_eq!(
+            detect_image_format(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(gpui::ImageFormat::Jpeg)
+        );
+        assert_eq!(detect_image_format(b"not an image"), None);
+    }
 }

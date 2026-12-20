@@ -331,6 +331,49 @@ impl PlaylistSummary {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AlbumSummary {
+    pub id: u64,
+    pub name: String,
+    pub artist: String,
+    pub cover_url: Option<String>,
+}
+
+impl AlbumSummary {
+    pub fn from_json(album: &Value) -> Option<Self> {
+        let artist = album
+            .get("artist")
+            .map(|a| str_of(a, "name"))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                ["artists", "ar"].into_iter().find_map(|key| {
+                    album
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .map(|a| str_of(a, "name"))
+                        .filter(|s| !s.is_empty())
+                })
+            })
+            .unwrap_or_default();
+        let cover_url = ["picUrl", "coverUrl"]
+            .into_iter()
+            .find_map(|key| {
+                album
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        Some(Self {
+            id: album.get("id")?.as_u64()?,
+            name: str_of(album, "name"),
+            artist,
+            cover_url,
+        })
+    }
+}
+
 /// 已解析的曲目列表（歌单/专辑/单曲），可供下载。
 #[derive(Debug, Clone, Default)]
 pub struct Collection {
@@ -442,6 +485,33 @@ impl Lyrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_album_summary() {
+        let album = serde_json::json!({
+            "id": 34209,
+            "name": "Album",
+            "artist": {"name": "Artist"},
+            "picUrl": "http://p1.music.126.net/cover.jpg",
+        });
+        let summary = AlbumSummary::from_json(&album).unwrap();
+        assert_eq!(summary.id, 34209);
+        assert_eq!(summary.name, "Album");
+        assert_eq!(summary.artist, "Artist");
+        assert_eq!(
+            summary.cover_url.as_deref(),
+            Some("http://p1.music.126.net/cover.jpg")
+        );
+        let with_artists = serde_json::json!({
+            "id": 1,
+            "name": "A",
+            "artists": [{"name": "B"}],
+            "picUrl": "",
+        });
+        let summary = AlbumSummary::from_json(&with_artists).unwrap();
+        assert_eq!(summary.artist, "B");
+        assert_eq!(summary.cover_url, None);
+    }
 
     #[test]
     fn year_conversion() {

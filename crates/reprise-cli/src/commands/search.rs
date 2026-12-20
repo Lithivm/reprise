@@ -51,6 +51,7 @@ pub fn execute(args: &SearchArgs, _config: &RepriseConfig, json_out: bool, quiet
         &SearchOptions {
             limit: args.limit,
             sources,
+            include_albums: false,
         },
     );
 

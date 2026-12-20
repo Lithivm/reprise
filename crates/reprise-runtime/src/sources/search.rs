@@ -17,10 +17,31 @@ use crate::sources::Source;
 use crate::sources::netease::NeteaseClient;
 use crate::sources::qobuz::QobuzClient;
 
+/// 搜索结果类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    Track,
+    Album,
+}
+
+impl SearchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SearchKind::Track => "track",
+            SearchKind::Album => "album",
+        }
+    }
+
+    pub fn is_album(self) -> bool {
+        matches!(self, SearchKind::Album)
+    }
+}
+
 /// 一条搜索结果（源无关）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
     pub source: Source,
+    pub kind: SearchKind,
     /// 源内 ID（Apple: trackId；网易云: song id；Qobuz: track id）。
     pub source_id: String,
     pub title: String,
@@ -30,18 +51,22 @@ pub struct SearchHit {
     pub duration_ms: Option<i64>,
     /// 指向源页面的链接（Apple trackViewUrl；其余源留空，由 CLI 按 ID 拼）。
     pub url: Option<String>,
+    /// 封面图 URL（源提供时）。
+    pub cover_url: Option<String>,
 }
 
 impl SearchHit {
     pub fn to_json(&self) -> Value {
         serde_json::json!({
             "source": self.source.to_string(),
+            "kind": self.kind.as_str(),
             "source_id": self.source_id,
             "title": self.title,
             "artist": self.artist,
             "album": self.album,
             "duration_ms": self.duration_ms,
             "url": self.url,
+            "cover_url": self.cover_url,
         })
     }
 }
@@ -73,6 +98,8 @@ pub struct SearchOptions {
     pub limit: u32,
     /// 要查询的源（缺省由调用方传全部）。
     pub sources: Vec<Source>,
+    /// 是否同时查询专辑（否则仅单曲）。
+    pub include_albums: bool,
 }
 
 /// 跨源统一搜索。逐源 best-effort：任一源失败只影响该源的 `error`。
@@ -90,9 +117,13 @@ pub fn unified_search(
     let mut results = Vec::new();
     for &source in &options.sources {
         let result = match source {
-            Source::Apple => search_apple(http.as_ref(), query, options.limit),
+            Source::Apple => {
+                search_apple(http.as_ref(), query, options.limit, options.include_albums)
+            }
             Source::Netease => match netease {
-                Some(client) => search_netease(client, query, options.limit),
+                Some(client) => {
+                    search_netease(client, query, options.limit, options.include_albums)
+                }
                 None => SourceResult {
                     source,
                     hits: Vec::new(),
@@ -100,7 +131,7 @@ pub fn unified_search(
                 },
             },
             Source::Qobuz => match qobuz {
-                Some(client) => search_qobuz(client, query, options.limit),
+                Some(client) => search_qobuz(client, query, options.limit, options.include_albums),
                 None => SourceResult {
                     source,
                     hits: Vec::new(),
@@ -126,6 +157,15 @@ fn itunes_search_url(query: &str, limit: u32) -> String {
     )
 }
 
+/// iTunes 专辑搜索端点（同样不带 `country`）。
+fn itunes_album_url(query: &str, limit: u32) -> String {
+    format!(
+        "https://itunes.apple.com/search?term={}&entity=album&media=music&limit={}",
+        url_encode(query),
+        limit
+    )
+}
+
 /// 百分号编码（查询词只会出现常见字符；这里保守地编码非字母数字）。
 fn url_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -140,51 +180,52 @@ fn url_encode(input: &str) -> String {
     out
 }
 
-fn search_apple(http: &dyn HttpGet, query: &str, limit: u32) -> SourceResult {
-    let source = Source::Apple;
-    let url = itunes_search_url(query, limit);
+fn fetch_itunes_results(http: &dyn HttpGet, url: &str) -> Result<Vec<Value>, String> {
     let headers = std::collections::BTreeMap::new();
-    let response = match http.get(&url, &headers, None) {
-        Ok(response) => response,
-        Err(e) => {
-            return SourceResult {
-                source,
-                hits: Vec::new(),
-                error: Some(format!("iTunes search failed: {e}")),
-            }
-        }
-    };
+    let response = http
+        .get(url, &headers, None)
+        .map_err(|e| format!("iTunes search failed: {e}"))?;
     if response.status != 200 {
-        return SourceResult {
-            source,
-            hits: Vec::new(),
-            error: Some(format!("iTunes search returned HTTP {}", response.status)),
-        };
+        return Err(format!("iTunes search returned HTTP {}", response.status));
     }
-    let body: Value = match serde_json::from_slice(&response.body) {
-        Ok(body) => body,
-        Err(e) => {
-            return SourceResult {
-                source,
-                hits: Vec::new(),
-                error: Some(format!("iTunes response parse failed: {e}")),
-            }
-        }
-    };
-    let hits = body
+    let body: Value = serde_json::from_slice(&response.body)
+        .map_err(|e| format!("iTunes response parse failed: {e}"))?;
+    Ok(body
         .get("results")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| apple_hit(item))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn search_apple(
+    http: &dyn HttpGet,
+    query: &str,
+    limit: u32,
+    include_albums: bool,
+) -> SourceResult {
+    let source = Source::Apple;
+    let items = match fetch_itunes_results(http, &itunes_search_url(query, limit)) {
+        Ok(items) => items,
+        Err(error) => {
+            return SourceResult {
+                source,
+                hits: Vec::new(),
+                error: Some(error),
+            }
+        }
+    };
+    let mut hits: Vec<SearchHit> = items.iter().filter_map(apple_hit).collect();
+    let mut error = None;
+    if include_albums {
+        match fetch_itunes_results(http, &itunes_album_url(query, limit)) {
+            Ok(items) => hits.extend(items.iter().filter_map(apple_album_hit)),
+            Err(e) => error = Some(e),
+        }
+    }
     SourceResult {
         source,
         hits,
-        error: None,
+        error,
     }
 }
 
@@ -192,6 +233,7 @@ fn apple_hit(item: &Value) -> Option<SearchHit> {
     let source_id = item.get("trackId")?.to_string();
     Some(SearchHit {
         source: Source::Apple,
+        kind: SearchKind::Track,
         source_id,
         title: item
             .get("trackName")
@@ -213,6 +255,40 @@ fn apple_hit(item: &Value) -> Option<SearchHit> {
             .get("trackViewUrl")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        cover_url: item
+            .get("artworkUrl100")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+fn apple_album_hit(item: &Value) -> Option<SearchHit> {
+    let source_id = item.get("collectionId")?.to_string();
+    let name = item
+        .get("collectionName")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Some(SearchHit {
+        source: Source::Apple,
+        kind: SearchKind::Album,
+        source_id,
+        title: name.clone(),
+        artist: item
+            .get("artistName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        album: name,
+        duration_ms: None,
+        url: item
+            .get("collectionViewUrl")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        cover_url: item
+            .get("artworkUrl100")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -220,58 +296,106 @@ fn apple_hit(item: &Value) -> Option<SearchHit> {
 // 网易云 / Qobuz：复用各自客户端
 // ---------------------------------------------------------------------------
 
-fn search_netease(client: &NeteaseClient, query: &str, limit: u32) -> SourceResult {
+fn search_netease(
+    client: &NeteaseClient,
+    query: &str,
+    limit: u32,
+    include_albums: bool,
+) -> SourceResult {
     let source = Source::Netease;
-    match client.search_songs(query, limit) {
-        Ok(tracks) => SourceResult {
+    let tracks = match client.search_songs(query, limit) {
+        Ok(tracks) => tracks,
+        Err(e) => {
+            return SourceResult {
+                source,
+                hits: Vec::new(),
+                error: Some(format!("NetEase search failed: {e}")),
+            }
+        }
+    };
+    let mut hits: Vec<SearchHit> = tracks
+        .iter()
+        .map(|t| SearchHit {
             source,
-            hits: tracks
-                .iter()
-                .map(|t| SearchHit {
-                    source,
-                    source_id: t.id.to_string(),
-                    title: t.name.clone(),
-                    artist: t.artist_names("、"),
-                    album: t.album.name.clone(),
-                    duration_ms: Some(t.duration_ms as i64),
-                    url: None,
-                })
-                .collect(),
-            error: None,
-        },
-        Err(e) => SourceResult {
-            source,
-            hits: Vec::new(),
-            error: Some(format!("NetEase search failed: {e}")),
-        },
+            kind: SearchKind::Track,
+            source_id: t.id.to_string(),
+            title: t.name.clone(),
+            artist: t.artist_names("、"),
+            album: t.album.name.clone(),
+            duration_ms: Some(t.duration_ms as i64),
+            url: None,
+            cover_url: t.album.pic_url.clone(),
+        })
+        .collect();
+    let mut error = None;
+    if include_albums {
+        match client.search_albums(query, limit) {
+            Ok(albums) => hits.extend(albums.iter().map(|a| SearchHit {
+                source,
+                kind: SearchKind::Album,
+                source_id: a.id.to_string(),
+                title: a.name.clone(),
+                artist: a.artist.clone(),
+                album: a.name.clone(),
+                duration_ms: None,
+                url: None,
+                cover_url: a.cover_url.clone(),
+            })),
+            Err(e) => error = Some(format!("NetEase album search failed: {e}")),
+        }
     }
+    SourceResult { source, hits, error }
 }
 
-fn search_qobuz(client: &QobuzClient, query: &str, limit: u32) -> SourceResult {
+fn search_qobuz(
+    client: &QobuzClient,
+    query: &str,
+    limit: u32,
+    include_albums: bool,
+) -> SourceResult {
     let source = Source::Qobuz;
-    match client.search_tracks(query, limit) {
-        Ok(tracks) => SourceResult {
+    let tracks = match client.search_tracks(query, limit) {
+        Ok(tracks) => tracks,
+        Err(e) => {
+            return SourceResult {
+                source,
+                hits: Vec::new(),
+                error: Some(format!("Qobuz search failed: {e}")),
+            }
+        }
+    };
+    let mut hits: Vec<SearchHit> = tracks
+        .iter()
+        .map(|t| SearchHit {
             source,
-            hits: tracks
-                .iter()
-                .map(|t| SearchHit {
-                    source,
-                    source_id: t.source_id.clone(),
-                    title: t.title.clone(),
-                    artist: t.artist.clone(),
-                    album: t.album.clone(),
-                    duration_ms: t.duration_ms,
-                    url: None,
-                })
-                .collect(),
-            error: None,
-        },
-        Err(e) => SourceResult {
-            source,
-            hits: Vec::new(),
-            error: Some(format!("Qobuz search failed: {e}")),
-        },
+            kind: SearchKind::Track,
+            source_id: t.source_id.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            duration_ms: t.duration_ms,
+            url: None,
+            cover_url: Some(t.artwork_url.clone()).filter(|u| !u.is_empty()),
+        })
+        .collect();
+    let mut error = None;
+    if include_albums {
+        match client.search_albums(query, limit) {
+            Ok(albums) => hits.extend(albums.iter().map(|a| SearchHit {
+                source,
+                kind: SearchKind::Album,
+                source_id: a.id.clone(),
+                title: a.title.clone(),
+                artist: a.artist.clone(),
+                album: a.title.clone(),
+                duration_ms: None,
+                url: a.url.clone(),
+                cover_url: a.cover_url.clone(),
+            })),
+            Err(e) => error = Some(format!("Qobuz album search failed: {e}")),
+        }
     }
+    SourceResult { source, hits, error }
 }
 
 #[cfg(test)]
@@ -344,6 +468,7 @@ mod tests {
                 "collectionName": "Album",
                 "trackTimeMillis": 200000,
                 "trackViewUrl": "https://music.apple.com/song/123",
+                "artworkUrl100": "https://img.example/100x100bb.jpg",
             }],
         })
         .to_string()
@@ -361,6 +486,7 @@ mod tests {
             &SearchOptions {
                 limit: 5,
                 sources: vec![Source::Apple],
+                include_albums: false,
             },
         );
         assert_eq!(results.len(), 1);
@@ -372,11 +498,42 @@ mod tests {
         assert_eq!(hit.artist, "Artist");
         assert_eq!(hit.album, "Album");
         assert_eq!(hit.duration_ms, Some(200000));
+        assert_eq!(hit.kind, SearchKind::Track);
+        assert_eq!(
+            hit.cover_url.as_deref(),
+            Some("https://img.example/100x100bb.jpg")
+        );
         assert_eq!(
             hit.url.as_deref(),
             Some("https://music.apple.com/song/123")
         );
         assert!(results[0].error.is_none());
+    }
+
+    #[test]
+    fn apple_album_maps_album_fields_and_cover() {
+        let item = serde_json::json!({
+            "collectionId": 456,
+            "collectionName": "Album",
+            "artistName": "Artist",
+            "collectionViewUrl": "https://music.apple.com/album/456",
+            "artworkUrl100": "https://img.example/cover.jpg",
+        });
+        let hit = apple_album_hit(&item).unwrap();
+        assert_eq!(hit.kind, SearchKind::Album);
+        assert_eq!(hit.source_id, "456");
+        assert_eq!(hit.title, "Album");
+        assert_eq!(hit.artist, "Artist");
+        assert_eq!(hit.album, "Album");
+        assert_eq!(hit.duration_ms, None);
+        assert_eq!(
+            hit.cover_url.as_deref(),
+            Some("https://img.example/cover.jpg")
+        );
+        let url = itunes_album_url("AC/DC", 5);
+        assert!(url.contains("entity=album"));
+        assert!(!url.contains("country="));
+        assert!(url.contains("term=AC%2FDC"));
     }
 
     #[test]
@@ -394,6 +551,7 @@ mod tests {
             &SearchOptions {
                 limit: 5,
                 sources: vec![Source::Apple, Source::Netease, Source::Qobuz],
+                include_albums: false,
             },
         );
         assert_eq!(results.len(), 3);

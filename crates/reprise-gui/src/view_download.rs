@@ -1,28 +1,31 @@
 //! 下载页：跨源搜索、分列结果与下载设置弹窗。
 
-use gpui::{Context, Div, FontWeight, KeyDownEvent, div, prelude::*, px, rgb, rgba};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, div, prelude::*, px, rgb, rgba,
+};
 use reprise_runtime::sources::{
     Source,
-    search::{SearchHit, SourceResult},
+    search::{SearchHit, SearchKind, SourceResult},
 };
 
 use crate::{ModalState, RepriseApp, Tab, icons::icon, widgets};
 
 pub(crate) const PROVIDERS: [Source; 3] = [Source::Apple, Source::Qobuz, Source::Netease];
 
-type GroupKey = (String, String);
+pub(crate) type GroupKey = (SearchKind, String, String);
 
-fn group_hits(results: &[SourceResult]) -> Vec<(GroupKey, Vec<&SearchHit>)> {
-    let mut groups: Vec<(GroupKey, Vec<&SearchHit>)> = Vec::new();
+fn group_hits(results: &[SourceResult]) -> Vec<(GroupKey, Vec<SearchHit>)> {
+    let mut groups: Vec<(GroupKey, Vec<SearchHit>)> = Vec::new();
     for hit in results.iter().flat_map(|result| &result.hits) {
         let key = (
+            hit.kind,
             hit.title.trim().to_lowercase(),
             hit.artist.trim().to_lowercase(),
         );
         if let Some((_, hits)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
-            hits.push(hit);
+            hits.push(hit.clone());
         } else {
-            groups.push((key, vec![hit]));
+            groups.push((key, vec![hit.clone()]));
         }
     }
     groups
@@ -115,7 +118,7 @@ impl RepriseApp {
             .child(widgets::scroll("download-scroll").child(body))
     }
 
-    fn render_cards(&self, content_width: f32, cx: &mut Context<Self>) -> Div {
+    fn render_cards(&mut self, content_width: f32, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let groups = group_hits(&self.results);
         let mut area = div().flex().flex_col().gap_3().pb(px(12.0));
@@ -180,15 +183,42 @@ impl RepriseApp {
         )
     }
 
+    fn cover_tile(&mut self, url: Option<&str>, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.pal();
+        if let Some(url) = url.filter(|u| !u.is_empty()) {
+            if let Some(image) = self.cover_image(url, cx) {
+                return div()
+                    .size(px(size))
+                    .flex_shrink_0()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .child(gpui::img(image).size(px(size)).object_fit(ObjectFit::Cover))
+                    .into_any_element();
+            }
+        }
+        widgets::cover(pal, "musical-note", size).into_any_element()
+    }
+
     fn result_card(
-        &self,
+        &mut self,
         index: usize,
         key: GroupKey,
-        hits: &[&SearchHit],
+        hits: &[SearchHit],
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
-        let first = hits[0];
+        let first = &hits[0];
+        let cover = self.cover_tile(first.cover_url.as_deref(), 52.0, cx);
+        let kind_colors = if first.kind.is_album() {
+            (pal.accent_soft, pal.accent_text)
+        } else {
+            (pal.card_hover, pal.muted)
+        };
+        let kind_label = self.t(if first.kind.is_album() {
+            "kind_album"
+        } else {
+            "kind_track"
+        });
         let expanded = self.expanded.as_ref() == Some(&key);
         let providers = PROVIDERS
             .iter()
@@ -203,7 +233,7 @@ impl RepriseApp {
             .rounded_lg()
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(pal.card_hover)))
-            .child(widgets::cover(pal, "musical-note", 52.0))
+            .child(cover)
             .child(
                 div()
                     .flex()
@@ -213,9 +243,17 @@ impl RepriseApp {
                     .gap_1()
                     .child(
                         div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(first.title.clone()),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(widgets::badge(kind_colors.0, kind_colors.1, kind_label))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(first.title.clone()),
+                            ),
                     )
                     .child(
                         div()
@@ -319,11 +357,27 @@ impl RepriseApp {
 
     pub fn render_modal(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
-        let Some(modal) = self.modal.as_ref() else {
+        let Some(modal) = self.modal.clone() else {
             return div();
         };
         let source = modal.hit.source;
         let unavailable = source == Source::Apple;
+        let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 96.0, cx);
+        let (kind_bg, kind_fg) = if modal.hit.kind.is_album() {
+            (pal.accent_soft, pal.accent_text)
+        } else {
+            (pal.card_hover, pal.muted)
+        };
+        let kind_label = self.t(if modal.hit.kind.is_album() {
+            "kind_album"
+        } else {
+            "kind_track"
+        });
+        let submit_label = self.t(if modal.hit.kind.is_album() {
+            "modal_download_album"
+        } else {
+            "modal_download"
+        });
         let chain = widgets::chain_editor(
             cx,
             pal,
@@ -357,7 +411,7 @@ impl RepriseApp {
         let submit = widgets::icon_button(
             "modal-download",
             "arrow-down-tray",
-            self.t("modal_download"),
+            submit_label,
             pal,
             true,
             unavailable,
@@ -378,7 +432,7 @@ impl RepriseApp {
             .p(px(14.0))
             .rounded_lg()
             .bg(rgb(pal.bg))
-            .child(widgets::cover(pal, "musical-note", 96.0))
+            .child(cover_tile)
             .child(
                 div()
                     .flex()
@@ -386,11 +440,18 @@ impl RepriseApp {
                     .items_start()
                     .min_w_0()
                     .gap_1()
-                    .child(widgets::badge(
-                        pal.card_hover,
-                        pal.muted,
-                        widgets::source_name(self, source),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(widgets::badge(
+                                pal.card_hover,
+                                pal.muted,
+                                widgets::source_name(self, source),
+                            ))
+                            .child(widgets::badge(kind_bg, kind_fg, kind_label)),
+                    )
                     .child(
                         div()
                             .text_lg()
@@ -560,12 +621,14 @@ mod tests {
     fn hit(source: Source, title: &str, artist: &str) -> SearchHit {
         SearchHit {
             source,
+            kind: SearchKind::Track,
             title: title.into(),
             artist: artist.into(),
             source_id: "1".into(),
             album: String::new(),
             duration_ms: None,
             url: None,
+            cover_url: None,
         }
     }
 
@@ -594,5 +657,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2, 1]
         );
+    }
+
+    #[test]
+    fn album_and_track_with_same_name_are_separate_groups() {
+        let track = hit(Source::Qobuz, "Same", "Artist");
+        let mut album = hit(Source::Qobuz, "Same", "Artist");
+        album.kind = SearchKind::Album;
+        let results = [SourceResult {
+            source: Source::Qobuz,
+            hits: vec![track, album],
+            error: None,
+        }];
+        let groups = group_hits(&results);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0.0, SearchKind::Track);
+        assert_eq!(groups[1].0.0, SearchKind::Album);
     }
 }
