@@ -108,33 +108,36 @@ impl Settings {
         s
     }
 
-    /// 写回 `reprise.toml`（保留未知段原样；只重写 defaults/gui 两段）。
+    /// 写回 `reprise.toml`：保留未知段与 `defaults`/`gui` 内非 GUI 管理的键（CLI 键如
+    /// `session_out`/`timeout` 等），只覆盖本结构拥有的键。
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let mut doc = std::fs::read_to_string(path)
             .ok()
             .and_then(|t| t.parse::<toml::Table>().ok())
             .unwrap_or_default();
 
-        let mut defaults = toml::Table::new();
+        let mut defaults = doc
+            .get("defaults")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
         defaults.insert("out".into(), toml::Value::String(self.out_dir.clone()));
-        if !self.proxy.is_empty() {
-            defaults.insert("proxy".into(), toml::Value::String(self.proxy.clone()));
-        }
+        defaults.insert("proxy".into(), toml::Value::String(self.proxy.clone()));
         defaults.insert("concurrency".into(), toml::Value::Integer(self.concurrency as i64));
         defaults.insert(
             "song_concurrency".into(),
             toml::Value::Integer(self.song_concurrency as i64),
         );
-        if !self.name_template.is_empty() {
-            defaults.insert("name_template".into(), toml::Value::String(self.name_template.clone()));
-        }
-        if !self.dir_template.is_empty() {
-            defaults.insert("dir_template".into(), toml::Value::String(self.dir_template.clone()));
-        }
+        defaults.insert("name_template".into(), toml::Value::String(self.name_template.clone()));
+        defaults.insert("dir_template".into(), toml::Value::String(self.dir_template.clone()));
         defaults.insert("overwrite".into(), toml::Value::Boolean(self.overwrite));
         doc.insert("defaults".into(), toml::Value::Table(defaults));
 
-        let mut gui = toml::Table::new();
+        let mut gui = doc
+            .get("gui")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
         gui.insert("theme".into(), toml::Value::String(self.theme.clone()));
         gui.insert("language".into(), toml::Value::String(self.language.clone()));
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
@@ -157,5 +160,35 @@ impl Settings {
         // 原子写（temp+rename）：与 runtime 会话落盘同一助手。
         reprise_runtime::session::atomic_write_text(path, &text)
             .map_err(|e| std::io::Error::other(e.to_string()))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_preserves_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!("reprise-gui-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reprise.toml");
+        std::fs::write(
+            &path,
+            "[defaults]\nout = \"old\"\nsession_out = \"keep.json\"\ntimeout = 30\n\n[gui]\ntheme = \"dark\"\ncustom_gui = 1\n\n[other]\nkeep = true\n",
+        )
+        .unwrap();
+        let mut s = Settings::load(&path);
+        s.out_dir = "new".into();
+        s.theme = "light".into();
+        s.save(&path).unwrap();
+        let doc: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        let d = doc["defaults"].as_table().unwrap();
+        assert_eq!(d["out"].as_str(), Some("new"));
+        assert_eq!(d["session_out"].as_str(), Some("keep.json"));
+        assert_eq!(d["timeout"].as_integer(), Some(30));
+        let g = doc["gui"].as_table().unwrap();
+        assert_eq!(g["theme"].as_str(), Some("light"));
+        assert_eq!(g["custom_gui"].as_integer(), Some(1));
+        assert!(doc["other"].as_table().unwrap()["keep"].as_bool().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

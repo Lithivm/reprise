@@ -7,13 +7,14 @@
 //! 登录一律用户亲自操作（agent 不经手密码）。
 
 use gpui::{div, px, rgb, prelude::*, Context, ParentElement, SharedString, Styled};
+use std::path::Path;
 use std::sync::Arc;
 
 use reprise_net::http::HttpGet;
 
 use crate::search_input::TextInput;
-use crate::icons::icon;
-use crate::{QrStatus, RepriseApp};
+use crate::widgets;
+use crate::{AcctMsg, AcctMsgKind, QrStatus, RepriseApp, STATE_DIR};
 const TEST_URLS: [&str; 3] = [
     "https://music.apple.com",
     "https://www.qobuz.com",
@@ -25,12 +26,50 @@ impl RepriseApp {
         let cards = div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .gap_3()
             .p(px(16.0))
             .child(self.account_card(0, cx))
             .child(self.account_card(1, cx))
             .child(self.account_card(2, cx));
-        div().flex_1().flex().flex_col().child(cards)
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("account-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(cards),
+            )
+    }
+
+    fn account_logged_in(&self, idx: usize) -> bool {
+        match idx {
+            0 => {
+                let state = Path::new(STATE_DIR);
+                state.join("session.json").exists() || state.join("store.json").exists()
+            }
+            1 => crate::qobuz_available(),
+            _ => crate::netease_available(),
+        }
+    }
+
+    fn acct_msg_text(&self, msg: &AcctMsg) -> String {
+        let base = match msg.kind {
+            AcctMsgKind::LoggedIn => self.t("login_ok"),
+            AcctMsgKind::LoginFail => self.t("login_fail"),
+            AcctMsgKind::TestOk => self.t("conn_ok"),
+            AcctMsgKind::TestFail => self.t("conn_fail"),
+            AcctMsgKind::QrLoggedIn => self.t("qr_logged_in"),
+        };
+        match msg.detail.as_deref().filter(|d| !d.is_empty()) {
+            Some(detail) => format!("{base}: {detail}"),
+            None => base.to_owned(),
+        }
     }
 
     fn account_card(&mut self, idx: usize, cx: &mut Context<Self>) -> gpui::Div {
@@ -39,9 +78,13 @@ impl RepriseApp {
         let expanded = self.acct.expanded[idx];
         let status = self.acct.status[idx].clone();
         let busy = self.acct.busy[idx];
+        let logged_in = self.account_logged_in(idx);
+        let badge_fg = if logged_in { pal.ok } else { pal.muted };
+        let badge_text = if logged_in { self.t("logged_in") } else { self.t("not_logged_in") };
 
         let mut card = div()
             .w(px(360.0))
+            .max_w_full()
             .flex()
             .flex_col()
             .gap_2()
@@ -49,24 +92,40 @@ impl RepriseApp {
             .rounded_lg()
             .bg(rgb(pal.card));
 
-        // 卡头：名字 + 展开/收起。
-        let mut head = div()
+        // 卡头：名字 + 登录徽标 + 展开/收起。
+        let head = div()
             .flex()
             .flex_row()
             .justify_between()
+            .items_center()
             .cursor_pointer()
-            .child(div().text_lg().child(SharedString::from(name)));
-        head.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
+            .child(div().text_lg().child(SharedString::from(name)))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded_full()
+                    .bg(rgb(pal.card_hover))
+                    .text_sm()
+                    .text_color(rgb(badge_fg))
+                    .child(SharedString::from(badge_text)),
+            );
+        card = card.child(widgets::click(head, cx, move |this, _, _| {
             this.acct.expanded[idx] = !this.acct.expanded[idx];
         }));
-        card = card.child(head);
 
-        if !status.is_empty() {
+        if let Some(msg) = status {
+            let ok = matches!(
+                msg.kind,
+                AcctMsgKind::LoggedIn | AcctMsgKind::TestOk | AcctMsgKind::QrLoggedIn
+            );
+            let color = if ok { pal.ok } else { pal.danger };
+            let text = self.acct_msg_text(&msg);
             card = card.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(SharedString::from(status)),
+                    .text_color(rgb(color))
+                    .child(SharedString::from(text)),
             );
         }
 
@@ -77,62 +136,62 @@ impl RepriseApp {
                 _ => card = card.child(self.netease_qr(cx)),
             }
             // 测试连接（三源共用）。
-            let mut test = div()
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded_md()
-                .bg(rgb(pal.card_hover))
-                .cursor_pointer()
-                .child(icon("signal", pal.fg, 16.0));
-            if busy {
-                test = test.child(SharedString::from("…"));
-            }
-            test.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
-                this.acct.busy[idx] = true;
-                let tx = this.events_tx.clone();
-                let url = TEST_URLS[idx];
-                std::thread::spawn(move || {
-                    let http = reprise_net::UreqClient::new();
-                    let ok = http
-                        .get(url, &std::collections::BTreeMap::new(), None)
-                        .is_ok();
-                    let _ = tx.send(crate::UiEvent::AcctMsg {
-                        idx,
-                        msg: if ok { "conn: ok" } else { "conn: fail" }.to_owned(),
+            let test = widgets::icon_button(
+                ("acct-test", idx),
+                "signal",
+                self.t("test_conn"),
+                pal,
+                false,
+                busy,
+                cx,
+                move |this, _, _| {
+                    this.acct.busy[idx] = true;
+                    let tx = this.events_tx.clone();
+                    let url = TEST_URLS[idx];
+                    std::thread::spawn(move || {
+                        let http = reprise_net::UreqClient::new();
+                        let ok = http
+                            .get(url, &std::collections::BTreeMap::new(), None)
+                            .is_ok();
+                        let _ = tx.send(crate::UiEvent::AcctMsg {
+                            idx,
+                            kind: if ok { AcctMsgKind::TestOk } else { AcctMsgKind::TestFail },
+                            detail: None,
+                        });
                     });
-                });
-            }));
-            card = card.child(test);
+                },
+            );
+            card = card.child(div().flex().flex_row().gap_2().items_center().child(test));
         }
         card
     }
 
     fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
+        let login = widgets::icon_button(
+            "apple-login",
+            "arrow-right-on-rectangle",
+            self.t("login"),
+            pal,
+            true,
+            false,
+            cx,
+            |this, _, cx| this.start_apple_login(cx),
+        );
+        let submit_otp = widgets::icon_button(
+            "apple-otp",
+            "lock-closed",
+            self.t("submit_otp"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                let code = this.acct.apple_2fa.update(cx, |t, _| t.content());
+                *this.acct.otp_slot.lock().unwrap() = Some(code);
+            },
+        );
         let a = &self.acct;
-        let mut login = div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded_md()
-            .bg(rgb(pal.accent))
-            .cursor_pointer()
-            .text_color(rgb(0xffffff))
-            .child(icon("arrow-right-on-rectangle", 0xffffff, 16.0));
-        login.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-            this.start_apple_login(cx);
-        }));
-        // 2FA 填码提交：写入 otp_slot 供登录回调取走。
-        let mut submit_otp = div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded_md()
-            .bg(rgb(pal.card_hover))
-            .cursor_pointer()
-            .child(icon("lock-closed", pal.fg, 16.0));
-        submit_otp.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-            let code = this.acct.apple_2fa.update(cx, |t, _| t.content());
-            *this.acct.otp_slot.lock().unwrap() = Some(code);
-        }));
         div()
             .flex()
             .flex_col()
@@ -140,47 +199,52 @@ impl RepriseApp {
             .child(self.field(&a.apple_email, self.t("email")))
             .child(self.field(&a.apple_pwd, self.t("password")))
             .child(self.field(&a.apple_2fa, self.t("two_fa")))
-            .child(submit_otp)
-            .child(login)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(submit_otp)
+                    .child(login),
+            )
     }
 
     fn qobuz_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
+        let login = widgets::icon_button(
+            "qobuz-login",
+            "arrow-right-on-rectangle",
+            self.t("login"),
+            pal,
+            true,
+            false,
+            cx,
+            |this, _, cx| this.start_qobuz_login(cx),
+        );
         let a = &self.acct;
-        let mut login = div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded_md()
-            .bg(rgb(pal.accent))
-            .cursor_pointer()
-            .text_color(rgb(0xffffff))
-            .child(icon("arrow-right-on-rectangle", 0xffffff, 16.0));
-        login.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-            this.start_qobuz_login(cx);
-        }));
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(self.field(&a.qobuz_email, self.t("email")))
             .child(self.field(&a.qobuz_pwd, self.t("password")))
-            .child(login)
+            .child(div().flex().flex_row().gap_2().child(login))
     }
 
     /// 网易云 QR：未初始化时给刷新按钮；有会话时渲染模块矩阵 + 状态。
     fn netease_qr(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let Some(qr) = self.acct.qr.as_ref() else {
-            let mut btn = div()
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded_md()
-                .bg(rgb(pal.card_hover))
-                .cursor_pointer()
-                .child(icon("arrow-path", pal.fg, 16.0));
-            btn.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.start_netease_qr();
-            }));
+            let btn = widgets::icon_button(
+                "netease-qr-refresh",
+                "arrow-path",
+                self.t("refresh_qr"),
+                pal,
+                false,
+                false,
+                cx,
+                |this, _, _| this.start_netease_qr(),
+            );
             return div().flex().flex_col().gap_2().child(btn);
         };
         let status_text = match qr.status {
@@ -193,26 +257,33 @@ impl RepriseApp {
         // 模块矩阵 → 像素网格（每模块 4px）。
         let module = 4.0f32;
         let grid = div()
-            .w(px((qr.width as f32 * module) as f32))
+            .w(px(qr.width as f32 * module))
             .flex()
             .flex_row()
             .flex_wrap()
+            .rounded_sm()
+            .overflow_hidden()
             .children(qr.cells.iter().map(|black| {
                 div()
                     .w(px(module))
                     .h(px(module))
                     .bg(rgb(if *black { 0x000000 } else { 0xffffff }))
             }));
-        let mut refresh = div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded_md()
-            .bg(rgb(pal.card_hover))
-            .cursor_pointer()
-            .child(icon("arrow-path", pal.fg, 16.0));
-        refresh.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
-            this.start_netease_qr();
-        }));
+        let refresh = widgets::icon_button(
+            "netease-qr-refresh",
+            "arrow-path",
+            self.t("refresh_qr"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, _| this.start_netease_qr(),
+        );
+        let status_color = match qr.status {
+            QrStatus::Confirmed => pal.ok,
+            QrStatus::Expired => pal.danger,
+            _ => pal.muted,
+        };
         div()
             .flex()
             .flex_col()
@@ -220,7 +291,12 @@ impl RepriseApp {
             .items_center()
             .child(div().text_sm().child(SharedString::from(self.t("qr_hint"))))
             .child(grid)
-            .child(div().text_sm().child(SharedString::from(status_text)))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(status_color))
+                    .child(SharedString::from(status_text)),
+            )
             .child(refresh)
     }
 
@@ -238,7 +314,10 @@ impl RepriseApp {
         let email = self.acct.apple_email.update(cx, |t, _| t.content());
         let password = self.acct.apple_pwd.update(cx, |t, _| t.content());
         if email.trim().is_empty() || password.is_empty() {
-            self.acct.status[0] = "email/password required".to_owned();
+            self.acct.status[0] = Some(AcctMsg {
+                kind: AcctMsgKind::LoginFail,
+                detail: Some(self.t("creds_required").to_owned()),
+            });
             return;
         }
         self.acct.busy[0] = true;
@@ -248,7 +327,7 @@ impl RepriseApp {
             let result = (|| -> Result<String, String> {
                 let http: Arc<dyn reprise_net::HttpAll> = Arc::new(reprise_net::UreqClient::new());
                 let runtime = reprise_runtime::runtime::Runtime::create_with(
-                    "state",
+                    STATE_DIR,
                     &reprise_runtime::runtime::CreateOptions {
                         http: Some(http),
                         backend: "port",
@@ -273,17 +352,17 @@ impl RepriseApp {
                             }
                             String::new()
                         }),
-                        store_state: Some("state"),
+                        store_state: Some(STATE_DIR),
                         session_out: None,
                     })
                     .map_err(|e| e.to_string())?;
-                Ok(format!("login ok: {} | {}", summary.dsid, summary.storefront))
+                Ok(format!("{} | {}", summary.dsid, summary.storefront))
             })();
-            let (idx, msg) = match result {
-                Ok(msg) => (0usize, msg),
-                Err(e) => (0usize, format!("login fail: {e}")),
+            let (kind, detail) = match result {
+                Ok(msg) => (AcctMsgKind::LoggedIn, Some(msg)),
+                Err(e) => (AcctMsgKind::LoginFail, Some(e)),
             };
-            let _ = tx.send(crate::UiEvent::AcctMsg { idx, msg });
+            let _ = tx.send(crate::UiEvent::AcctMsg { idx: 0, kind, detail });
         });
     }
 
@@ -292,18 +371,18 @@ impl RepriseApp {
         let email = self.acct.qobuz_email.update(cx, |t, _| t.content());
         let password = self.acct.qobuz_pwd.update(cx, |t, _| t.content());
         if email.trim().is_empty() || password.is_empty() {
-            self.acct.status[1] = "email/password required".to_owned();
+            self.acct.status[1] = Some(AcctMsg {
+                kind: AcctMsgKind::LoginFail,
+                detail: Some(self.t("creds_required").to_owned()),
+            });
             return;
         }
         self.acct.busy[1] = true;
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
-                let id = std::env::var("QOBUZ_APP_ID").unwrap_or_default();
-                let secret = std::env::var("QOBUZ_APP_SECRET").unwrap_or_default();
-                if id.is_empty() || secret.is_empty() {
-                    return Err("Qobuz app credentials missing".to_owned());
-                }
+                let (id, secret) =
+                    crate::qobuz_app_credentials().ok_or_else(|| "Qobuz app credentials missing".to_owned())?;
                 let http: Arc<dyn reprise_net::HttpAll> = Arc::new(reprise_net::UreqClient::new());
                 let mut client = reprise_runtime::sources::qobuz::QobuzClient::new(
                     http,
@@ -312,34 +391,38 @@ impl RepriseApp {
                 .map_err(|e| e.to_string())?;
                 let session = client.login(&email, &password).map_err(|e| e.to_string())?;
                 session
-                    .save(std::path::Path::new("state"))
+                    .save(Path::new(STATE_DIR))
                     .map_err(|e| e.to_string())?;
-                Ok(format!("login ok: user {}", session.user_id))
+                Ok(format!("user {}", session.user_id))
             })();
-            let msg = match result {
-                Ok(msg) => msg,
-                Err(e) => format!("login fail: {e}"),
+            let (kind, detail) = match result {
+                Ok(msg) => (AcctMsgKind::LoggedIn, Some(msg)),
+                Err(e) => (AcctMsgKind::LoginFail, Some(e)),
             };
-            let _ = tx.send(crate::UiEvent::AcctMsg { idx: 1, msg });
+            let _ = tx.send(crate::UiEvent::AcctMsg { idx: 1, kind, detail });
         });
     }
 
     /// 网易云 QR：取 key + 编模块矩阵，回 UI 后由 QrInit 启动轮询。
     fn start_netease_qr(&mut self) {
+        self.qr_gen += 1;
+        let generation = self.qr_gen;
+        self.qr_polling = false;
+        self.acct.qr = None;
+        self.acct.busy[2] = true;
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
             let client = reprise_runtime::sources::netease::NeteaseClient::new(
                 Arc::new(reprise_net::UreqClient::new()),
-                reprise_runtime::sources::netease::session::Session::load(
-                    std::path::Path::new("state"),
-                )
-                .unwrap_or_default(),
+                reprise_runtime::sources::netease::session::Session::load(Path::new(STATE_DIR))
+                    .unwrap_or_default(),
                 reprise_runtime::sources::netease::ClientOptions::default(),
             );
             let Ok(key) = client.qr_login_key() else {
                 let _ = tx.send(crate::UiEvent::AcctMsg {
                     idx: 2,
-                    msg: "qr: fetch key failed".to_owned(),
+                    kind: AcctMsgKind::LoginFail,
+                    detail: Some("qr: fetch key failed".to_owned()),
                 });
                 return;
             };
@@ -347,13 +430,14 @@ impl RepriseApp {
             let Ok(code) = qrcode::QrCode::new(text) else {
                 let _ = tx.send(crate::UiEvent::AcctMsg {
                     idx: 2,
-                    msg: "qr: encode failed".to_owned(),
+                    kind: AcctMsgKind::LoginFail,
+                    detail: Some("qr: encode failed".to_owned()),
                 });
                 return;
             };
             let width = code.width();
             let cells = code.to_colors().iter().map(|c| matches!(c, qrcode::types::Color::Dark)).collect();
-            let _ = tx.send(crate::UiEvent::QrInit { key, width, cells });
+            let _ = tx.send(crate::UiEvent::QrInit { generation, key, width, cells });
         });
     }
 }

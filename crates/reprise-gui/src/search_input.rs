@@ -8,9 +8,11 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    hsla, point, prelude::*, px, relative, rgb, rgba, size, white,
+    point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
+
+use crate::theme::{InputStyle, Palette};
 
 actions!(
     text_input,
@@ -36,6 +38,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    style: InputStyle,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -50,7 +53,8 @@ impl TextInput {
         Self {
             focus_handle: cx.focus_handle(),
             content: SharedString::default(),
-            placeholder: "搜索或粘贴链接".into(),
+            placeholder: "".into(),
+            style: Palette::for_theme("dark").input_style(false),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -58,6 +62,16 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    /// 应用主题样式（字号/配色/掩码）。
+    pub fn set_style(&mut self, style: InputStyle) {
+        self.style = style;
+    }
+
+    /// 设置占位文案。
+    pub fn set_placeholder(&mut self, text: &str) {
+        self.placeholder = SharedString::from(text);
     }
 
     /// 当前输入内容。
@@ -517,14 +531,24 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
+        // 掩码保持字节长度（每字节一个 *），光标/选区索引仍对得上原文。
+        let display_content: SharedString = if input.style.masked && !content.is_empty() {
+            content
+                .chars()
+                .flat_map(|c| std::iter::repeat('*').take(c.len_utf8()))
+                .collect::<String>()
+                .into()
+        } else {
+            content
+        };
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
-        let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+        let (display_text, text_color): (SharedString, gpui::Hsla) = if display_content.is_empty() {
+            (input.placeholder.clone(), rgb(input.style.placeholder).into())
         } else {
-            (content, style.color)
+            (display_content, rgb(input.style.fg).into())
         };
 
         let run = TextRun {
@@ -576,7 +600,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    rgb(input.style.cursor),
                 )),
             )
         } else {
@@ -592,7 +616,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgba(input.style.selection),
                 )),
                 None,
             )
@@ -648,7 +672,13 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = self.style;
+        let border = if self.focus_handle.is_focused(window) {
+            style.border_focus
+        } else {
+            style.border
+        };
         div()
             .flex()
             .key_context("TextInput")
@@ -671,15 +701,18 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0xeeeeee))
-            .line_height(px(30.))
-            .text_size(px(24.))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(style.bg))
+            .line_height(px(style.line_height))
+            .text_size(px(style.font_size))
             .child(
                 div()
-                    .h(px(30. + 4. * 2.))
+                    .h(px(style.line_height))
                     .w_full()
-                    .p(px(4.))
-                    .bg(white())
                     .child(TextElement { input: cx.entity() }),
             )
     }

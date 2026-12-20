@@ -11,11 +11,18 @@ mod i18n;
 mod icons;
 mod search_input;
 mod settings;
+mod theme;
 mod view_account;
 mod view_download;
 mod view_logs;
 mod view_queue;
 mod view_settings;
+mod widgets;
+
+pub use theme::Palette;
+
+/// 持久化会话目录（相对 cwd，与 CLI 一致）。
+pub const STATE_DIR: &str = "state";
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,49 +71,6 @@ pub const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Settings, "tab_settings", "cog-6-tooth"),
 ];
 
-/// 深/浅主题调色板（system 暂回落 dark，跟随系统检测待补）。
-pub struct Palette {
-    pub bg: u32,
-    pub card: u32,
-    pub card_hover: u32,
-    pub fg: u32,
-    pub muted: u32,
-    pub accent: u32,
-    pub ok: u32,
-    pub danger: u32,
-    pub danger_bg: u32,
-}
-
-impl Palette {
-    pub fn for_theme(theme: &str) -> Self {
-        if theme == "light" {
-            Palette {
-                bg: 0xf5f5f5,
-                card: 0xffffff,
-                card_hover: 0xe8e8e8,
-                fg: 0x1a1a1a,
-                muted: 0x6a6a6a,
-                accent: 0x2f6f3f,
-                ok: 0x2f6f3f,
-                danger: 0x8a2f2f,
-                danger_bg: 0xf3dcdc,
-            }
-        } else {
-            Palette {
-                bg: 0x181818,
-                card: 0x222222,
-                card_hover: 0x2f2f2f,
-                fg: 0xe0e0e0,
-                muted: 0x9a9a9a,
-                accent: 0x2f6f3f,
-                ok: 0x2f6f3f,
-                danger: 0x8a2f2f,
-                danger_bg: 0x3a2222,
-            }
-        }
-    }
-}
-
 /// 队列任务的可重建参数（Apple 入队待账户接线，本刀不含）。
 #[derive(Clone)]
 pub enum JobParams {
@@ -115,6 +79,7 @@ pub enum JobParams {
         quality: String,
         out_dir: String,
         embed_cover: bool,
+        concurrency: u32,
     },
     Netease {
         target: String,
@@ -122,6 +87,7 @@ pub enum JobParams {
         out_dir: String,
         embed_cover: bool,
         write_lyrics: bool,
+        concurrency: u32,
     },
 }
 
@@ -170,6 +136,22 @@ pub struct QrSession {
     pub status: QrStatus,
 }
 
+/// 账户页消息类别（文案本地化，不落英文硬编码）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AcctMsgKind {
+    LoggedIn,
+    LoginFail,
+    TestOk,
+    TestFail,
+    QrLoggedIn,
+}
+
+#[derive(Clone)]
+pub struct AcctMsg {
+    pub kind: AcctMsgKind,
+    pub detail: Option<String>,
+}
+
 pub struct AccountState {
     pub expanded: [bool; 3],
     pub apple_email: Entity<TextInput>,
@@ -180,14 +162,14 @@ pub struct AccountState {
     pub qobuz_email: Entity<TextInput>,
     pub qobuz_pwd: Entity<TextInput>,
     pub qr: Option<QrSession>,
-    /// 每源状态文案（登录/测试连接结果）。
-    pub status: [String; 3],
+    /// 每源状态（登录/测试连接结果）。
+    pub status: [Option<AcctMsg>; 3],
     pub busy: [bool; 3],
 }
 
 /// worker 线程 → UI 的事件。
 pub enum UiEvent {
-    SearchDone(Vec<SourceResult>),
+    SearchDone { generation: u64, results: Vec<SourceResult> },
     Progress { idx: usize, event: ProgressEvent },
     Done {
         idx: usize,
@@ -196,11 +178,11 @@ pub enum UiEvent {
         skipped: usize,
     },
     /// 账户操作结果（idx = 源序号 0 Apple / 1 Qobuz / 2 网易云）。
-    AcctMsg { idx: usize, msg: String },
+    AcctMsg { idx: usize, kind: AcctMsgKind, detail: Option<String> },
     /// 网易云 QR 状态轮询更新。
-    QrStatus(QrStatus),
+    QrStatus { generation: u64, status: QrStatus },
     /// 网易云 QR 初始化（key + 模块矩阵）。
-    QrInit { key: String, width: usize, cells: Vec<bool> },
+    QrInit { generation: u64, key: String, width: usize, cells: Vec<bool> },
 }
 
 /// 全局状态（阶段 7）。
@@ -210,6 +192,8 @@ pub struct RepriseApp {
     /// [Apple, Qobuz, 网易云] 搜索源开关。
     pub sources: [bool; 3],
     pub searching: bool,
+    /// 每次搜索自增；只接收与当前代号一致的结果（防慢响应覆盖新搜索）。
+    pub search_gen: u64,
     pub results: Vec<SourceResult>,
     /// 展开的结果卡片（分组键）。
     pub expanded: Option<String>,
@@ -219,6 +203,8 @@ pub struct RepriseApp {
     pub logs_rx: Receiver<reprise_net::log::LogRecord>,
     pub settings: Settings,
     pub editing: Settings,
+    /// 设置保存结果（Some(true)=已保存 / Some(false)=失败），用于界面反馈。
+    pub settings_saved: Option<bool>,
     /// 设置页字符串字段的编辑实体（保存时读回 editing）。
     pub edit_out: Entity<TextInput>,
     pub edit_proxy: Entity<TextInput>,
@@ -228,6 +214,9 @@ pub struct RepriseApp {
     pub logs: Vec<reprise_net::log::LogRecord>,
     pub modal: Option<ModalState>,
     pub acct: AccountState,
+    /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
+    pub qr_gen: u64,
+    pub qr_polling: bool,
     /// 打开的下拉（模态并发/设置下拉共用一个槽）。
     pub open_drop: Option<String>,
 }
@@ -240,11 +229,12 @@ impl RepriseApp {
             let _ = log_tx.send(line);
         }));
         let settings = Settings::load(Path::new(CONFIG_PATH));
-        Self {
+        let mut app = Self {
             tab: Tab::Download,
             input: cx.new(|cx| TextInput::new(cx)),
             sources: [true, true, true],
             searching: false,
+            search_gen: 0,
             results: Vec::new(),
             expanded: None,
             queue: Vec::new(),
@@ -253,6 +243,7 @@ impl RepriseApp {
             logs_rx: log_rx,
             settings: settings.clone(),
             editing: settings.clone(),
+            settings_saved: None,
             edit_out: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.out_dir); t }),
             edit_proxy: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.proxy); t }),
             edit_name_tpl: cx.new(|cx| { let mut t = TextInput::new(cx); t.set_content(&settings.name_template); t }),
@@ -268,11 +259,49 @@ impl RepriseApp {
                 qobuz_email: cx.new(|cx| TextInput::new(cx)),
                 qobuz_pwd: cx.new(|cx| TextInput::new(cx)),
                 qr: None,
-                status: [String::new(), String::new(), String::new()],
+                status: [None, None, None],
                 busy: [false, false, false],
             },
+            qr_gen: 0,
+            qr_polling: false,
             open_drop: None,
+        };
+        app.refresh_input_styles(cx);
+        app
+    }
+
+    /// 主题/语言变化后刷新全部输入框样式与占位文案（密码框掩码）。
+    pub fn refresh_input_styles(&mut self, cx: &mut Context<Self>) {
+        let pal = self.pal();
+        let normal = pal.input_style(false);
+        let masked = pal.input_style(true);
+        let placeholder = self.t("search_ph").to_owned();
+        let input = self.input.clone();
+        input.update(cx, |t, _| {
+            t.set_style(normal);
+            t.set_placeholder(&placeholder);
+        });
+        for (entity, is_masked) in [
+            (self.edit_out.clone(), false),
+            (self.edit_proxy.clone(), false),
+            (self.edit_name_tpl.clone(), false),
+            (self.edit_dir_tpl.clone(), false),
+            (self.acct.apple_email.clone(), false),
+            (self.acct.apple_pwd.clone(), true),
+            (self.acct.apple_2fa.clone(), false),
+            (self.acct.qobuz_email.clone(), false),
+            (self.acct.qobuz_pwd.clone(), true),
+        ] {
+            entity.update(cx, |t, _| t.set_style(if is_masked { masked } else { normal }));
         }
+    }
+
+    /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
+    pub fn has_activity(&self) -> bool {
+        self.searching
+            || self.acct.busy.iter().any(|b| *b)
+            || self.qr_polling
+            || self.queue.iter().any(|q| q.status == ItemStatus::Running)
     }
 
     pub fn lang(&self) -> Lang {
@@ -291,6 +320,8 @@ impl RepriseApp {
             return;
         }
         self.searching = true;
+        self.search_gen += 1;
+        let generation = self.search_gen;
         self.results.clear();
         self.expanded = None;
 
@@ -310,10 +341,10 @@ impl RepriseApp {
         }
 
         let http: Arc<dyn HttpAll> = Arc::new(UreqClient::new());
-        let qobuz = qobuz_app_client(http.clone());
+        let qobuz = qobuz_client(http.clone());
         let netease = NeteaseClient::new(
             http.clone(),
-            Session::load(Path::new("state")).unwrap_or_default(),
+            Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
             ClientOptions::default(),
         );
         let tx = self.events_tx.clone();
@@ -328,13 +359,14 @@ impl RepriseApp {
                     sources,
                 },
             );
-            let _ = tx.send(UiEvent::SearchDone(results));
+            let _ = tx.send(UiEvent::SearchDone { generation, results });
         });
     }
 
     /// 入队：质量链来自模态（临时），其余选项来自已保存设置。
-    pub fn queue_hit(&mut self, hit: &SearchHit, chain: &[String]) {
+    pub fn queue_hit(&mut self, hit: &SearchHit, chain: &[String], concurrency: u8) {
         let s = &self.settings;
+        let concurrency = u32::from(concurrency.max(1));
         let params = match hit.source {
             Source::Qobuz => {
                 let Ok(id) = hit.source_id.parse::<i64>() else {
@@ -345,6 +377,7 @@ impl RepriseApp {
                     quality: chain.first().cloned().unwrap_or_else(|| "best".into()),
                     out_dir: s.out_dir.clone(),
                     embed_cover: s.embed_cover,
+                    concurrency,
                 }
             }
             Source::Netease => JobParams::Netease {
@@ -357,6 +390,7 @@ impl RepriseApp {
                 out_dir: s.out_dir.clone(),
                 embed_cover: s.embed_cover,
                 write_lyrics: s.fetch_lyrics,
+                concurrency,
             },
             // Apple 排队待账户页接线（需登录会话）。
             Source::Apple => return,
@@ -378,9 +412,28 @@ impl RepriseApp {
         spawn_worker(idx, self.queue[idx].params.clone(), self.events_tx.clone());
     }
 
+    /// 原地重试失败/已完成项：重置状态后重跑 worker。
+    pub fn retry_item(&mut self, idx: usize) {
+        let Some(item) = self.queue.get_mut(idx) else {
+            return;
+        };
+        item.status = ItemStatus::Running;
+        item.bytes_done = 0;
+        item.bytes_total = 0;
+        item.speed_bps = 0.0;
+        item.sample = None;
+        item.error = None;
+        item.out_paths.clear();
+        let params = item.params.clone();
+        spawn_worker(idx, params, self.events_tx.clone());
+    }
+
     pub fn apply(&mut self, event: UiEvent, _cx: &mut Context<Self>) {
         match event {
-            UiEvent::SearchDone(results) => {
+            UiEvent::SearchDone { generation, results } => {
+                if generation != self.search_gen {
+                    return;
+                }
                 self.results = results;
                 self.searching = false;
             }
@@ -431,43 +484,68 @@ impl RepriseApp {
                     item.status = ItemStatus::Done;
                 }
             }
-            UiEvent::AcctMsg { idx, msg } => {
-                self.acct.status[idx] = msg;
-                self.acct.busy[idx] = false;
+            UiEvent::AcctMsg { idx, kind, detail } => {
+                if let Some(slot) = self.acct.status.get_mut(idx) {
+                    *slot = Some(AcctMsg { kind, detail });
+                }
+                if let Some(busy) = self.acct.busy.get_mut(idx) {
+                    *busy = false;
+                }
             }
-            UiEvent::QrStatus(status) => {
+            UiEvent::QrStatus { generation, status } => {
+                if generation != self.qr_gen {
+                    return;
+                }
                 if let Some(qr) = self.acct.qr.as_mut() {
                     qr.status = status;
                 }
+                if matches!(status, QrStatus::Confirmed | QrStatus::Expired) {
+                    self.qr_polling = false;
+                }
+                if status == QrStatus::Confirmed {
+                    self.acct.status[2] = Some(AcctMsg { kind: AcctMsgKind::QrLoggedIn, detail: None });
+                    self.acct.busy[2] = false;
+                }
             }
-            UiEvent::QrInit { key, width, cells } => {
+            UiEvent::QrInit { generation, key, width, cells } => {
+                if generation != self.qr_gen {
+                    return;
+                }
+                self.acct.busy[2] = false;
+                self.acct.status[2] = None;
                 self.acct.qr = Some(QrSession {
                     key: key.clone(),
                     width,
                     cells,
                     status: QrStatus::Waiting,
                 });
-                // 轮询线程：每 2s 查一次扫码状态，确认/过期即停。
+                self.qr_polling = true;
+                // 单线程完成状态轮询：复用一个客户端，确认时落盘会话。
                 let tx = self.events_tx.clone();
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(Duration::from_secs(2));
+                std::thread::spawn(move || {
                     let client = NeteaseClient::new(
                         Arc::new(UreqClient::new()),
-                        Session::load(Path::new("state")).unwrap_or_default(),
+                        Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
                         ClientOptions::default(),
                     );
-                    let qs = match client.qr_login_check(&key) {
-                        Ok(QrState::Waiting) => QrStatus::Waiting,
-                        Ok(QrState::Scanned { .. }) => QrStatus::Scanned,
-                        Ok(QrState::Confirmed) => QrStatus::Confirmed,
-                        Ok(QrState::Expired) => QrStatus::Expired,
-                        Ok(QrState::Other { .. }) => QrStatus::Waiting,
-                        Err(_) => QrStatus::Expired,
-                    };
-                    let stop = matches!(qs, QrStatus::Confirmed | QrStatus::Expired);
-                    let _ = tx.send(UiEvent::QrStatus(qs));
-                    if stop {
-                        break;
+                    loop {
+                        std::thread::sleep(Duration::from_secs(2));
+                        let qs = match client.qr_login_check(&key) {
+                            Ok(QrState::Waiting) => QrStatus::Waiting,
+                            Ok(QrState::Scanned { .. }) => QrStatus::Scanned,
+                            Ok(QrState::Confirmed) => QrStatus::Confirmed,
+                            Ok(QrState::Expired) => QrStatus::Expired,
+                            Ok(QrState::Other { .. }) => QrStatus::Waiting,
+                            Err(_) => QrStatus::Expired,
+                        };
+                        if qs == QrStatus::Confirmed {
+                            let _ = client.session().save(Path::new(STATE_DIR));
+                        }
+                        let stop = matches!(qs, QrStatus::Confirmed | QrStatus::Expired);
+                        let _ = tx.send(UiEvent::QrStatus { generation, status: qs });
+                        if stop {
+                            break;
+                        }
                     }
                 });
             }
@@ -482,14 +560,42 @@ impl RepriseApp {
     }
 }
 
-/// 仅含 app 凭据的 Qobuz 客户端（未登录；凭据缺失返回 None）。
-fn qobuz_app_client(http: Arc<dyn HttpAll>) -> Option<QobuzClient> {
+/// Qobuz 应用凭据：已保存会话优先，其次环境变量。
+pub fn qobuz_app_credentials() -> Option<(String, String)> {
+    if let Some(session) = QobuzSession::load(Path::new(STATE_DIR)) {
+        if !session.app_id.is_empty() && !session.app_secret.is_empty() {
+            return Some((session.app_id, session.app_secret));
+        }
+    }
     let id = std::env::var("QOBUZ_APP_ID").unwrap_or_default();
     let secret = std::env::var("QOBUZ_APP_SECRET").unwrap_or_default();
     if id.is_empty() || secret.is_empty() {
         return None;
     }
+    Some((id, secret))
+}
+
+/// Qobuz 客户端：优先用已保存会话（含登录 token），否则用环境变量里的应用凭据。
+pub fn qobuz_client(http: Arc<dyn HttpAll>) -> Option<QobuzClient> {
+    if let Some(session) = QobuzSession::load(Path::new(STATE_DIR)) {
+        if !session.app_id.is_empty() && !session.app_secret.is_empty() {
+            if let Ok(client) = QobuzClient::new(http.clone(), session) {
+                return Some(client);
+            }
+        }
+    }
+    let (id, secret) = qobuz_app_credentials()?;
     QobuzClient::new(http, QobuzSession::unauthenticated(id, secret)).ok()
+}
+
+/// Qobuz 是否有可用会话/应用凭据（供视图禁用或提示）。
+pub fn qobuz_available() -> bool {
+    qobuz_app_credentials().is_some()
+}
+
+/// 网易云是否已登录（有会话文件）。
+pub fn netease_available() -> bool {
+    Session::load(Path::new(STATE_DIR)).is_some()
 }
 
 /// worker：构造客户端 + 调统一编排层；进度/结果经 mpsc 回 UI。
@@ -508,10 +614,9 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                 quality,
                 out_dir,
                 embed_cover,
+                concurrency,
             } => {
-                let id = std::env::var("QOBUZ_APP_ID").unwrap_or_default();
-                let secret = std::env::var("QOBUZ_APP_SECRET").unwrap_or_default();
-                if id.is_empty() || secret.is_empty() {
+                let Some(client) = qobuz_client(http.clone()) else {
                     let _ = tx.send(UiEvent::Done {
                         idx,
                         files: Vec::new(),
@@ -519,18 +624,6 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                         skipped: 0,
                     });
                     return;
-                }
-                let client = match QobuzClient::new(http.clone(), QobuzSession::unauthenticated(id, secret)) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = tx.send(UiEvent::Done {
-                            idx,
-                            files: Vec::new(),
-                            errors: vec![e.to_string()],
-                            skipped: 0,
-                        });
-                        return;
-                    }
                 };
                 orchestrate::download(
                     DownloadJob::Qobuz(QobuzJob {
@@ -545,6 +638,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                                 name_template: None,
                                 dir_template: None,
                             },
+                            concurrency,
                         },
                     }),
                     Some(progress),
@@ -556,10 +650,11 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                 out_dir,
                 embed_cover,
                 write_lyrics,
+                concurrency,
             } => {
                 let client = NeteaseClient::new(
                     http.clone(),
-                    Session::load(Path::new("state")).unwrap_or_default(),
+                    Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
                     ClientOptions::default(),
                 );
                 orchestrate::download(
@@ -582,6 +677,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, tx: Sender<UiEvent>) {
                             allow_lower_quality: true,
                             name_template: None,
                             dir_template: None,
+                            concurrency,
                         },
                     }),
                     Some(progress),
@@ -636,42 +732,45 @@ impl Render for RepriseApp {
         if !logs.is_empty() {
             self.append_logs(logs);
         }
-        if self.queue.iter().any(|q| q.status == ItemStatus::Running) {
-            window.request_animation_frame();
-        } else if drained {
-            // 收尾后再请求一帧，确保终态渲染。
+        if self.has_activity() || drained {
+            // 有后台活动（搜索/账户/QR/队列）或本帧刚收到事件：请求下一帧继续轮询与重绘。
             window.request_animation_frame();
         }
 
         let pal = self.pal();
-        let tab_bar = div()
+        let mut tab_bar = div()
             .flex()
             .flex_col()
             .w(px(160.0))
+            .flex_shrink_0()
+            .h_full()
             .p(px(8.0))
             .gap_2()
-            .children(TABS.map(|(t, label, icon)| {
-                let active = t == self.tab;
-                let fg = if active { pal.fg } else { pal.muted };
-                let mut item = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgb(if active { pal.card_hover } else { pal.bg }))
-                    .text_color(rgb(fg))
-                    .child(crate::icons::icon(icon, fg, 16.0))
-                    .child(SharedString::from(self.t(label)));
-                item.interactivity().on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, _| {
-                    this.tab = t;
-                    reprise_net::log::get_logger("gui").info(&format!("ui click tab {}", t as u8));
-                }));
-                item
+            .border_r_1()
+            .border_color(rgb(pal.border));
+        for (t, label, icon) in TABS {
+            let active = t == self.tab;
+            let fg = if active { pal.fg } else { pal.muted };
+            let item = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgb(if active { pal.card_hover } else { pal.bg }))
+                .text_color(rgb(fg))
+                .hover(move |s| s.bg(rgb(pal.card_hover)))
+                .child(crate::icons::icon(icon, fg, 16.0))
+                .child(SharedString::from(self.t(label)));
+            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
+                this.tab = t;
+                reprise_net::log::get_logger("gui").info(&format!("ui click tab {}", t as u8));
+                cx.notify();
             }));
+        }
 
         let content = match self.tab {
             Tab::Download => self.view_download(cx),
@@ -687,10 +786,6 @@ impl Render for RepriseApp {
             .flex()
             .bg(rgb(pal.bg))
             .text_color(rgb(pal.fg))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|_, _, _, cx| {
-                // 鼠标监听不会自动 notify：任何按下都标脏重绘，覆盖所有按钮动作。
-                cx.notify();
-            }))
             .child(tab_bar)
             .child(content);
         if self.modal.is_some() {

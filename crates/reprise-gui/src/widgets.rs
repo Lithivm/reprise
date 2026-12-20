@@ -1,0 +1,322 @@
+//! 通用交互/展示组件：统一鼠标点击（on_mouse_down + stop_propagation + notify）、
+//! 图标按钮（tooltip/禁用态）、toggle chip、质量链拖拽编辑器、tooltip 视图。
+
+use gpui::{
+    div, prelude::*, px, rgb, size, AnyView, Context, Div, ElementId, Half, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window,
+};
+
+use crate::icons::icon;
+use crate::theme::Palette;
+use crate::RepriseApp;
+
+/// 统一点击语义：执行 handler → 阻止冒泡 → 标脏重绘（不依赖根节点的兜底监听）。
+pub fn click<T: 'static, E: InteractiveElement>(
+    el: E,
+    cx: &mut Context<T>,
+    handler: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> E {
+    el.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            handler(this, window, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }),
+    )
+}
+
+/// 吞掉鼠标按下事件（模态卡片内点击不穿透到遮罩）。
+pub fn swallow<E: InteractiveElement>(el: E) -> E {
+    el.on_mouse_down(MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}
+
+struct TooltipView {
+    text: SharedString,
+    pal: Palette,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded_md()
+            .bg(rgb(self.pal.card_hover))
+            .text_color(rgb(self.pal.fg))
+            .text_sm()
+            .shadow_md()
+            .child(self.text.clone())
+    }
+}
+
+/// 给交互元素挂 tooltip（元素需带 id 以便 hover 命中）。
+pub fn attach_tooltip<E: InteractiveElement + StatefulInteractiveElement>(
+    el: E,
+    text: impl Into<SharedString>,
+    pal: Palette,
+) -> E {
+    let text: SharedString = text.into();
+    el.tooltip(move |_, cx| -> AnyView { cx.new(|_| TooltipView { text: text.clone(), pal }).into() })
+}
+
+/// 纯图标动作按钮（可带 tooltip / primary / 禁用态）。
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    tooltip: impl Into<SharedString>,
+    pal: Palette,
+    primary: bool,
+    disabled: bool,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
+) -> Stateful<Div> {
+    let (bg, fg) = if primary {
+        (pal.accent, pal.accent_fg)
+    } else if disabled {
+        (pal.card, pal.muted)
+    } else {
+        (pal.card_hover, pal.fg)
+    };
+    let mut btn = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded_md()
+        .bg(rgb(bg))
+        .child(icon(icon_name, fg, 16.0));
+    btn = attach_tooltip(btn, tooltip, pal);
+    if disabled {
+        btn
+    } else {
+        click(btn.hover(move |s| s.bg(rgb(pal.border))).cursor_pointer(), cx, handler)
+    }
+}
+
+/// toggle chip（源开关/设置开关）。
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    pal: Palette,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
+) -> Stateful<Div> {
+    let el = div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded_md()
+        .cursor_pointer()
+        .bg(rgb(if active { pal.accent } else { pal.card }))
+        .text_color(rgb(if active { pal.accent_fg } else { pal.fg }))
+        .child(label.into())
+        .hover(move |s| s.bg(rgb(if active { pal.accent } else { pal.card_hover })));
+    click(el, cx, handler)
+}
+
+// ---------------------------------------------------------------------------
+// 质量链拖拽编辑器
+// ---------------------------------------------------------------------------
+
+/// 拖拽载荷：owner 区分不同链（模态临时链 / 设置页各源链）。
+#[derive(Clone)]
+pub struct ChainDrag {
+    pub owner: &'static str,
+    pub from: usize,
+    pub label: SharedString,
+    pub bg: u32,
+    pub fg: u32,
+}
+
+#[derive(Clone)]
+pub enum ChainEdit {
+    Move(usize, usize),
+    Remove(usize),
+    Add,
+}
+
+/// 应用链编辑：Move(from,to) 把 from 取出插到 to（drop 在目标位置）。
+pub fn apply_chain_edit(chain: &mut Vec<String>, edit: ChainEdit, options: &[&'static str]) {
+    match edit {
+        ChainEdit::Move(from, to) => {
+            if from < chain.len() && to < chain.len() && from != to {
+                let item = chain.remove(from);
+                chain.insert(to.min(chain.len()), item);
+            }
+        }
+        ChainEdit::Remove(i) => {
+            if i < chain.len() {
+                chain.remove(i);
+            }
+        }
+        ChainEdit::Add => {
+            if let Some(q) = options.iter().copied().find(|q| !chain.iter().any(|c| c == *q)) {
+                chain.push(q.to_owned());
+            }
+        }
+    }
+}
+
+struct ChainGhost {
+    label: SharedString,
+    bg: u32,
+    fg: u32,
+    position: Point<Pixels>,
+}
+
+impl Render for ChainGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let ghost = size(px(110.0), px(26.0));
+        div()
+            .pl(self.position.x - ghost.width.half())
+            .pt(self.position.y - ghost.height.half())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(ghost.width)
+                    .h(ghost.height)
+                    .px(px(8.0))
+                    .rounded_full()
+                    .bg(rgb(self.bg))
+                    .text_color(rgb(self.fg))
+                    .text_sm()
+                    .shadow_md()
+                    .child(self.label.clone()),
+            )
+    }
+}
+
+/// 横向可拖拽质量链：胶囊可拖到另一胶囊上重排；× 移除；+ 补齐未在链上的选项。
+pub fn chain_editor<T: 'static>(
+    cx: &mut Context<T>,
+    pal: Palette,
+    owner: &'static str,
+    chain: &[String],
+    t_hint: &'static str,
+    on_edit: impl Fn(&mut T, ChainEdit) + Clone + 'static,
+) -> Div {
+    let mut caps = div().flex().flex_row().gap_1().items_center().flex_wrap();
+    for (i, q) in chain.iter().enumerate() {
+        let remove = {
+            let on_edit = on_edit.clone();
+            let el = div()
+                .px(px(4.0))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(rgb(pal.accent_fg))
+                .child(SharedString::from("×"));
+            let mut el = el;
+            // 子按钮不触发父级拖拽：点击即移除。
+            el.interactivity().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    on_edit(this, ChainEdit::Remove(i));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+            el
+        };
+        let drag = ChainDrag {
+            owner,
+            from: i,
+            label: q.clone().into(),
+            bg: pal.accent,
+            fg: pal.accent_fg,
+        };
+        let drop_edit = on_edit.clone();
+        let cap = div()
+            .id((owner, i))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl(px(10.0))
+            .pr(px(6.0))
+            .py(px(3.0))
+            .rounded_full()
+            .bg(rgb(pal.accent))
+            .text_color(rgb(pal.accent_fg))
+            .text_sm()
+            .cursor_move()
+            .child(SharedString::from(q.clone()))
+            .child(remove)
+            .on_drag(drag, move |info: &ChainDrag, position, _, cx| {
+                cx.new(|_| ChainGhost {
+                    label: info.label.clone(),
+                    bg: info.bg,
+                    fg: info.fg,
+                    position,
+                })
+            })
+            .on_drop(cx.listener(move |this, info: &ChainDrag, _, cx| {
+                if info.owner == owner && info.from != i {
+                    drop_edit(this, ChainEdit::Move(info.from, i));
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+        caps = caps.child(cap);
+    }
+    let add = {
+        let on_edit = on_edit.clone();
+        let mut el = div()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded_full()
+            .bg(rgb(pal.card_hover))
+            .cursor_pointer()
+            .child(icon("plus", pal.fg, 12.0));
+        el.interactivity().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                on_edit(this, ChainEdit::Add);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+        el
+    };
+    caps = caps.child(add);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(caps)
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(SharedString::from(t_hint)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chain_move_remove_add() {
+        let opts = ["best", "hires", "cd"];
+        let mut chain: Vec<String> = vec!["best".into(), "cd".into()];
+        apply_chain_edit(&mut chain, ChainEdit::Move(0, 1), &opts);
+        assert_eq!(chain, vec!["cd".to_string(), "best".to_string()]);
+        apply_chain_edit(&mut chain, ChainEdit::Remove(0), &opts);
+        assert_eq!(chain, vec!["best".to_string()]);
+        apply_chain_edit(&mut chain, ChainEdit::Add, &opts);
+        assert_eq!(chain, vec!["best".to_string(), "hires".to_string()]);
+        apply_chain_edit(&mut chain, ChainEdit::Add, &opts);
+        assert_eq!(chain.len(), 3);
+        apply_chain_edit(&mut chain, ChainEdit::Add, &opts);
+        assert_eq!(chain.len(), 3);
+    }
+}
