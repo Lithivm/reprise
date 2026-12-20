@@ -217,6 +217,8 @@ pub struct QobuzOptions {
     pub overwrite: bool,
     pub embed_cover: bool,
     pub naming: NamingTemplates,
+    /// 曲目级并发（集合目标内并发下载；<=1 串行）。
+    pub concurrency: u32,
 }
 
 /// 网易云任务：`client`/`http` 由调用方构造好。
@@ -243,6 +245,8 @@ pub struct NeteaseOptions {
     pub allow_lower_quality: bool,
     pub name_template: Option<String>,
     pub dir_template: Option<String>,
+    /// 曲目级并发（集合目标内并发下载；<=1 串行）。
+    pub concurrency: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +406,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         overwrite,
         embed_cover,
         naming,
+        concurrency,
     } = options;
     let label = match &target {
         QobuzTarget::Album(id) => format!("album {id}"),
@@ -418,7 +423,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
     let native = match target {
         QobuzTarget::Album(id) => {
             let report = client
-                .download_album(&id, &out_dir, &quality, overwrite, embed_cover, &naming)
+                .download_album(&id, &out_dir, &quality, overwrite, embed_cover, &naming, concurrency)
                 .map_err(|e| OrchestrateError::Source {
                     source: Source::Qobuz,
                     message: e.to_string(),
@@ -537,6 +542,7 @@ fn netease(
         allow_lower_quality,
         name_template,
         dir_template,
+        concurrency,
     } = options;
 
     // 选项先校验（纯计算，不发网络）。
@@ -595,13 +601,14 @@ fn netease(
         dir_template,
     };
 
-    let mut files = Vec::new();
-    let mut skipped = Vec::new();
-    let mut failed = Vec::new();
-    let mut downloaded_raw: Vec<Value> = Vec::new();
-    for track in &tracks {
+    enum TrackOutcome {
+        Done { file: DownloadFile, raw: Value },
+        Skipped(PathBuf),
+        Failed(FailedFile),
+    }
+    let run_track = |track: &crate::sources::netease::models::Track| -> TrackOutcome {
         let label = track.name.clone();
-        // 逐曲独立回调 → FileBytes 带「当前曲」语义；引擎串行逐曲，事件不交错。
+        // 逐曲独立回调 → FileBytes 带「当前曲」语义。
         let bytes_cb: crate::sources::netease::engine::ProgressFn = {
             let progress = progress.clone();
             Arc::new(move |done: u64, total: u64| {
@@ -615,18 +622,18 @@ fn netease(
                 let path = result.path;
                 let bytes = result.bytes;
                 let quality = result.level;
-                files.push(DownloadFile {
+                let file = DownloadFile {
                     path: path.clone(),
                     bytes,
                     quality: quality.clone(),
-                });
-                downloaded_raw.push(json!({
+                };
+                let raw = json!({
                     "id": track.id,
                     "path": path.display().to_string(),
                     "bytes": bytes,
                     "level": quality,
                     "warnings": result.warnings,
-                }));
+                });
                 emit(
                     &progress,
                     ProgressEvent::FileDone {
@@ -636,24 +643,76 @@ fn netease(
                         quality,
                     },
                 );
+                TrackOutcome::Done { file, raw }
             }
             Err(TrackError::Skipped(path)) => {
-                skipped.push(path.clone());
-                emit(&progress, ProgressEvent::FileSkipped { label, path });
+                emit(
+                    &progress,
+                    ProgressEvent::FileSkipped {
+                        label,
+                        path: path.clone(),
+                    },
+                );
+                TrackOutcome::Skipped(path)
             }
             Err(e) => {
-                failed.push(FailedFile {
-                    ident: track.id.to_string(),
-                    error: e.to_string(),
-                });
+                let error = e.to_string();
                 emit(
                     &progress,
                     ProgressEvent::FileFailed {
                         label,
-                        error: e.to_string(),
+                        error: error.clone(),
                     },
                 );
+                TrackOutcome::Failed(FailedFile {
+                    ident: track.id.to_string(),
+                    error,
+                })
             }
+        }
+    };
+
+    // 曲目级并发：<=1 或单曲串行；否则按索引顺序收集、并发执行，输出顺序保持稳定。
+    let concurrency = concurrency.max(1) as usize;
+    let outcomes: Vec<TrackOutcome> = if concurrency == 1 || tracks.len() <= 1 {
+        tracks.iter().map(&run_track).collect()
+    } else {
+        let slots: std::sync::Mutex<Vec<Option<TrackOutcome>>> =
+            std::sync::Mutex::new((0..tracks.len()).map(|_| None).collect());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = concurrency.min(tracks.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= tracks.len() {
+                        break;
+                    }
+                    let out = run_track(&tracks[i]);
+                    slots.lock().unwrap()[i] = Some(out);
+                });
+            }
+        });
+        slots
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|o| o.expect("every track outcome is filled"))
+            .collect()
+    };
+
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+    let mut downloaded_raw: Vec<Value> = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            TrackOutcome::Done { file, raw } => {
+                files.push(file);
+                downloaded_raw.push(raw);
+            }
+            TrackOutcome::Skipped(path) => skipped.push(path),
+            TrackOutcome::Failed(f) => failed.push(f),
         }
     }
     engine.stop_controller();
@@ -802,6 +861,7 @@ mod tests {
                     allow_lower_quality: false,
                     name_template: None,
                     dir_template: None,
+                    concurrency: 1,
                 },
             }),
             None,

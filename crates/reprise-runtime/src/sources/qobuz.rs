@@ -484,6 +484,7 @@ impl QobuzClient {
         overwrite: bool,
         cover: bool,
         naming: &NamingTemplates,
+        concurrency: u32,
     ) -> Result<AlbumDownloadReport> {
         quality_chain(quality)?; // 先校验音质名，避免白跑 API
         let detail = self.get_album(album_id)?;
@@ -517,32 +518,69 @@ impl QobuzClient {
         };
 
         let logger = reprise_net::log::get_logger("qobuz");
-        let mut downloaded = Vec::new();
-        let mut failed = Vec::new();
+        // 先渲染全部文件名（模板错误在下载前暴露）。
+        let mut stems = Vec::with_capacity(detail.tracks.len());
         for track in &detail.tracks {
             let stem = match naming.name_template.as_deref() {
                 Some(tmpl) => PathBuf::from(render_stem(&track_template_fields(track), tmpl)?),
                 None => track_output_stem(track),
             };
-            let result = self.download_track_with_fallback(track, quality, &dir.join(stem), overwrite);
-            match result {
-                Ok(downloaded_track) => {
-                    // 打标失败不阻断（音频已落盘），告警后继续。
-                    let tags = track.to_tags();
-                    if let Err(e) = tag_audio_file(
-                        &downloaded_track.path,
-                        &tags,
-                        cover_bytes.as_deref(),
-                        cover_mime,
-                    ) {
-                        logger.warning(&format!(
-                            "tagging failed for track {}: {e}",
-                            track.id
-                        ));
-                    }
-                    downloaded.push(downloaded_track);
+            stems.push(dir.join(stem));
+        }
+        let run_track = |track: &TrackHit, stem: &Path| -> std::result::Result<Downloaded, String> {
+            let downloaded_track = self
+                .download_track_with_fallback(track, quality, stem, overwrite)
+                .map_err(|e| e.to_string())?;
+            // 标签失败不阻断（音频已落盘），告警继续。
+            let tags = track.to_tags();
+            if let Err(e) = tag_audio_file(
+                &downloaded_track.path,
+                &tags,
+                cover_bytes.as_deref(),
+                cover_mime,
+            ) {
+                logger.warning(&format!("tagging failed for track {}: {e}", track.id));
+            }
+            Ok(downloaded_track)
+        };
+        let concurrency = concurrency.max(1) as usize;
+        let results: Vec<std::result::Result<Downloaded, String>> = if concurrency == 1 || detail.tracks.len() <= 1 {
+            detail
+                .tracks
+                .iter()
+                .zip(stems.iter())
+                .map(|(track, stem)| run_track(track, stem))
+                .collect()
+        } else {
+            let slots: std::sync::Mutex<Vec<Option<std::result::Result<Downloaded, String>>>> =
+                std::sync::Mutex::new((0..detail.tracks.len()).map(|_| None).collect());
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = concurrency.min(detail.tracks.len());
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= detail.tracks.len() {
+                            break;
+                        }
+                        let out = run_track(&detail.tracks[i], &stems[i]);
+                        slots.lock().unwrap()[i] = Some(out);
+                    });
                 }
-                Err(e) => failed.push((track.id, e.to_string())),
+            });
+            slots
+                .into_inner()
+                .unwrap()
+                .into_iter()
+                .map(|o| o.expect("every track result is filled"))
+                .collect()
+        };
+        let mut downloaded = Vec::new();
+        let mut failed = Vec::new();
+        for (track, result) in detail.tracks.iter().zip(results) {
+            match result {
+                Ok(downloaded_track) => downloaded.push(downloaded_track),
+                Err(e) => failed.push((track.id, e)),
             }
         }
         Ok(AlbumDownloadReport {

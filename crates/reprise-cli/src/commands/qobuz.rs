@@ -244,6 +244,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
                 overwrite: args.overwrite,
                 embed_cover: !args.no_cover,
                 naming,
+                concurrency: 1,
             },
         }),
         None,

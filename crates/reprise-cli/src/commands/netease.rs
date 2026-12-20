@@ -336,6 +336,7 @@ fn download(
                 allow_lower_quality: args.allow_lower_quality,
                 name_template: args.name_template.clone(),
                 dir_template: args.dir_template.clone(),
+                concurrency: 1,
             },
         }),
         Some(progress),
