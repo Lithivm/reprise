@@ -64,3 +64,4 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 | `MULTI_SOURCE.md` | 多源扩展调研（各源加密机制/可行性） | 新增下载源时 |
 | `COMPARISON.md` | reprised vs hiro vs AppleMusicDecrypt 能力对比 | 了解能力边界与差异时 |
 | `ECOSYSTEM.md` | Apple Music 解密生态调研 + reprised 定位 | 找差异化/借鉴生态时 |
+| `DESIGN.md` | 设计决策：分层/持久化布局/GUI 与 gpui 陷阱/测试策略/未决项 | 改架构或持久化、写 GUI、踩 gpui 坑时 |

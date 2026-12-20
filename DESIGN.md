@@ -1,0 +1,100 @@
+# DESIGN
+
+> 设计决策记录：架构分层、持久化布局、GUI 设计与已知陷阱、测试策略、未决项。
+> 进度与范围见 `TODO.md`；多源调研见 `MULTI_SOURCE.md`。本文只记「为什么这么定」。
+
+## 1. 总体架构
+
+Rust workspace，分层依赖只向下；业务逻辑只写库层，CLI/GUI 都是薄壳：
+
+| crate | 职责 |
+| --- | --- |
+| `reprise-crypto` | 纯计算：Apple 格式、中国平台本地缓存解密、密码学地基 |
+| `reprise-net` | HTTP、下载编排、证书固定、URL 模板、**日志（log.rs）** |
+| `reprise-auth` | ADI、SAP、provisioning、GrandSlam/Store 会话、设备档案 |
+| `reprise-runtime` | 上层编排（CLI/GUI 共用）：run 会话、`orchestrate`、多源、device_admin、tagging、**session 落盘（session.rs）** |
+| `reprise-cli` | 薄壳：参数树、TOML 配置、`--json` 输出契约、语义化退出码 |
+| `reprise-gui` | 薄壳：GPUI 桌面应用（edition 2024） |
+
+双入口共用同一套业务库：
+
+- **CLI**：agent 友好契约——非交互完成全部操作、`--json` 结构化 stdout、日志走 stderr、语义化退出码。
+- **GUI**：窗口化同一流程；登录始终由用户本人完成（GUI 只把终端流程搬进窗口，不代持口令逻辑）。
+
+### GUI 事件流
+
+worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sender` 发 `UiEvent`/`LogRecord` → `render` 里 `try_recv` 排干 → 若有运行中任务 `window.request_animation_frame()` 轮询心跳；空闲不烧 CPU。不用 gpui `Channel`，排干-轮询模型更简单可控。
+
+## 2. 持久化与状态目录
+
+全部明文 JSON，集中在 `--state` 目录（CLI 默认 `state/`，CWD 相对）：
+
+| 数据 | 落盘位置 | 写入时机 |
+| --- | --- | --- |
+| Apple 运行会话 | `session_out` 指定路径（hiro 兼容） | 登录成功 |
+| GrandSlam 商店会话 | `<store_state>/store.json` | 登录/刷新 |
+| 设备档案 | 设备目录：`device.json` / `identity.json` / `store-identity.json` / `adi*.pb` | provision / device_admin |
+| Qobuz 会话 | `<state>/qobuz.json` | 登录成功 |
+| 网易云会话 | `<state>/netease.json`（MUSIC_U 等 cookie） | 扫码/手机登录成功 |
+| 配置 | `reprise.toml`（CWD；`[gui]` 段为 GUI 私有，CLI 跳过校验） | 设置页保存 |
+| 下载产物 | `--out` 目录 | 下载完成 |
+
+- **原子写**：所有会话/配置落盘走 `reprise_runtime::session::atomic_write_text`（同目录 temp + rename，对照 hiro 的 `tempfile.mkstemp` + `os.replace`），避免崩溃或双进程（GUI+CLI）写坏半截文件。
+- **SQLite：现在不引入**。数据低频写、整文件读写、无查询负载；JSON 人眼可审计，与 fixture/向量对照文化一致。
+- **SQLite 触发条件**（到了再引 `rusqlite` bundled，缓存/索引/历史进 DB，凭据留 JSON 或届时一并迁移）：
+  1. 本地缓存索引（封面/歌词/元数据）
+  2. 下载历史/队列持久化
+  3. 大文件断点续传状态
+  4. 多进程并发写同一 state 目录成为常态
+
+## 3. GUI 设计（reprise-gui）
+
+### 模块布局
+
+| 文件 | 职责 |
+| --- | --- |
+| `main.rs` | 全局状态根 `RepriseApp`：Tab/QueueItem/ModalState/AccountState/UiEvent、`spawn_worker`、主题 Palette |
+| `view_download.rs` | 搜索 + 源 chips + 跨源分组卡片 + 居中模态（临时音质链、并发下拉） |
+| `view_queue.rs` | 横排卡片：进度条、自适应速度、完成打开位置、失败重试 |
+| `view_account.rs` | 三源可展开卡：Apple 邮箱/密码/2FA、Qobuz 账密、网易云窗内二维码轮询；测试连接 |
+| `view_logs.rs` | 日志列表（ring 500）+ 清空；按级别着色 |
+| `view_settings.rs` | 草稿表单（editing）→ 保存 `reprise.toml` |
+| `icons.rs` | Heroicons outline（MIT）24×24 inline SVG，`icon(name, color, size)` |
+| `i18n.rs` | `Lang::{Zh,En}` + `t()`；未知 key 返回空串 |
+| `settings.rs` | `reprise.toml` 读写：标准键进 `[defaults]`，GUI 私有进 `[gui]`，保留未知段 |
+| `search_input.rs` | 移植 gpui 示例 `examples/input.rs`（Apache-2.0，截断至 TextInput impl） |
+
+### 视觉系统
+
+- **Palette**：dark/light 两套；`system` 暂回退 dark。
+- **图标**：Heroicons inline `svg().data()`（无运行时文件依赖）；**动作按钮纯图标，状态文字保持文字**；导航 tab 图标+文字。
+- **gpui 陷阱**：`Svg` 仅当设了 `text_color` 才绘制（svg.rs paint 的 gate）→ 图标必须 `.text_color()`，文档内 `stroke="currentColor"` 由该色接管。
+
+### gpui 0.3 已知陷阱（踩坑记录）
+
+1. **`on_click` 管线在本环境不可靠**（down 记 pending → up 派发不触发）→ 全部动作改 `on_mouse_down(Left, …)`。
+2. **鼠标监听不自动重绘** → 根 div 统一 `on_mouse_down` 里 `cx.notify()`，覆盖所有按钮的状态变更。
+3. **Svg 无 `text_color` 不绘制**（见上）。
+4. **滚动**：`StatefulInteractiveElement`（含 `overflow_y_scroll`）只对 `Stateful<E>`/`Img` 实现，普通 `Div` 没有 → 结果页用分组卡片而非滚动列表；要滚动需包 `Stateful`。
+5. **bat 脚本必须 ASCII + CRLF**，中文注释 + LF 会被 cmd 打碎。
+6. **构建前置**：gnu 工具链 `cargo +stable-x86_64-pc-windows-gnu`；`GPUI_FXC_PATH` 指向 Windows SDK `fxc.exe`；PATH 含 WinLibs mingw64（`windres`+`gcc`）。见 `scripts/dev-gui.bat`。
+
+## 4. 测试策略（三层）
+
+| 层 | 工具 | 验证什么 |
+| --- | --- | --- |
+| 业务逻辑 | `cargo test` | runtime/net/crypto 行为与对照向量（fixture 入库，不依赖 Python） |
+| 视图状态机 | gpui `TestAppContext`（headless、进程内、无窗口） | tab 切换、入队、设置保存等状态迁移（待建） |
+| 视觉冒烟 | Windows `PrintWindow`（PW_RENDERFULLCONTENT）窗口快照 | 排版目检；不截桌面、不引像素 diff 进 CI（主题/动画/字体渲染会抖） |
+
+OS 级 SendInput 自动化只用于一次性排障，不固化为测试。
+
+## 5. 未决项
+
+- 结果页滚动（需包 `Stateful`）。
+- 音质链拖拽排序（现为 ◀▶ 按钮）。
+- 密码输入框掩码。
+- 封面为占位块（`SearchHit` 无 artwork 字段）。
+- `system` 主题回退 dark；light 主题 logo 可读性。
+- Apple 入队需已登录会话（`RunOptions` 无 `Default`）。
+- 日志级别过滤下拉（log.rs 已暴露 `LogRecord.level`，GUI 着色已做）。
