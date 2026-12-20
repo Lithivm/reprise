@@ -115,15 +115,7 @@ impl RepriseApp {
                         "account_netease",
                     ][idx]))),
             )
-            .child(widgets::badge(
-                if logged_in {
-                    pal.accent_soft
-                } else {
-                    pal.card_hover
-                },
-                badge_fg,
-                badge_text,
-            ))
+            .child(widgets::badge(pal.card_hover, badge_fg, badge_text))
             .child(icon(
                 if expanded {
                     "chevron-down"
@@ -148,7 +140,7 @@ impl RepriseApp {
                 div()
                     .rounded_md()
                     .p(px(10.0))
-                    .bg(rgb(if ok { pal.accent_soft } else { pal.danger_bg }))
+                    .bg(rgb(if ok { pal.card_hover } else { pal.danger_bg }))
                     .text_sm()
                     .text_color(rgb(color))
                     .child(SharedString::from(text)),

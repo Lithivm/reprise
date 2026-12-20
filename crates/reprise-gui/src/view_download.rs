@@ -153,8 +153,8 @@ impl RepriseApp {
                         .child(self.t("search_results")),
                 )
                 .child(widgets::badge(
-                    pal.accent_soft,
-                    pal.accent_text,
+                    pal.card_hover,
+                    pal.muted,
                     groups.len().to_string(),
                 )),
         );
@@ -226,8 +226,8 @@ impl RepriseApp {
                     ),
             )
             .child(widgets::badge(
-                pal.accent_soft,
-                pal.accent_text,
+                pal.card_hover,
+                pal.muted,
                 format!("{providers} {}", self.t("source_count")),
             ))
             .child(icon(
@@ -387,8 +387,8 @@ impl RepriseApp {
                     .min_w_0()
                     .gap_1()
                     .child(widgets::badge(
-                        pal.accent_soft,
-                        pal.accent_text,
+                        pal.card_hover,
+                        pal.muted,
                         widgets::source_name(self, source),
                     ))
                     .child(

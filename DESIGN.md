@@ -67,7 +67,7 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 
 ### 视觉系统
 
-- **Palette**：深色和浅色共享墨绿／薄荷色语义；`system` 使用窗口外观，随系统切换，并同步输入框颜色。
+- **Palette**：浅色与深色分别采用 IntelliJ IDEA 的 [Islands Light](https://github.com/JetBrains/intellij-community/blob/master/platform/platform-resources/src/themes/islands/ManyIslandsLight.theme.json) 和 [Dark](https://github.com/JetBrains/intellij-community/blob/master/platform/platform-resources/src/themes/expUI/expUI_dark.theme.json) 色值；背景与普通控件以中性灰为主，蓝色用于操作、选中与焦点。`system` 随窗口外观切换，并同步输入框颜色。
 - **布局**：侧栏固定，页面头部与主操作可见，长内容在各页独立滚动。搜索卡片宽窗双列、窄窗单列；展开只影响所在列。模态独立滚动，可点遮罩或按 `Esc` 关闭。
 - **图标**：Heroicons inline `svg().data()`（无运行时文件依赖）；**动作按钮纯图标，状态文字保持文字**；导航 tab 图标+文字。
 - **gpui 陷阱**：`Svg` 仅当设了 `text_color` 才绘制（svg.rs paint 的 gate）→ 图标必须 `.text_color()`，文档内 `stroke="currentColor"` 由该色接管。

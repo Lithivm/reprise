@@ -70,11 +70,11 @@ pub fn cover(pal: Palette, symbol: &'static str, edge: f32) -> Div {
         .size(px(edge))
         .flex_shrink_0()
         .rounded_lg()
-        .bg(rgb(pal.accent_soft))
+        .bg(rgb(pal.card_hover))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(symbol, pal.accent_text, edge * 0.47))
+        .child(icon(symbol, pal.muted, edge * 0.47))
 }
 
 pub fn badge(bg: u32, fg: u32, label: impl Into<SharedString>) -> Div {
@@ -233,11 +233,11 @@ pub fn chip(
         .py(px(5.0))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if active { pal.accent_text } else { pal.border }))
+        .border_color(rgb(pal.border))
         .text_sm()
         .cursor_pointer()
         .bg(rgb(if active { pal.accent_soft } else { pal.card }))
-        .text_color(rgb(if active { pal.accent_text } else { pal.muted }))
+        .text_color(rgb(if active { pal.fg } else { pal.muted }))
         .when(active, |el| el.child(icon("check", pal.accent_text, 12.0)))
         .child(label.into())
         .hover(move |s| {
@@ -345,7 +345,7 @@ pub fn chain_editor<T: 'static>(
                 .px(px(4.0))
                 .rounded_sm()
                 .cursor_pointer()
-                .text_color(rgb(pal.accent_fg))
+                .text_color(rgb(pal.muted))
                 .child(SharedString::from("×"));
             let mut el = el;
             // 子按钮不触发父级拖拽：点击即移除。
@@ -363,8 +363,8 @@ pub fn chain_editor<T: 'static>(
             owner,
             from: i,
             label: q.clone().into(),
-            bg: pal.accent,
-            fg: pal.accent_fg,
+            bg: pal.card_hover,
+            fg: pal.fg,
         };
         let drop_edit = on_edit.clone();
         let cap = div()
@@ -377,8 +377,8 @@ pub fn chain_editor<T: 'static>(
             .pr(px(6.0))
             .py(px(3.0))
             .rounded_full()
-            .bg(rgb(pal.accent))
-            .text_color(rgb(pal.accent_fg))
+            .bg(rgb(pal.card_hover))
+            .text_color(rgb(pal.fg))
             .text_sm()
             .cursor_move()
             .child(SharedString::from(q.clone()))

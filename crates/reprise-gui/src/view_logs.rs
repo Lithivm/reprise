@@ -121,7 +121,7 @@ impl RepriseApp {
                             Level::Error | Level::Critical => pal.danger,
                             Level::Warning => pal.warn,
                             Level::Debug => pal.muted,
-                            Level::Info => pal.accent_text,
+                            Level::Info => pal.fg,
                         };
                         div()
                             .flex()
