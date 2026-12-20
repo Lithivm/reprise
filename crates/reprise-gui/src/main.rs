@@ -235,8 +235,6 @@ pub struct RepriseApp {
     /// 设置页字符串字段的编辑实体（保存时读回 editing）。
     pub edit_out: Entity<TextInput>,
     pub edit_proxy: Entity<TextInput>,
-    pub edit_name_tpl: Entity<TextInput>,
-    pub edit_dir_tpl: Entity<TextInput>,
     /// 日志缓冲（ring，最多 500 行）。
     pub logs: Vec<reprise_net::log::LogRecord>,
     pub log_filter: view_logs::LogFilter,
@@ -286,16 +284,6 @@ impl RepriseApp {
                 t.set_content(&settings.proxy);
                 t
             }),
-            edit_name_tpl: cx.new(|cx| {
-                let mut t = TextInput::new(cx);
-                t.set_content(&settings.name_template);
-                t
-            }),
-            edit_dir_tpl: cx.new(|cx| {
-                let mut t = TextInput::new(cx);
-                t.set_content(&settings.dir_template);
-                t
-            }),
             logs: Vec::new(),
             log_filter: view_logs::LogFilter::All,
             modal: None,
@@ -316,12 +304,7 @@ impl RepriseApp {
             open_drop: None,
         };
         app.refresh_input_styles(cx);
-        for field in [
-            &app.edit_out,
-            &app.edit_proxy,
-            &app.edit_name_tpl,
-            &app.edit_dir_tpl,
-        ] {
+        for field in [&app.edit_out, &app.edit_proxy] {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -349,8 +332,6 @@ impl RepriseApp {
         for (entity, is_masked) in [
             (self.edit_out.clone(), false),
             (self.edit_proxy.clone(), false),
-            (self.edit_name_tpl.clone(), false),
-            (self.edit_dir_tpl.clone(), false),
             (self.acct.apple_email.clone(), false),
             (self.acct.apple_pwd.clone(), true),
             (self.acct.apple_2fa.clone(), false),

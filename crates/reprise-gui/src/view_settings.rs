@@ -1,5 +1,5 @@
 //! 设置页：草稿（`editing`）表单，保存写回同一份 `reprise.toml`（合并保留 CLI 键）。
-//! 主题/语言/并发/输出目录/每供应商质量链/模板/cover/lyrics/代理。
+//! 主题/语言/并发/输出目录/每供应商质量链/cover/lyrics/代理。
 
 use std::path::Path;
 
@@ -94,8 +94,6 @@ impl RepriseApp {
         let files = self
             .settings_group("files_group", "files_hint")
             .child(out_row)
-            .child(self.row_field(self.t("name_tpl"), &self.edit_name_tpl))
-            .child(self.row_field(self.t("dir_tpl"), &self.edit_dir_tpl))
             .child(
                 div()
                     .flex()
@@ -223,8 +221,6 @@ impl RepriseApp {
         let mut draft = self.editing.clone();
         draft.out_dir = self.edit_out.read(cx).content();
         draft.proxy = self.edit_proxy.read(cx).content();
-        draft.name_template = self.edit_name_tpl.read(cx).content();
-        draft.dir_template = self.edit_dir_tpl.read(cx).content();
         draft
     }
 
