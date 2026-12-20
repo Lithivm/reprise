@@ -77,7 +77,7 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 3. **Svg 无 `text_color` 不绘制**（见上）。
 4. **滚动**：`StatefulInteractiveElement`（含 `overflow_y_scroll`）只对 `Stateful<E>`/`Img` 实现，普通 `Div` 没有 → 结果页用分组卡片而非滚动列表；要滚动需包 `Stateful`。
 5. **bat 脚本必须 ASCII + CRLF**，中文注释 + LF 会被 cmd 打碎。
-6. **构建前置**：gnu 工具链 `cargo +stable-x86_64-pc-windows-gnu`；`GPUI_FXC_PATH` 指向 Windows SDK `fxc.exe`；PATH 含 WinLibs mingw64（`windres`+`gcc`）。见 `scripts/dev-gui.bat`。
+6. **构建前置**：`rust-toolchain.toml` 钉 gnu 工具链；`GPUI_FXC_PATH` 指向 Windows SDK `fxc.exe`；PATH 含 WinLibs mingw64（`windres`+`gcc`）。一次性配置用 `scripts/setup-env.ps1`（自动探测并写入用户环境），之后直接 `cargo`；双击根目录 `gui.bat` 做增量 release → `dist\reprise-gui.exe` → 从仓库根启动。
 
 ## 4. 测试策略（三层）
 

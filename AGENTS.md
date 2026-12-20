@@ -54,7 +54,8 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 
 ## 构建
 
-- 本机无 MSVC/VS Build Tools：用 gnu 工具链 `cargo +stable-x86_64-pc-windows-gnu`（`rust-mingw` 自带 MinGW 链接器）；默认 `stable-msvc` 因缺 MSVC `link.exe` 无法链接。
+- 本机无 MSVC/VS Build Tools：`rust-toolchain.toml` 已钉 `stable-x86_64-pc-windows-gnu`（`rust-mingw` 自带 MinGW 链接器），根目录直接 `cargo build/run/test` 即可；默认 `stable-msvc` 因缺 MSVC `link.exe` 无法链接。
+- GUI 机器级前置（`GPUI_FXC_PATH`、WinLibs mingw64 的 `windres`/`gcc` 在 PATH）：首次跑 `powershell -ExecutionPolicy Bypass -File scripts/setup-env.ps1` 持久化到用户环境。根目录 `gui.bat` = 增量 release 构建 → 更新 `dist\reprise-gui.exe` → 从仓库根启动（GUI 的 state/配置/下载目录按 cwd 解析）。
 
 ## 文档索引
 
