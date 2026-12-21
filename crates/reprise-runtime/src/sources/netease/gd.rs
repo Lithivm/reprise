@@ -6,10 +6,11 @@
 //! （MIT）的公共镜像层：只做「歌曲 id → 公开音频直链」，不携带任何账号 Cookie。
 //!
 //! 仅取流走本模块；搜索/歌单/专辑/歌词/封面仍由官方匿名 eapi 提供。
-//! 接口限流：10 秒内 ≤5 次、1 分钟内 ≤10 次（429 超额 / 503 繁忙），
-//! 故请求串行化并保留最小间隔、失败退避重试；直链短缓存（默认 360s）。
+//! 接口限流：10 秒内 ≤5 次、1 分钟内 ≤10 次（429 超额 / 503 繁忙）。
+//! 客户端主动配合：串行滑动窗口双限流（严格遵守上述两个窗口）+ 请求最小间隔平滑，
+//! 429/503 按 `Retry-After`（无则线性退避 2s/4s）重试最多 3 次；直链短缓存（默认 360s）。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, VecDeque, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,9 +33,15 @@ const GD_ORIGIN: &str = "https://music.gdstudio.xyz";
 
 /// 直链缓存 TTL（参照公开镜像实现：直链有有效期，缓存几分钟）。
 const CACHE_TTL: Duration = Duration::from_secs(360);
-/// 请求最小间隔（限流 10s ≤5 次 → 1.2s 留余量）。
+/// 在窗口限流之上的最小请求间隔（平滑突发，留余量）。
 const MIN_INTERVAL: Duration = Duration::from_millis(1200);
-/// 429/503 退避基数（线性：2s、4s）与最多尝试次数。
+/// GD 公布的限流窗口：10 秒内 ≤5 次。
+const SHORT_WINDOW: Duration = Duration::from_secs(10);
+const SHORT_MAX: usize = 5;
+/// GD 公布的限流窗口：1 分钟内 ≤10 次（最严格，平均 6 秒一次）。
+const LONG_WINDOW: Duration = Duration::from_secs(60);
+const LONG_MAX: usize = 10;
+/// 429/503 退避基数（线性：2s、4s；响应带 Retry-After 时优先）与最多尝试次数。
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_ATTEMPTS: u32 = 3;
 
@@ -128,31 +135,58 @@ pub fn parse_response(id: u64, body: &Value) -> Option<SongUrl> {
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    span: Duration,
+    max: usize,
+}
+
+/// 滑动窗口限流器状态。
+struct Gate {
+    recent: VecDeque<Instant>,
+    last: Option<Instant>,
+    min_interval: Duration,
+    short: Window,
+    long: Window,
+}
+
+impl Gate {
+    fn new(min_interval: Duration, short: Window, long: Window) -> Self {
+        Self {
+            recent: VecDeque::new(),
+            last: None,
+            min_interval,
+            short,
+            long,
+        }
+    }
+}
+
+/// 读取 429/503 响应里的 `Retry-After`（秒数形式）。
+fn parse_retry_after(headers: &[(String, String)]) -> Option<Duration> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
 /// GD Studio 公共解析客户端（可克隆共享；内部节流 + 短缓存）。
 #[derive(Clone)]
 pub struct GdStudioClient {
     http: Arc<dyn HttpAll>,
-    gate: Arc<Mutex<Instant>>,
+    gate: Arc<Mutex<Gate>>,
     cache: Arc<Mutex<HashMap<(u64, u16), (Instant, SongUrl)>>>,
-    min_interval: Duration,
     retry_delay: Duration,
     cache_ttl: Duration,
 }
 
 impl GdStudioClient {
     pub fn new(http: Arc<dyn HttpAll>) -> Self {
-        Self {
-            http,
-            gate: Arc::new(Mutex::new(Instant::now() - MIN_INTERVAL)),
-            cache: Arc::new(Mutex::new(HashMap::new())),
-            min_interval: MIN_INTERVAL,
-            retry_delay: RETRY_DELAY,
-            cache_ttl: CACHE_TTL,
-        }
+        Self::with_timing(http, MIN_INTERVAL, RETRY_DELAY, CACHE_TTL)
     }
 
     /// 测试/调优用：覆盖节流与缓存参数。
-    #[cfg(test)]
     fn with_timing(
         http: Arc<dyn HttpAll>,
         min_interval: Duration,
@@ -161,9 +195,18 @@ impl GdStudioClient {
     ) -> Self {
         Self {
             http,
-            gate: Arc::new(Mutex::new(Instant::now() - min_interval)),
+            gate: Arc::new(Mutex::new(Gate::new(
+                min_interval,
+                Window {
+                    span: SHORT_WINDOW,
+                    max: SHORT_MAX,
+                },
+                Window {
+                    span: LONG_WINDOW,
+                    max: LONG_MAX,
+                },
+            ))),
             cache: Arc::new(Mutex::new(HashMap::new())),
-            min_interval,
             retry_delay,
             cache_ttl,
         }
@@ -177,14 +220,55 @@ impl GdStudioClient {
             .map(|(_, song)| song.clone())
     }
 
-    /// 串行化并保证与上次请求至少间隔 `min_interval`。
+    /// 串行化请求：满足两个滑动窗口（10s≤5、60s≤10）与最小间隔后才放行。
     fn wait_gate(&self) {
-        let mut last = self.gate.lock().expect("gd gate lock");
-        let elapsed = last.elapsed();
-        if elapsed < self.min_interval {
-            std::thread::sleep(self.min_interval - elapsed);
+        let mut gate = self.gate.lock().expect("gd gate lock");
+        loop {
+            let now = Instant::now();
+            let long_span = gate.long.span;
+            gate.recent.retain(|t| now.duration_since(*t) < long_span);
+            if let Some(last) = gate.last {
+                let elapsed = now.duration_since(last);
+                if elapsed < gate.min_interval {
+                    let wait = gate.min_interval - elapsed;
+                    drop(gate);
+                    std::thread::sleep(wait);
+                    gate = self.gate.lock().expect("gd gate lock");
+                    continue;
+                }
+            }
+            let short_span = gate.short.span;
+            let short_count = gate
+                .recent
+                .iter()
+                .filter(|t| now.duration_since(**t) < short_span)
+                .count();
+            let mut wait: Option<Duration> = None;
+            if short_count >= gate.short.max {
+                if let Some(oldest) = gate
+                    .recent
+                    .iter()
+                    .find(|t| now.duration_since(**t) < short_span)
+                {
+                    wait = Some(short_span.saturating_sub(now.duration_since(*oldest)));
+                }
+            }
+            if gate.recent.len() >= gate.long.max {
+                if let Some(oldest) = gate.recent.front() {
+                    let w = long_span.saturating_sub(now.duration_since(*oldest));
+                    wait = Some(wait.map_or(w, |cur| cur.max(w)));
+                }
+            }
+            if let Some(wait) = wait {
+                drop(gate);
+                std::thread::sleep(wait.max(Duration::from_millis(5)));
+                gate = self.gate.lock().expect("gd gate lock");
+                continue;
+            }
+            gate.recent.push_back(now);
+            gate.last = Some(now);
+            return;
         }
-        *last = Instant::now();
     }
 
     /// 解析 `id` 的下载直链。GD 没有可用源时返回 `Ok(None)`。
@@ -219,11 +303,14 @@ impl GdStudioClient {
                     return Ok(song);
                 }
                 status @ (429 | 503) if attempt < MAX_ATTEMPTS => {
+                    let wait = parse_retry_after(&response.headers)
+                        .unwrap_or_else(|| self.retry_delay * attempt);
                     reprise_net::log::get_logger("netease").debug(&format!(
-                        "GD Studio API throttled/busy (HTTP {status}); retry {attempt}"
+                        "GD Studio API throttled/busy (HTTP {status}); wait {} ms, retry {attempt}",
+                        wait.as_millis()
                     ));
-                    if !self.retry_delay.is_zero() {
-                        std::thread::sleep(self.retry_delay * attempt);
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
                     }
                 }
                 status => {
@@ -398,6 +485,44 @@ mod tests {
         let song = c.resolve(5, Level::Exhigh).unwrap().unwrap();
         assert_eq!(song.level.as_deref(), Some("exhigh"));
         assert_eq!(mock.calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn window_limit_spaces_bursts() {
+        let mock = Mock::new(r#"{"url":"https://cdn.example/a.mp3","br":320,"size":500}"#);
+        let c = client(mock.clone());
+        {
+            let mut gate = c.gate.lock().unwrap();
+            gate.min_interval = Duration::ZERO;
+            gate.short = Window {
+                span: Duration::from_millis(80),
+                max: 2,
+            };
+            gate.long = Window {
+                span: Duration::from_secs(5),
+                max: 100,
+            };
+        }
+        let started = Instant::now();
+        for id in 1..=3 {
+            c.resolve(id, Level::Exhigh).unwrap().unwrap();
+        }
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 3);
+        // 第 3 次触发短窗口（80ms 内最多 2 次）：应等待剩余窗口而非直接发出。
+        assert!(
+            started.elapsed() >= Duration::from_millis(70),
+            "elapsed {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn parses_retry_after() {
+        let headers = vec![("Retry-After".to_owned(), " 3 ".to_owned())];
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(3)));
+        let bad = vec![("Retry-After".to_owned(), "soon".to_owned())];
+        assert_eq!(parse_retry_after(&bad), None);
+        assert_eq!(parse_retry_after(&[]), None);
     }
 
     #[test]
