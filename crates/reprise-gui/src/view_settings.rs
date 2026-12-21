@@ -30,6 +30,7 @@ impl RepriseApp {
             .first()
             .cloned()
             .unwrap_or_else(|| "best".into());
+        let netease_source = self.editing.netease_source.clone();
         let appearance = self
             .settings_group("appearance_group", "appearance_hint")
             .child(
@@ -140,7 +141,14 @@ impl RepriseApp {
                 &["best", "hires", "cd", "mp3"],
                 &qobuz,
             ))
-            .child(self.chain_section(cx, 2, Source::Netease));
+            .child(self.chain_section(cx, 2, Source::Netease))
+            .child(self.dropdown(
+                cx,
+                "set_netease_source",
+                self.t("netease_source_group"),
+                &["auto", "official", "gd"],
+                &netease_source,
+            ));
         let devices = self
             .settings_group("devices_group", "devices_hint")
             .child(self.apple_devices_body(cx));
@@ -324,6 +332,9 @@ impl RepriseApp {
             ("set_lang", "zh") => "简体中文",
             ("set_lang", "en") => "English",
             ("set_qobuz_quality", value) => quality_label(value),
+            ("set_netease_source", "auto") => self.t("netease_source_auto"),
+            ("set_netease_source", "official") => self.t("netease_source_official"),
+            ("set_netease_source", "gd") => self.t("netease_source_gd"),
             (_, value) => value,
         }
         .to_owned()
@@ -430,6 +441,7 @@ fn apply_dropdown(this: &mut RepriseApp, id: &str, opt: &str) {
         "set_conc" => this.editing.concurrency = opt.parse().unwrap_or(4),
         "set_song_conc" => this.editing.song_concurrency = opt.parse().unwrap_or(1),
         "set_qobuz_quality" => this.editing.chain_qobuz = vec![opt.to_owned()],
+        "set_netease_source" => this.editing.netease_source = opt.to_owned(),
         _ => {}
     }
 }
