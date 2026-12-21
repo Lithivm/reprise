@@ -4284,6 +4284,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "qrcode",
+ "raw-window-handle",
  "reprise-net",
  "reprise-runtime",
  "rfd",
@@ -4291,6 +4292,7 @@ dependencies = [
  "serde_json",
  "toml 0.8.23",
  "unicode-segmentation",
+ "windows 0.62.2",
  "winres",
 ]
 
