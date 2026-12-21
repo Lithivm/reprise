@@ -7,8 +7,8 @@
 //! 登录一律用户亲自操作（agent 不经手密码）。
 
 use gpui::{
-    Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div, prelude::*, px,
-    rgb, rgba,
+    ClipboardItem, Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div,
+    prelude::*, px, rgb, rgba,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -167,15 +167,42 @@ impl RepriseApp {
                 _ => (pal.danger, pal.danger_bg),
             };
             let text = self.acct_msg_text(&msg);
-            card = card.child(
-                div()
-                    .rounded_md()
-                    .p(px(10.0))
-                    .bg(rgb(bg))
-                    .text_sm()
-                    .text_color(rgb(color))
-                    .child(SharedString::from(text)),
-            );
+            let is_error = matches!(msg.kind, AcctMsgKind::LoginFail | AcctMsgKind::TestFail);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .rounded_md()
+                .p(px(10.0))
+                .bg(rgb(bg))
+                .text_sm()
+                .text_color(rgb(color))
+                .child(div().flex_1().min_w_0().child(SharedString::from(text.clone())));
+            if is_error {
+                let key = format!("acct-error-{idx}");
+                let copied = self.copied_error.as_deref() == Some(key.as_str());
+                let label = if copied {
+                    self.t("error_copied")
+                } else {
+                    self.t("copy_error")
+                };
+                let copy_text = text.clone();
+                let key_for_click = key.clone();
+                row = row.child(widgets::chip(
+                    ("acct-error-copy", idx),
+                    label,
+                    false,
+                    pal,
+                    cx,
+                    move |this, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        this.copied_error = Some(key_for_click.clone());
+                        cx.notify();
+                    },
+                ));
+            }
+            card = card.child(row);
         }
 
         if expanded {
@@ -308,10 +335,35 @@ impl RepriseApp {
         let pal = self.pal();
         let field = self.field(&self.acct.apple_2fa, self.t("two_fa"));
         let error = if self.acct.apple_otp_error {
+            let key = "acct-error-2fa";
+            let copied = self.copied_error.as_deref() == Some(key);
+            let label = if copied {
+                self.t("error_copied")
+            } else {
+                self.t("copy_error")
+            };
+            let text = self.t("two_fa_invalid").to_owned();
+            let copy_text = text.clone();
             div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
                 .text_sm()
                 .text_color(rgb(pal.danger))
-                .child(self.t("two_fa_invalid"))
+                .child(text)
+                .child(widgets::chip(
+                    "acct-error-2fa-copy",
+                    label,
+                    false,
+                    pal,
+                    cx,
+                    move |this, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        this.copied_error = Some(key.to_owned());
+                        cx.notify();
+                    },
+                ))
         } else {
             div()
         };

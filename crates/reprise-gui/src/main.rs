@@ -288,6 +288,10 @@ pub struct RepriseApp {
     pub editing: Settings,
     /// 设置保存结果（Some(true)=已保存 / Some(false)=失败），用于界面反馈。
     pub settings_saved: Option<bool>,
+    /// 设置保存失败的具体错误（供显示与复制）。
+    pub settings_save_error: Option<String>,
+    /// 最近一次点击「复制错误」的按钮 key（用于按钮显示「已复制」反馈）。
+    pub copied_error: Option<String>,
     /// 原生目录选择器打开中（保持动画帧以轮询结果）。
     pub picking_dir: bool,
     /// 设置页字符串字段的编辑实体（保存时读回 editing）。
@@ -363,6 +367,8 @@ impl RepriseApp {
             settings: settings.clone(),
             editing: settings.clone(),
             settings_saved: None,
+            settings_save_error: None,
+            copied_error: None,
             picking_dir: false,
             edit_out: cx.new(|cx| {
                 let mut t = TextInput::new(cx);

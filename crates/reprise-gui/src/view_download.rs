@@ -1,6 +1,7 @@
 //! 下载页：跨源搜索、分列结果与下载设置弹窗。
 
 use gpui::{
+    ClipboardItem,
     AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, div, prelude::*, px, rgb, rgba,
 };
 use reprise_runtime::sources::{
@@ -155,18 +156,46 @@ impl RepriseApp {
         let pal = self.pal();
         let groups = group_hits(&self.results);
         let mut area = div().flex().flex_col().gap_3().pb(px(12.0));
-        for result in &self.results {
+        for (index, result) in self.results.iter().enumerate() {
             if let Some(error) = &result.error {
+                let text = format!("{} · {error}", widgets::source_name(self, result.source));
+                let key = format!("search-error-{index}");
+                let copied = self.copied_error.as_deref() == Some(key.as_str());
+                let label = if copied {
+                    self.t("error_copied")
+                } else {
+                    self.t("copy_error")
+                };
+                let copy_text = text.clone();
+                let key_for_click = key.clone();
+                let copy = widgets::chip(
+                    ("search-error-copy", index),
+                    label,
+                    false,
+                    pal,
+                    cx,
+                    move |this, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        this.copied_error = Some(key_for_click.clone());
+                        cx.notify();
+                    },
+                );
                 area = area.child(
                     widgets::panel(pal)
                         .bg(rgb(pal.danger_bg))
                         .p(px(12.0))
-                        .text_sm()
-                        .text_color(rgb(pal.danger))
-                        .child(format!(
-                            "{} · {error}",
-                            widgets::source_name(self, result.source)
-                        )),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(rgb(pal.danger))
+                                .child(text),
+                        )
+                        .child(copy),
                 );
             }
         }

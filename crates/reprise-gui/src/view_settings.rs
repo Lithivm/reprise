@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui::{Context, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{ClipboardItem, Context, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
@@ -164,10 +164,51 @@ impl RepriseApp {
             |this, _, cx| this.save_settings(cx),
         );
         let (status, color) = match self.settings_saved {
-            Some(true) if self.settings_draft(cx) == self.settings => (self.t("saved"), pal.ok),
-            Some(false) => (self.t("save_failed"), pal.danger),
-            _ => (self.t("settings_save_hint"), pal.muted),
+            Some(true) if self.settings_draft(cx) == self.settings => (self.t("saved").to_owned(), pal.ok),
+            Some(false) => (
+                match self.settings_save_error.as_deref() {
+                    Some(error) if !error.is_empty() => {
+                        format!("{}: {error}", self.t("save_failed"))
+                    }
+                    _ => self.t("save_failed").to_owned(),
+                },
+                pal.danger,
+            ),
+            _ => (self.t("settings_save_hint").to_owned(), pal.muted),
         };
+        let mut status_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(4.0))
+            .text_sm()
+            .text_color(rgb(color))
+            .child(status);
+        if self.settings_saved == Some(false) {
+            let key = "settings-save-error";
+            let copied = self.copied_error.as_deref() == Some(key);
+            let label = if copied {
+                self.t("error_copied")
+            } else {
+                self.t("copy_error")
+            };
+            let copy_text = self
+                .settings_save_error
+                .clone()
+                .unwrap_or_else(|| self.t("save_failed").to_owned());
+            status_row = status_row.child(widgets::chip(
+                "settings-save-error-copy",
+                label,
+                false,
+                pal,
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    this.copied_error = Some("settings-save-error".to_owned());
+                    cx.notify();
+                },
+            ));
+        }
         let footer = widgets::panel(pal)
             .flex()
             .items_center()
@@ -175,13 +216,7 @@ impl RepriseApp {
             .gap_3()
             .p(px(10.0))
             .flex_shrink_0()
-            .child(
-                div()
-                    .px(px(4.0))
-                    .text_sm()
-                    .text_color(rgb(color))
-                    .child(status),
-            )
+            .child(status_row)
             .child(save);
         widgets::page()
             .child(widgets::page_header(
@@ -247,11 +282,17 @@ impl RepriseApp {
             self.editing.out_dir = resolved.clone();
             self.edit_out.update(cx, |t, _| t.set_content(&resolved));
         }
-        let ok = self.editing.save(std::path::Path::new(CONFIG_PATH)).is_ok();
-        self.settings_saved = Some(ok);
-        if ok {
-            self.settings = self.editing.clone();
-            self.refresh_input_styles(cx);
+        match self.editing.save(std::path::Path::new(CONFIG_PATH)) {
+            Ok(()) => {
+                self.settings_save_error = None;
+                self.settings_saved = Some(true);
+                self.settings = self.editing.clone();
+                self.refresh_input_styles(cx);
+            }
+            Err(error) => {
+                self.settings_save_error = Some(error.to_string());
+                self.settings_saved = Some(false);
+            }
         }
     }
 

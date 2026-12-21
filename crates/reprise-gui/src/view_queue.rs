@@ -1,6 +1,6 @@
 //! 队列页：横向状态卡、进度、失败重试与输出位置。
 
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
+use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
 use crate::{ItemStatus, RepriseApp, Tab, fmt_speed, widgets};
 
@@ -236,12 +236,13 @@ impl RepriseApp {
                             .bg(rgb(color)),
                     ),
             );
-        let detail = if failed {
-            item.error.as_ref()
+        let error_text = if failed { item.error.clone() } else { None };
+        let out_path_text = if failed {
+            None
         } else {
-            item.out_paths.first()
+            item.out_paths.first().cloned()
         };
-        widgets::panel(pal)
+        let mut panel = widgets::panel(pal)
             .when(failed, |el| {
                 el.bg(rgb(pal.danger_bg)).border_color(rgb(pal.danger))
             })
@@ -310,15 +311,55 @@ impl RepriseApp {
                 }
                 panel.child(rows)
             })
-            .when_some(detail, |el, text| {
-                el.child(
-                    div()
-                        .text_sm()
-                        .whitespace_normal()
-                        .text_color(rgb(if failed { pal.danger } else { pal.muted }))
-                        .child(text.clone()),
-                )
-            })
+            ;
+        if let Some(text) = error_text {
+            let key = format!("queue-error-{index}");
+            let copied = self.copied_error.as_deref() == Some(key.as_str());
+            let label = if copied {
+                self.t("error_copied")
+            } else {
+                self.t("copy_error")
+            };
+            let copy_text = text.clone();
+            let key_for_click = key.clone();
+            let copy = widgets::chip(
+                ("queue-error-copy", index),
+                label,
+                false,
+                pal,
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    this.copied_error = Some(key_for_click.clone());
+                    cx.notify();
+                },
+            );
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .whitespace_normal()
+                            .text_color(rgb(pal.danger))
+                            .child(text),
+                    )
+                    .child(copy),
+            );
+        } else if let Some(text) = out_path_text {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(rgb(pal.muted))
+                    .child(text),
+            );
+        }
+        panel
     }
 }
 
