@@ -1317,7 +1317,7 @@ impl Render for RepriseApp {
                 div()
                     .px(px(10.0))
                     .pb(px(5.0))
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(rgb(pal.muted))
                     .child(self.t("workspace")),
             );

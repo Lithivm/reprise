@@ -34,31 +34,31 @@ impl Palette {
         let mut palette = Self::resolve(mode, appearance);
         let (surfaces, colors) = match (family, dark, mode) {
             ("jetbrains", false, _) => (
-                [0xf7f8fa, 0xebecf0, 0xffffff, 0xf0f1f2, 0xd3d5db],
+                [0xf7f8fa, 0xebecf0, 0xffffff, 0xf0f1f2, 0x85878a],
                 [0x27282e, 0x5a5d6b, 0x3574f0, 0xffffff, 0xedf3ff, 0x315fbd],
             ),
             ("jetbrains-islands", true, _) => (
-                [0x26282c, 0x26282c, 0x191a1c, 0x303239, 0x40434a],
+                [0x26282c, 0x26282c, 0x191a1c, 0x303239, 0x6f7277],
                 [0xd1d3d9, 0x9fa2a8, 0x3871e1, 0xffffff, 0x233558, 0x8bb2ff],
             ),
             ("one", true, _) => (
-                [0x282c34, 0x21252b, 0x2c313a, 0x333842, 0x444a56],
+                [0x282c34, 0x21252b, 0x2c313a, 0x333842, 0x767b83],
                 [0xabb2bf, 0xa1a9b6, 0x61afef, 0x21252b, 0x30435a, 0x8ac7fa],
             ),
             ("one", false, _) => (
-                [0xfafafa, 0xeaeaeb, 0xffffff, 0xf0f0f1, 0xd3d3d5],
+                [0xfafafa, 0xeaeaeb, 0xffffff, 0xf0f0f1, 0x858587],
                 [0x383a42, 0x5d606a, 0x4078f2, 0x141a24, 0xe1eafe, 0x315db6],
             ),
             ("ayu", false, _) => (
-                [0xfafafa, 0xf3f4f5, 0xffffff, 0xf0f1f3, 0xd7dbe0],
-                [0x3f4b59, 0x596573, 0xff9940, 0x2a2118, 0xffebd5, 0x85511d],
+                [0xfafafa, 0xf3f4f5, 0xffffff, 0xf0f1f3, 0x8a8c90],
+                [0x3f4b59, 0x596573, 0xc2610a, 0x2a2118, 0xffebd5, 0x85511d],
             ),
             ("ayu", true, "mirage") => (
-                [0x1f2430, 0x171b24, 0x252b38, 0x303746, 0x41495a],
+                [0x1f2430, 0x171b24, 0x252b38, 0x303746, 0x6e7581],
                 [0xcccac2, 0xaab1be, 0xffcc66, 0x24201a, 0x423927, 0xffd88c],
             ),
             ("ayu", true, _) => (
-                [0x0d1017, 0x0b0e14, 0x151a23, 0x1d2430, 0x343d4c],
+                [0x0d1017, 0x0b0e14, 0x151a23, 0x1d2430, 0x606772],
                 [0xbfbdb6, 0x9da7b6, 0xe6b450, 0x211d15, 0x382d1c, 0xf0c773],
             ),
             _ => return palette,
@@ -100,7 +100,7 @@ impl Palette {
                 sidebar: 0xe9eaee,
                 card: 0xffffff,
                 card_hover: 0xf0f1f2,
-                border: 0xd1d3d9,
+                border: 0x848589,
                 fg: 0x27282e,
                 muted: 0x5f6269,
                 accent: 0x3871e1,
@@ -120,7 +120,7 @@ impl Palette {
                 sidebar: 0x2b2d30,
                 card: 0x2b2d30,
                 card_hover: 0x393b40,
-                border: 0x43454a,
+                border: 0x75777a,
                 fg: 0xdfe1e5,
                 muted: 0xb4b8bf,
                 accent: 0x3574f0,
@@ -214,6 +214,84 @@ mod tests {
                 );
             }
             assert!(contrast(pal.accent_fg, pal.accent) >= 3.0, "{theme}");
+        }
+    }
+
+    fn all_palettes() -> Vec<(String, Palette)> {
+        let mut list = vec![
+            ("light".to_owned(), Palette::for_theme("light")),
+            ("dark".to_owned(), Palette::for_theme("dark")),
+        ];
+        for (family, mode) in [
+            ("jetbrains", "light"),
+            ("jetbrains-islands", "dark"),
+            ("one", "light"),
+            ("one", "dark"),
+            ("ayu", "light"),
+            ("ayu", "mirage"),
+            ("ayu", "dark"),
+        ] {
+            list.push((
+                format!("{family}/{mode}"),
+                Palette::preset(family, mode, WindowAppearance::Dark),
+            ));
+        }
+        list
+    }
+
+    #[test]
+    fn all_palettes_meet_contrast_standards() {
+        for (name, pal) in all_palettes() {
+            for (foreground, background) in [
+                (pal.fg, pal.bg),
+                (pal.fg, pal.card),
+                (pal.fg, pal.sidebar),
+                (pal.fg, pal.accent_soft),
+                (pal.muted, pal.bg),
+                (pal.muted, pal.card),
+                (pal.muted, pal.sidebar),
+                (pal.muted, pal.card_hover),
+                (pal.accent_text, pal.bg),
+                (pal.accent_text, pal.card),
+                (pal.accent_text, pal.accent_soft),
+                (pal.accent_text, pal.card_hover),
+                (pal.ok, pal.card),
+                (pal.ok, pal.card_hover),
+                (pal.warn, pal.card),
+                (pal.warn, pal.card_hover),
+                (pal.danger, pal.danger_bg),
+                (pal.danger, pal.card),
+                (pal.danger, pal.card_hover),
+            ] {
+                assert!(
+                    contrast(foreground, background) >= 4.5,
+                    "{name}: #{foreground:06X} on #{background:06X}"
+                );
+            }
+            for surface in [
+                ("card", pal.card),
+                ("bg", pal.bg),
+                ("sidebar", pal.sidebar),
+            ] {
+                assert!(
+                    contrast(pal.border, surface.1) >= 3.0,
+                    "{name}: border #{:06X} on {} #{:06X}",
+                    pal.border,
+                    surface.0,
+                    surface.1
+                );
+                assert!(
+                    contrast(pal.accent, surface.1) >= 3.0,
+                    "{name}: accent #{:06X} on {} #{:06X}",
+                    pal.accent,
+                    surface.0,
+                    surface.1
+                );
+            }
+            assert!(
+                contrast(pal.accent_fg, pal.accent) >= 3.0,
+                "{name}: accent_fg icon on accent"
+            );
         }
     }
 
