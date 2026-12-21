@@ -280,6 +280,15 @@ pub fn is_directory_output(out: Option<&str>) -> bool {
 
 /// hiro `_resolve_batch_output_dir`：集合/批量下载的输出目录。
 pub fn resolve_batch_output_dir(out: Option<&str>) -> Result<PathBuf> {
+    let target = plan_batch_output_dir(out)?;
+    fs::create_dir_all(&target).map_err(|error| {
+        Error::new(format!("create output directory: {error}"))
+    })?;
+    Ok(target)
+}
+
+/// 规划版 [`resolve_batch_output_dir`]：只校验路径，不创建目录（dry-run）。
+pub fn plan_batch_output_dir(out: Option<&str>) -> Result<PathBuf> {
     let target = match out {
         None => PathBuf::from("downloads"),
         Some(raw) => expanduser(raw),
@@ -290,9 +299,6 @@ pub fn resolve_batch_output_dir(out: Option<&str>) -> Result<PathBuf> {
             target.display()
         )));
     }
-    fs::create_dir_all(&target).map_err(|error| {
-        Error::new(format!("create output directory: {error}"))
-    })?;
     Ok(target)
 }
 
@@ -570,6 +576,26 @@ pub fn resolve_single_output(
     kind: &str,
     options: &SingleOutputOptions<'_>,
 ) -> Result<PathBuf> {
+    resolve_single_output_impl(out, adam_id, kind, options, true)
+}
+
+/// 规划版 [`resolve_single_output`]：不创建输出目录（dry-run）。
+pub fn plan_single_output(
+    out: Option<&str>,
+    adam_id: &str,
+    kind: &str,
+    options: &SingleOutputOptions<'_>,
+) -> Result<PathBuf> {
+    resolve_single_output_impl(out, adam_id, kind, options, false)
+}
+
+fn resolve_single_output_impl(
+    out: Option<&str>,
+    adam_id: &str,
+    kind: &str,
+    options: &SingleOutputOptions<'_>,
+    create_dirs: bool,
+) -> Result<PathBuf> {
     let is_default = options.default_dir_layout.unwrap_or(out.is_none());
     let apply_single_subdir = |base: PathBuf| -> Result<PathBuf> {
         if matches!(kind, "music-video" | "music-videos") {
@@ -648,8 +674,10 @@ pub fn resolve_single_output(
         || (options.default_dir_layout == Some(true) && path.extension().is_none());
     if as_dir {
         let target_dir = apply_single_subdir(path)?;
-        fs::create_dir_all(&target_dir)
-            .map_err(|error| Error::new(format!("create output dir: {error}")))?;
+        if create_dirs {
+            fs::create_dir_all(&target_dir)
+                .map_err(|error| Error::new(format!("create output dir: {error}")))?;
+        }
         let name = track_filename(
             adam_id,
             kind,

@@ -278,9 +278,9 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
     if cfg.get("timeout").is_some() || cfg.get("retries").is_some() {
         eprintln!("warning: config keys timeout/retries are not supported yet; ignored");
     }
-    if args.dry_run || args.list_variants {
+    if args.list_variants {
         return Err(Error::new(
-            "--dry-run/--list-variants are not implemented yet (planned WP6-2); the current version downloads directly",
+            "--list-variants is not implemented (dry-run covers planned outputs; use --dry-run)",
         ));
     }
 
@@ -312,16 +312,22 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
     )?;
 
     // ---- 分发走统一编排层（单 URL → run；批量 → run_batch） ----
-    let payload = orchestrate::download(
-        DownloadJob::Apple(AppleJob {
-            runtime,
-            urls,
-            options,
-        }),
-        None,
-    )
-    .map_err(|e| Error::new(e.to_string()))
-    .map(|outcome| outcome.native)?;
+    let payload = if args.dry_run {
+        runtime
+            .dry_run(&urls, &options, batch_mode)
+            .map_err(|e| Error::new(e.to_string()))?
+    } else {
+        orchestrate::download(
+            DownloadJob::Apple(AppleJob {
+                runtime,
+                urls,
+                options,
+            }),
+            None,
+        )
+        .map_err(|e| Error::new(e.to_string()))
+        .map(|outcome| outcome.native)?
+    };
 
     // ---- FPS 证书日志（hiro cli.py:1279-1288） ----
     if let Some(fps) = payload.get("fps_cert").and_then(Value::as_object) {
@@ -338,7 +344,9 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
     emit_action_output(json, quiet, &payload, &summary);
 
     // 批量模式有失败 → 退出码 1（hiro cli.py:1293-1295）
-    if batch_mode && payload.get("failed_count").and_then(Value::as_i64).unwrap_or(0) > 0 {
+    if (batch_mode || args.dry_run)
+        && payload.get("failed_count").and_then(Value::as_i64).unwrap_or(0) > 0
+    {
         return Ok(exit_codes::ACTION_FAILED);
     }
     Ok(exit_codes::OK)
@@ -355,7 +363,44 @@ pub fn format_run_summary(payload: &Value) -> String {
     if payload.get("mode").and_then(Value::as_str) == Some("batch") {
         return format_batch_summary(payload);
     }
+    if payload.get("mode").and_then(Value::as_str) == Some("dry-run") {
+        return format_dry_run_summary(payload);
+    }
     format_single_summary(payload)
+}
+
+fn format_dry_run_summary(payload: &Value) -> String {
+    let planned = payload
+        .get("planned_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let total = payload.get("total").and_then(Value::as_i64).unwrap_or(0);
+    let fail = payload
+        .get("failed_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let mut parts = vec![format!("{planned}/{total} planned, {fail} failed")];
+    if let Some(quality) = payload.get("quality").and_then(Value::as_str) {
+        if !quality.is_empty() {
+            parts.push(format!("quality={quality}"));
+        }
+    }
+    if let Some(dir) = payload.get("output_dir").and_then(Value::as_str) {
+        if !dir.is_empty() {
+            parts.push(format!("dir={dir}"));
+        }
+    }
+    let mut lines = vec![format!("dry-run: {}", parts.join(" | "))];
+    if let Some(tracks) = payload.get("tracks").and_then(Value::as_array) {
+        for track in tracks {
+            let output = track
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            lines.push(format!("  {}", output));
+        }
+    }
+    lines.join("\n")
 }
 
 fn format_batch_summary(payload: &Value) -> String {

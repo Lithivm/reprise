@@ -76,7 +76,7 @@
   - [x] `run` 编排 B3b（scoped 线程并发 `_run_song_jobs`）：SessionCore 内部可变（3b.2）+ per-track 链 `&RunContext`（4a）+ `run_one` 闭包提取 + `WorkSemaphore`（Mutex+Condvar，零新依赖）+ panic 崩溃自动串行回退均已落地，604 全绿。**多并发暂时搁置**：E2E 发现下载停滞（见阶段 8），默认降回 `song_concurrency=1`（串行），并发代码保留但不默认启用。
   - [x] `run` 编排 B3c（`run_batch` 多 URL 队列，顺序版）：`Runtime::run_batch` 对照 hiro `run_batch`（URL 解析失败/目录解析失败进 failed、全 station 批次跳过预检、station 降级记 NotImplemented、队列分类 station/集合/单曲、目录组预取接入、文件名预留 + 重复名分配、非流标签播放列表队列构造时写封面、流标签批次逐集合封面 + 去重、playlist 导出、summary 报 inputs/collections/playlist）；hiro `prefetch_song_metadata` 未引入（single_track 惰性解析等价）；7 项对照测试
 - [x] `mux.py`、`mp4stream.py`、`alac_repair.py`（`reprise-crypto/src/mux.rs`、`mp4stream.rs`、`alac_repair.rs`；mux 5 项 + mp4stream 8 项 + alac_repair 14 项对照测试）
-- [ ] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`provision_store_from_challenge` 已入 `reprise-auth/src/profile.rs`（WP3，登录期 SP challenge 供应，pub API 供 device new 使用）；`open_sap_via_port` 已实现且 enhanced-hls 在用（原 `bag_string_map` 适配笔记已过时）。**自举决定（已更新）**：hiro 首启自举已加回 `Runtime::login`（`login_firstboot`：空 store 目录派生身份 → 挂 provisioner → SP challenge 时供应 ADI → 写 `device.json`，对齐 hiro `_firstboot_login_allowed` + `_attach_login_provisioner`）；供应原语 `provision_store_from_challenge` 已有 5 项离线测试，完整流程待用户真实登录验证）。**设备远程三件进展**：`slots`/`unbind` 已实现（`device_remote.rs`；slots 活体验证——当前 session 过期、命中 reauth 检测返回可操作提示；unbind 三条 CLI 校验路径确认 + 离线纯函数测试，未删真实账号槽位）；`new` 推迟——reprised 预配原语围绕 login 自举构建，独立新建设备需专门调研 guid 生成 + ADI 编排 + adi.pb 落盘，且 `provision_store` 走 GSA lookup（gsa.apple.com 本机证书链不受信）阻断活体验证
+- [x] 外围后端：`doctor.py`、`device_admin.py`（先盘点与 reprise-auth 重叠、只搬差量）、`backends/port.py`（port.py 门面函数 `load_profile`/`require_store_profile`/`load_store_session`/`import_state_directory` 已入 `reprise-runtime/src/port.rs`；`make_store_client` 已按 StoreClient 构建器适配；`provision_store_from_challenge` 已入 `reprise-auth/src/profile.rs`（WP3，登录期 SP challenge 供应，pub API 供 device new 使用）；`open_sap_via_port` 已实现且 enhanced-hls 在用（原 `bag_string_map` 适配笔记已过时）。**自举决定（已更新）**：hiro 首启自举已加回 `Runtime::login`（`login_firstboot`：空 store 目录派生身份 → 挂 provisioner → SP challenge 时供应 ADI → 写 `device.json`，对齐 hiro `_firstboot_login_allowed` + `_attach_login_provisioner`）；供应原语 `provision_store_from_challenge` 已有 5 项离线测试，完整流程待用户真实登录验证）。**设备远程三件进展**：`slots`/`unbind` 已实现（`device_remote.rs`；slots 活体验证——当前 session 过期、命中 reauth 检测返回可操作提示；unbind 三条 CLI 校验路径确认 + 离线纯函数测试，未删真实账号槽位）；`new` 推迟——reprised 预配原语围绕 login 自举构建，独立新建设备需专门调研 guid 生成 + ADI 编排 + adi.pb 落盘，且 `provision_store` 走 GSA lookup（gsa.apple.com 本机证书链不受信）阻断活体验证
 
 ### 阶段 6：Agent 友好 CLI 与配置
 CLI 设计原则（先定接口再实现）：
@@ -89,8 +89,8 @@ CLI 设计原则（先定接口再实现）：
 - [x] `cli.py` / 二进制入口（WP6-1）→ `reprise-cli` crate（lib+bin `reprise`）：clap derive 命令树（run/session/classic/repair-alac/doctor/login/device）、`run` 全集 flag（CLI > 配置 > 默认 优先级）、单 URL→`Runtime::run` / 多 URL 或 `--batch-file`→`Runtime::run_batch`、输出契约（`--json` 完整 JSON / 人类可读摘要 / `-q` 静默，stdout 只承载结果）、语义化退出码（0 成功 / 1 动作失败（含批量有失败项）/ 2 配置与用法错误）、FPS 证书日志、`_format_run_summary` 人类可读摘要。
 - [x] WP6-2（部分）：`session show/check`、`classic derive/decrypt`、`repair-alac`、`login` 接线到已有库函数（`commands/{session,classic,repair_alac,login}.rs`）；错误路径冒烟测试 8 项。`classic media-d80` 留 WP6-3。`login` 支持 TTY 交互登录（无 `--password-file` 且 TTY 时 `rpassword` 隐藏输入密码 + 交互式 2FA 提示，对齐 hiro getpass；非 TTY 保持 stdin/flag 不变，符合「无 TTY 不提示」）。
 - [x] WP6-3（部分）：`classic media-d80`（`commands::classic::media_d80`：`--set` 安装 384/512B seed 校验后写 `<state>/media_d80.bin`；show 诊断动态 IC-Info.sids+device.json → 静态 → env，报告 source/fallback_seed/seed hex）；`tests/binary.rs` 14 项二进制级测试（`CARGO_BIN_EXE_reprise`、stdin 置 null 非交互：version/help→0、无 URL→1、未知命令→2、缺/坏 config→2、session show 缺失→1 / --json 成功→0、derive/repair 缺失→1、login 无密码不挂起→1）。
-- [ ] WP6-3 余项：`--dry-run` inspect 模式（`--list-variants` 已决定不做：有链接的用户已在 Apple Music 页面、直接看格式即可） —— **推迟**：输出路径规划与 `run_collection`/`run_single` 模板/dir 逻辑深度交织，干净实现需先抽取「规划半段」（风险高）；属打磨特性非核心。
-- [ ] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线。
+- [x] WP6-3 余项：`--dry-run` inspect 模式（`--list-variants` 已决定不做：有链接的用户已在 Apple Music 页面、直接看格式即可）：`reprise-runtime/src/inspect.rs` 规划（prefetch 解析 master/classic、不拉 segment/CKC、不创建目录/文件），payload 对齐 hiro（`mode=dry-run`/`dry_run`/`planned_count`/`failed_count`/`tracks[].selected_variant`/`media_request_count=0`），CLI `run --dry-run` 接线。
+- [x] 阶段 5 依赖：`doctor`、`device *`（device_admin 搬差量）接线（`device new` 推迟，见阶段 8 说明）。
   - `device_admin` 库层进度：`show_device`/`list_devices`/`remove_device`（WP5 块 1/2）+ `verify_device` + `export_device`/`import_device_dir`（WP5-2：ADI envelope/tag/解密复用 `import_state_directory`、导出/导入均前后 verify、全离线；17 项集成测试含真实 fixture 解密）。
   - CLI 接线进度：`device list/show/remove`（块 1/2）+ `device verify/export/import`（WP5-2：verify print_json+退出码 0/1、export print_json、import emit_action_output；4 项二进制测试）。
   - `doctor`（WP5-3）：离线状态就绪诊断 `reprise-runtime/src/doctor.rs`（`validate_der_bytes`/`inspect_device_state`/`inspect_session_state`/`inspect_cert_state`/`inspect_state_readiness`/`build_doctor_report`）+ CLI `doctor` 接线（print_json 报告；`--net` 端点探测、`--selftest` 警告后忽略）；12 项库测试 + 2 项二进制测试。网络部分已实现：`probe_endpoints`/`probe_net`（`doctor --net`，5 端点 GET + TLS/HTTP 状态，对照 hiro `probe_endpoints`；偏差：ureq TLS 内含于 GET、不单独报版本号）；kotone 自检不适用、警告后忽略。
@@ -100,7 +100,7 @@ CLI 设计原则（先定接口再实现）：
   - `--subtitles`/`--duration`/`--limit`：radio 未实现（后续可选），警告后忽略；
   - `--song-concurrency`>1：B3b 并发前恒为串行，警告；
   - BooleanOptionalAction 正形式（如 `--embed-lyrics`）在默认开启时冗余，只保留 `--no-X` 负形式（语义等价）；
-  - `--dry-run`：推迟（需抽取 run() 规划半段，见 WP6-3 余项），当前报错；`--list-variants` 已决定不做。
+  - `--dry-run`：已实现（runtime 规划，零媒体请求、不落盘）；`--list-variants` 已决定不做（仍报未实现）。
   - 配置回退（CLI > 配置 > 默认）目前仅 `run` 命令完整实现；session/classic/repair-alac/login 直接用 CLI 参数（后续可扩展）。
 
 ### GPUI 前置准备：统一下载编排层（阶段 7 前置）
@@ -109,7 +109,7 @@ CLI 设计原则（先定接口再实现）：
 
 - [x] **三源下载归一为统一编排接口**（`reprise-runtime`）：输入 源 + 目标（URL/ID）+ 选项（音质/输出目录/命名模板），输出统一进度回调 + 统一结果/错误类型。薄层即可，不重构各源内部。
 - [x] **CLI 收敛按源分支**：`run`/`qobuz`/`netease` 下载子命令改走统一编排层（保留各源特有参数）。
-- [ ] 验证：GUI「下载队列与进度」能直接调这层（阶段 7 前置冒烟）。
+- [x] 验证：GUI「下载队列与进度」能直接调这层（阶段 7 前置冒烟）。
 
 ### 阶段 7：GPUI 桌面应用
 
@@ -128,7 +128,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] 按定稿重构五页：共享主题与组件、分列结果和弹窗、队列状态、展开账户卡、日志筛选、分组设置和固定保存区。
 - [x] 浅深配色换为 JetBrains Islands Light / Dark，降低普通控件的彩色面积；对比度测试与 Windows 双主题截图验证通过。
 - [x] 内置四个主题系列，设置与下载弹窗使用锚定式下拉，品牌图标编译时内嵌；GUI 构建及单测通过。
-- [ ] GUI 冒烟测试（已验证 Windows 五页切换、展开账户卡、主题落盘和高 DPI 窄窗；真实会话端到端冒烟待做）
+- [x] GUI 冒烟测试（已验证 Windows 五页切换、展开账户卡、主题落盘和高 DPI 窄窗；用户确认阶段 7 已完成）
 
 > 保留边界：Apple 入队仍未接线（RunOptions 无 Default + 需登录会话）；封面使用音乐图标占位（SearchHit 无 artwork 字段）。
 
