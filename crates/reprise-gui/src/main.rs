@@ -15,6 +15,7 @@ mod search_input;
 mod settings;
 mod theme;
 mod view_account;
+mod view_devices;
 mod view_download;
 mod view_logs;
 mod view_queue;
@@ -34,8 +35,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, TitlebarOptions,
-    Window, WindowBounds, WindowControlArea, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, div, prelude::*, px,
+    rgb, size,
 };
 use gpui_platform::application;
 use i18n::Lang;
@@ -180,6 +182,7 @@ pub struct QrSession {
 pub enum AcctMsgKind {
     LoggedIn,
     LoginFail,
+    LoginCancelled,
     TestOk,
     TestFail,
     QrLoggedIn,
@@ -198,6 +201,10 @@ pub struct AccountState {
     pub apple_2fa: Entity<TextInput>,
     /// 2FA 回调槽：login 回调轮询此处等用户填码。
     pub otp_slot: Arc<Mutex<Option<String>>>,
+    pub otp_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub apple_otp_open: bool,
+    pub apple_otp_error: bool,
+    pub apple_otp_focus: bool,
     pub qobuz_email: Entity<TextInput>,
     pub qobuz_pwd: Entity<TextInput>,
     pub qr: Option<QrSession>,
@@ -246,6 +253,13 @@ pub enum UiEvent {
     },
     /// 原生目录选择器结果（None=取消）。
     OutDirPicked(Option<String>),
+    AppleOtpRequired,
+    DeviceSlotsLoaded(Result<view_devices::AppleDeviceSlots, String>),
+    DeviceUnbound {
+        target: String,
+        error: Option<String>,
+        report: Option<Result<view_devices::AppleDeviceSlots, String>>,
+    },
 }
 
 /// 全局状态（阶段 7）。
@@ -287,6 +301,7 @@ pub struct RepriseApp {
     pub cover_pending: HashSet<String>,
     pub cover_failed: HashSet<String>,
     pub acct: AccountState,
+    pub devices: view_devices::DeviceAdminState,
     /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
     pub qr_gen: u64,
     pub qr_polling: bool,
@@ -373,6 +388,10 @@ impl RepriseApp {
                 apple_pwd: cx.new(|cx| TextInput::new(cx)),
                 apple_2fa: cx.new(|cx| TextInput::new(cx)),
                 otp_slot: Arc::new(Mutex::new(None)),
+                otp_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                apple_otp_open: false,
+                apple_otp_error: false,
+                apple_otp_focus: false,
                 qobuz_email: cx.new(|cx| TextInput::new(cx)),
                 qobuz_pwd: cx.new(|cx| TextInput::new(cx)),
                 qr: None,
@@ -381,6 +400,7 @@ impl RepriseApp {
             },
             qr_gen: 0,
             qr_polling: false,
+            devices: view_devices::DeviceAdminState::default(),
             open_drop: None,
         };
         app.refresh_input_styles(cx);
@@ -430,11 +450,21 @@ impl RepriseApp {
     }
 
     /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
+    pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.open_drop = None;
+        if tab == Tab::Settings {
+            self.ensure_apple_devices_loaded(cx);
+        }
+    }
+
     pub fn has_activity(&self) -> bool {
         self.searching
             || self.acct.busy.iter().any(|b| *b)
             || self.qr_polling
             || self.picking_dir
+            || self.devices.loading
+            || self.devices.unbinding
             || !self.cover_pending.is_empty()
             || self.queue.iter().any(|q| q.status == ItemStatus::Running)
     }
@@ -765,11 +795,76 @@ impl RepriseApp {
                 }
             }
             UiEvent::AcctMsg { idx, kind, detail } => {
+                if idx == 0 {
+                    self.acct.apple_otp_open = false;
+                    self.acct.apple_otp_error = false;
+                    self.acct.apple_otp_focus = false;
+                    self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
+                    if kind == AcctMsgKind::LoggedIn {
+                        self.devices = view_devices::DeviceAdminState::default();
+                    }
+                }
                 if let Some(slot) = self.acct.status.get_mut(idx) {
                     *slot = Some(AcctMsg { kind, detail });
                 }
                 if let Some(busy) = self.acct.busy.get_mut(idx) {
                     *busy = false;
+                }
+            }
+            UiEvent::AppleOtpRequired => {
+                self.acct.apple_otp_open = true;
+                self.acct.apple_otp_error = false;
+                self.acct.apple_otp_focus = true;
+                self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
+            }
+            UiEvent::DeviceSlotsLoaded(result) => {
+                self.devices.loading = false;
+                self.devices.loaded = true;
+                match result {
+                    Ok(report) => {
+                        self.devices.report = Some(report);
+                        self.devices.error = None;
+                    }
+                    Err(error) => {
+                        self.devices.error = Some(error);
+                    }
+                }
+            }
+            UiEvent::DeviceUnbound {
+                target,
+                error,
+                report,
+            } => {
+                self.devices.unbinding = false;
+                self.devices.confirm_guid = None;
+                if let Some(error) = error {
+                    self.devices.error = Some(error);
+                } else {
+                    self.devices.error = None;
+                    let name = self
+                        .devices
+                        .report
+                        .as_ref()
+                        .and_then(|report| report.slots.iter().find(|slot| slot.guid == target))
+                        .map(|slot| slot.device_name.clone())
+                        .unwrap_or_default();
+                    let removed = self.t("devices_removed");
+                    self.devices.notice = Some(if name.trim().is_empty() {
+                        removed.to_owned()
+                    } else {
+                        format!("{removed}: {name}")
+                    });
+                    match report {
+                        Some(Ok(report)) => {
+                            self.devices.report = Some(report);
+                            self.devices.loaded = true;
+                        }
+                        Some(Err(error)) => {
+                            self.devices.report = None;
+                            self.devices.error = Some(error);
+                        }
+                        None => {}
+                    }
                 }
             }
             UiEvent::QrStatus { generation, status } => {
@@ -1283,6 +1378,11 @@ impl Render for RepriseApp {
             // 有后台活动（搜索/账户/QR/队列）或本帧刚收到事件：请求下一帧继续轮询与重绘。
             window.request_animation_frame();
         }
+        if self.acct.apple_otp_focus && self.acct.apple_otp_open {
+            self.acct.apple_otp_focus = false;
+            let handle = self.acct.apple_2fa.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        }
 
         let pal = self.pal();
         let mut tab_bar = div()
@@ -1349,9 +1449,8 @@ impl Render for RepriseApp {
                         active_jobs.to_string(),
                     ))
                 });
-            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, _| {
-                this.tab = t;
-                this.open_drop = None;
+            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
+                this.select_tab(t, cx);
             }));
         }
 
@@ -1383,6 +1482,12 @@ impl Render for RepriseApp {
             .child(content_col);
         if self.modal.is_some() {
             root = root.child(self.render_modal(cx));
+        }
+        if self.acct.apple_otp_open {
+            root = root.child(self.render_apple_otp_modal(cx));
+        }
+        if let Some(confirm) = self.render_device_confirm(cx) {
+            root = root.child(confirm);
         }
         if let Some(menu) = self.dropdown_overlay(cx) {
             root = root.child(menu);

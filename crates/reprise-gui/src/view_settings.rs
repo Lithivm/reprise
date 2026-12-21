@@ -141,6 +141,9 @@ impl RepriseApp {
                 &qobuz,
             ))
             .child(self.chain_section(cx, 2, Source::Netease));
+        let devices = self
+            .settings_group("devices_group", "devices_hint")
+            .child(self.apple_devices_body(cx));
 
         let save = widgets::icon_button(
             "settings-save",
@@ -189,7 +192,8 @@ impl RepriseApp {
                         .child(files)
                         .child(transfer)
                         .child(network)
-                        .child(quality),
+                        .child(quality)
+                        .child(devices),
                 ),
             )
             .child(footer)

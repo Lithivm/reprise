@@ -288,6 +288,73 @@ pub fn attach_tooltip<E: InteractiveElement + StatefulInteractiveElement>(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+/// 文字按钮（可带图标 / 禁用态），用于登录、弹窗确认等主要操作。
+pub fn text_button(
+    id: impl Into<ElementId>,
+    icon_name: Option<&'static str>,
+    label: impl Into<SharedString>,
+    pal: Palette,
+    kind: ButtonKind,
+    disabled: bool,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
+) -> Stateful<Div> {
+    let (bg, fg, border) = if disabled {
+        (pal.card_hover, pal.muted, pal.control_border())
+    } else {
+        match kind {
+            ButtonKind::Primary => (pal.focus_accent(), pal.accent_fg, pal.focus_accent()),
+            ButtonKind::Secondary => (pal.card_hover, pal.fg, pal.control_border()),
+            ButtonKind::Danger => (pal.danger_bg, pal.danger, pal.danger),
+        }
+    };
+    let mut btn = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .h(px(36.0))
+        .min_w(px(104.0))
+        .px(px(16.0))
+        .flex_shrink_0()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .text_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(fg));
+    if let Some(icon_name) = icon_name {
+        btn = btn.child(icon(icon_name, fg, 16.0));
+    }
+    btn = btn.child(label.into());
+    if disabled {
+        btn
+    } else {
+        click(
+            btn.hover(move |s| {
+                let (hover_bg, hover_border) = match kind {
+                    ButtonKind::Primary => (pal.focus_accent(), pal.focus_accent()),
+                    ButtonKind::Secondary => (pal.border, pal.focus_accent()),
+                    ButtonKind::Danger => (pal.border, pal.danger),
+                };
+                s.bg(rgb(hover_bg)).border_color(rgb(hover_border))
+            })
+            .cursor_pointer(),
+            cx,
+            handler,
+        )
+    }
+}
+
 /// 纯图标动作按钮（可带 tooltip / primary / 禁用态）。
 pub fn icon_button(
     id: impl Into<ElementId>,

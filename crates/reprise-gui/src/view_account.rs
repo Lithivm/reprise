@@ -6,9 +6,13 @@
 //!
 //! 登录一律用户亲自操作（agent 不经手密码）。
 
-use gpui::{Context, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
+use gpui::{
+    Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div, prelude::*, px,
+    rgb, rgba,
+};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use reprise_net::http::HttpGet;
 
@@ -58,6 +62,7 @@ impl RepriseApp {
         let base = match msg.kind {
             AcctMsgKind::LoggedIn => self.t("login_ok"),
             AcctMsgKind::LoginFail => self.t("login_fail"),
+            AcctMsgKind::LoginCancelled => self.t("login_cancelled"),
             AcctMsgKind::TestOk => self.t("conn_ok"),
             AcctMsgKind::TestFail => self.t("conn_fail"),
             AcctMsgKind::QrLoggedIn => self.t("qr_logged_in"),
@@ -138,17 +143,19 @@ impl RepriseApp {
         }));
 
         if let Some(msg) = status {
-            let ok = matches!(
-                msg.kind,
-                AcctMsgKind::LoggedIn | AcctMsgKind::TestOk | AcctMsgKind::QrLoggedIn
-            );
-            let color = if ok { pal.ok } else { pal.danger };
+            let (color, bg) = match msg.kind {
+                AcctMsgKind::LoggedIn | AcctMsgKind::TestOk | AcctMsgKind::QrLoggedIn => {
+                    (pal.ok, pal.card_hover)
+                }
+                AcctMsgKind::LoginCancelled => (pal.muted, pal.card_hover),
+                _ => (pal.danger, pal.danger_bg),
+            };
             let text = self.acct_msg_text(&msg);
             card = card.child(
                 div()
                     .rounded_md()
                     .p(px(10.0))
-                    .bg(rgb(if ok { pal.card_hover } else { pal.danger_bg }))
+                    .bg(rgb(bg))
                     .text_sm()
                     .text_color(rgb(color))
                     .child(SharedString::from(text)),
@@ -225,55 +232,41 @@ impl RepriseApp {
 
     fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        let login = widgets::icon_button(
+        let login = widgets::text_button(
             "apple-login",
-            "arrow-right-on-rectangle",
+            None,
             self.t("login"),
             pal,
-            true,
+            widgets::ButtonKind::Primary,
             self.acct.busy[0],
             cx,
             |this, _, cx| this.start_apple_login(cx),
-        );
-        let submit_otp = widgets::icon_button(
-            "apple-otp",
-            "lock-closed",
-            self.t("submit_otp"),
-            pal,
-            false,
-            false,
-            cx,
-            |this, _, cx| {
-                let code = this.acct.apple_2fa.update(cx, |t, _| t.content());
-                *this.acct.otp_slot.lock().unwrap() = Some(code);
-            },
         );
         let a = &self.acct;
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.field(&a.apple_email, self.t("email")))
+            .child(self.field(&a.apple_email, self.t("apple_id")))
             .child(self.field(&a.apple_pwd, self.t("password")))
-            .child(self.field(&a.apple_2fa, self.t("two_fa")))
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(submit_otp)
+                    .justify_end()
+                    .w_full()
+                    .max_w(px(520.0))
                     .child(login),
             )
     }
 
     fn qobuz_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        let login = widgets::icon_button(
+        let login = widgets::text_button(
             "qobuz-login",
-            "arrow-right-on-rectangle",
+            None,
             self.t("login"),
             pal,
-            true,
+            widgets::ButtonKind::Primary,
             self.acct.busy[1],
             cx,
             |this, _, cx| this.start_qobuz_login(cx),
@@ -285,7 +278,142 @@ impl RepriseApp {
             .gap_2()
             .child(self.field(&a.qobuz_email, self.t("email")))
             .child(self.field(&a.qobuz_pwd, self.t("password")))
-            .child(div().flex().flex_row().gap_2().child(login))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .w_full()
+                    .max_w(px(520.0))
+                    .child(login),
+            )
+    }
+
+    pub fn render_apple_otp_modal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let field = self.field(&self.acct.apple_2fa, self.t("two_fa"));
+        let error = if self.acct.apple_otp_error {
+            div()
+                .text_sm()
+                .text_color(rgb(pal.danger))
+                .child(self.t("two_fa_invalid"))
+        } else {
+            div()
+        };
+        let cancel = widgets::text_button(
+            "apple-otp-cancel",
+            None,
+            self.t("cancel"),
+            pal,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, window, cx| this.cancel_apple_login(window, cx),
+        );
+        let submit = widgets::text_button(
+            "apple-otp-submit",
+            None,
+            self.t("submit_otp"),
+            pal,
+            widgets::ButtonKind::Primary,
+            false,
+            cx,
+            |this, window, cx| this.submit_apple_otp(window, cx),
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px(px(20.0))
+            .pb(px(18.0))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("two_fa_prompt")),
+            )
+            .child(field)
+            .child(error);
+        let panel = widgets::panel(pal)
+            .w(px(400.0))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(20.0))
+                    .pt(px(18.0))
+                    .pb(px(10.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("two_fa_title")),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .px(px(20.0))
+                    .py(px(14.0))
+                    .border_t_1()
+                    .border_color(rgb(pal.border))
+                    .child(cancel)
+                    .child(submit),
+            );
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .bg(rgba(pal.overlay))
+            .occlude()
+            .track_focus(&self.modal_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.cancel_apple_login(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(widgets::swallow(panel));
+        widgets::click(overlay, cx, |this, window, cx| {
+            this.cancel_apple_login(window, cx)
+        })
+    }
+
+    fn submit_apple_otp(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let code = self.acct.apple_2fa.update(cx, |t, _| t.content());
+        let code = code.trim().to_owned();
+        if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+            self.acct.apple_otp_error = true;
+            cx.notify();
+            return;
+        }
+        *self.acct.otp_slot.lock().unwrap() = Some(code);
+        self.acct.apple_otp_open = false;
+        self.acct.apple_otp_error = false;
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn cancel_apple_login(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if !self.acct.apple_otp_open {
+            return;
+        }
+        self.acct.otp_cancel.store(true, Ordering::SeqCst);
+        self.acct.apple_otp_open = false;
+        self.acct.apple_otp_error = false;
+        self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
+        window.blur(cx);
+        cx.notify();
     }
 
     /// 网易云 QR：未初始化时给刷新按钮；有会话时渲染模块矩阵 + 状态。
@@ -394,7 +522,7 @@ impl RepriseApp {
             .child(entity.clone())
     }
 
-    /// Apple 登录：Runtime::login，2FA 回调轮询 otp_slot。
+    /// Apple 登录：Runtime::login，2FA 回调通知界面弹窗取码。
     fn start_apple_login(&mut self, cx: &mut Context<Self>) {
         let email = self.acct.apple_email.update(cx, |t, _| t.content());
         let password = self.acct.apple_pwd.update(cx, |t, _| t.content());
@@ -405,9 +533,15 @@ impl RepriseApp {
             });
             return;
         }
+        self.acct.otp_cancel.store(false, Ordering::SeqCst);
+        *self.acct.otp_slot.lock().unwrap() = None;
+        self.acct.apple_otp_open = false;
+        self.acct.apple_otp_error = false;
+        self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
         self.acct.busy[0] = true;
         let tx = self.events_tx.clone();
         let otp = self.acct.otp_slot.clone();
+        let cancel = self.acct.otp_cancel.clone();
         let proxy = self.settings.proxy.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
@@ -423,13 +557,18 @@ impl RepriseApp {
                 )
                 .map_err(|e| e.to_string())?;
                 let otp2 = otp.clone();
+                let cancel2 = cancel.clone();
+                let tx_otp = tx.clone();
                 let summary = runtime
                     .login(reprise_runtime::resilience::LoginOptions {
                         email: &email,
                         password: &password,
                         two_factor: Some(&mut move || {
-                            // 轮询等用户在 2FA 框填码（最多 120s）。
+                            let _ = tx_otp.send(crate::UiEvent::AppleOtpRequired);
                             for _ in 0..600 {
+                                if cancel2.load(Ordering::SeqCst) {
+                                    return String::new();
+                                }
                                 if let Some(code) = otp2.lock().unwrap().take() {
                                     if !code.trim().is_empty() {
                                         return code;
@@ -447,6 +586,7 @@ impl RepriseApp {
             })();
             let (kind, detail) = match result {
                 Ok(msg) => (AcctMsgKind::LoggedIn, Some(msg)),
+                Err(_) if cancel.load(Ordering::SeqCst) => (AcctMsgKind::LoginCancelled, None),
                 Err(e) => (AcctMsgKind::LoginFail, Some(e)),
             };
             let _ = tx.send(crate::UiEvent::AcctMsg {
