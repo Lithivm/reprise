@@ -1312,14 +1312,6 @@ impl Render for RepriseApp {
                             .font_weight(gpui::FontWeight::BOLD)
                             .child("Reprise"),
                     ),
-            )
-            .child(
-                div()
-                    .px(px(10.0))
-                    .pb(px(5.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("workspace")),
             );
         let active_jobs = self
             .queue
