@@ -10,8 +10,30 @@ Set-Location -LiteralPath $root
 & (Join-Path $PSScriptRoot "setup-env.ps1") -NoPersist | Out-Host
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+function Find-Cargo {
+    $cmd = Get-Command cargo.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @()
+    if ($env:CARGO_HOME) { $candidates += Join-Path $env:CARGO_HOME "bin\cargo.exe" }
+    $candidates += Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+$cargo = Find-Cargo
+if (-not $cargo) {
+    Write-Host "cargo.exe not found (install Rust or add %USERPROFILE%\.cargo\bin to PATH)" -ForegroundColor Red
+    exit 1
+}
+$cargoBin = Split-Path -Parent $cargo
+if (($env:PATH -split ';') -notcontains $cargoBin) {
+    $env:PATH = "$cargoBin;$env:PATH"
+}
+
 Write-Host "Building reprise-gui (release)..."
-& cargo build --release -p reprise-gui
+& $cargo build --release -p reprise-gui
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $src = Join-Path $root "target\release\reprise-gui.exe"

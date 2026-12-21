@@ -14,7 +14,8 @@ function Find-Fxc {
     }
     $roots = @(
         (Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"),
-        (Join-Path $env:ProgramFiles "Windows Kits\10\bin")
+        (Join-Path $env:ProgramFiles "Windows Kits\10\bin"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Windows Kits\10\bin")
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     foreach ($root in $roots) {
         $versions = Get-ChildItem -LiteralPath $root -Directory |
@@ -45,6 +46,7 @@ function Find-MingwBin {
             ForEach-Object { Join-Path $_.FullName "mingw64\bin" }
     }
     $candidates += @(
+        (Join-Path $env:LOCALAPPDATA "Programs\mingw64\bin"),
         "C:\msys64\mingw64\bin",
         "C:\msys64\ucrt64\bin",
         "C:\mingw64\bin",
