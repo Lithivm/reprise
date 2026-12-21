@@ -47,9 +47,9 @@ pub fn dropdown(
         .py(px(7.0))
         .rounded_md()
         .border_1()
-        .border_color(rgb(pal.border))
+        .border_color(rgb(pal.control_border()))
         .bg(rgb(pal.card_hover))
-        .hover(move |style| style.border_color(rgb(pal.accent)))
+        .hover(move |style| style.border_color(rgb(pal.focus_accent())))
         .cursor_pointer()
         .child(display)
         .child(icon("chevron-down", pal.muted, 12.0))
@@ -302,7 +302,7 @@ pub fn icon_button(
     let (bg, fg) = if disabled {
         (pal.card_hover, pal.muted)
     } else if primary {
-        (pal.accent, pal.accent_fg)
+        (pal.focus_accent(), pal.accent_fg)
     } else {
         (pal.card_hover, pal.fg)
     };
@@ -316,9 +316,9 @@ pub fn icon_button(
         .rounded_lg()
         .border_1()
         .border_color(rgb(if primary && !disabled {
-            pal.accent
+            pal.focus_accent()
         } else {
-            pal.border
+            pal.control_border()
         }))
         .bg(rgb(bg))
         .child(icon(icon_name, fg, 16.0));
@@ -328,8 +328,8 @@ pub fn icon_button(
     } else {
         click(
             btn.hover(move |s| {
-                s.bg(rgb(if primary { pal.accent } else { pal.border }))
-                    .border_color(rgb(pal.accent))
+                s.bg(rgb(if primary { pal.focus_accent() } else { pal.border }))
+                    .border_color(rgb(pal.focus_accent()))
             })
             .cursor_pointer(),
             cx,
@@ -356,7 +356,7 @@ pub fn chip(
         .py(px(5.0))
         .rounded_full()
         .border_1()
-        .border_color(rgb(pal.border))
+        .border_color(rgb(pal.control_border()))
         .text_sm()
         .cursor_pointer()
         .bg(rgb(if active { pal.accent_soft } else { pal.card }))

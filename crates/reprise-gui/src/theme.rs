@@ -34,31 +34,31 @@ impl Palette {
         let mut palette = Self::resolve(mode, appearance);
         let (surfaces, colors) = match (family, dark, mode) {
             ("jetbrains", false, _) => (
-                [0xf7f8fa, 0xebecf0, 0xffffff, 0xf0f1f2, 0x85878a],
+                [0xf7f8fa, 0xebecf0, 0xffffff, 0xf0f1f2, 0xd3d5db],
                 [0x27282e, 0x5a5d6b, 0x3574f0, 0xffffff, 0xedf3ff, 0x315fbd],
             ),
             ("jetbrains-islands", true, _) => (
-                [0x26282c, 0x26282c, 0x191a1c, 0x303239, 0x6f7277],
+                [0x26282c, 0x26282c, 0x191a1c, 0x303239, 0x40434a],
                 [0xd1d3d9, 0x9fa2a8, 0x3871e1, 0xffffff, 0x233558, 0x8bb2ff],
             ),
             ("one", true, _) => (
-                [0x282c34, 0x21252b, 0x2c313a, 0x333842, 0x767b83],
+                [0x282c34, 0x21252b, 0x2c313a, 0x333842, 0x444a56],
                 [0xabb2bf, 0xa1a9b6, 0x61afef, 0x21252b, 0x30435a, 0x8ac7fa],
             ),
             ("one", false, _) => (
-                [0xfafafa, 0xeaeaeb, 0xffffff, 0xf0f0f1, 0x858587],
+                [0xfafafa, 0xeaeaeb, 0xffffff, 0xf0f0f1, 0xd3d3d5],
                 [0x383a42, 0x5d606a, 0x4078f2, 0x141a24, 0xe1eafe, 0x315db6],
             ),
             ("ayu", false, _) => (
-                [0xfafafa, 0xf3f4f5, 0xffffff, 0xf0f1f3, 0x8a8c90],
-                [0x3f4b59, 0x596573, 0xc2610a, 0x2a2118, 0xffebd5, 0x85511d],
+                [0xfafafa, 0xf3f4f5, 0xffffff, 0xf0f1f3, 0xd7dbe0],
+                [0x3f4b59, 0x596573, 0xff9940, 0x2a2118, 0xffebd5, 0x85511d],
             ),
             ("ayu", true, "mirage") => (
-                [0x1f2430, 0x171b24, 0x252b38, 0x303746, 0x6e7581],
+                [0x1f2430, 0x171b24, 0x252b38, 0x303746, 0x41495a],
                 [0xcccac2, 0xaab1be, 0xffcc66, 0x24201a, 0x423927, 0xffd88c],
             ),
             ("ayu", true, _) => (
-                [0x0d1017, 0x0b0e14, 0x151a23, 0x1d2430, 0x606772],
+                [0x0d1017, 0x0b0e14, 0x151a23, 0x1d2430, 0x343d4c],
                 [0xbfbdb6, 0x9da7b6, 0xe6b450, 0x211d15, 0x382d1c, 0xf0c773],
             ),
             _ => return palette,
@@ -100,7 +100,7 @@ impl Palette {
                 sidebar: 0xe9eaee,
                 card: 0xffffff,
                 card_hover: 0xf0f1f2,
-                border: 0x848589,
+                border: 0xd1d3d9,
                 fg: 0x27282e,
                 muted: 0x5f6269,
                 accent: 0x3871e1,
@@ -120,7 +120,7 @@ impl Palette {
                 sidebar: 0x2b2d30,
                 card: 0x2b2d30,
                 card_hover: 0x393b40,
-                border: 0x75777a,
+                border: 0x43454a,
                 fg: 0xdfe1e5,
                 muted: 0xb4b8bf,
                 accent: 0x3574f0,
@@ -137,6 +137,24 @@ impl Palette {
         }
     }
 
+    /// 控件边界色：把装饰性的 `border` 调到对 card/bg/sidebar 均 ≥3:1（WCAG 1.4.11）。
+    pub fn control_border(&self) -> u32 {
+        ensure_contrast(
+            self.border,
+            &[self.card, self.bg, self.sidebar],
+            MIN_NON_TEXT_CONTRAST,
+        )
+    }
+
+    /// 焦点/主按钮强调色：`accent` 在 card/bg/sidebar 上不足 3:1 时向黑白微调。
+    pub fn focus_accent(&self) -> u32 {
+        ensure_contrast(
+            self.accent,
+            &[self.card, self.bg, self.sidebar],
+            MIN_NON_TEXT_CONTRAST,
+        )
+    }
+
     /// 输入框主题样式（字号 14 / 行高 20，随主题取色）。
     pub fn input_style(&self, masked: bool) -> InputStyle {
         InputStyle {
@@ -145,13 +163,70 @@ impl Palette {
             bg: self.card,
             fg: self.fg,
             placeholder: self.muted,
-            border: self.border,
-            border_focus: self.accent,
-            cursor: self.accent,
+            border: self.control_border(),
+            border_focus: self.focus_accent(),
+            cursor: self.focus_accent(),
             selection: (self.accent << 8) | 0x55,
             masked,
         }
     }
+}
+
+/// WCAG 1.4.11 非文本对比度下限。
+const MIN_NON_TEXT_CONTRAST: f64 = 3.0;
+
+fn relative_luminance(color: u32) -> f64 {
+    let linear = |shift| {
+        let channel = f64::from((color >> shift) & 0xffu32) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+fn contrast_ratio(foreground: u32, background: u32) -> f64 {
+    let foreground = relative_luminance(foreground);
+    let background = relative_luminance(background);
+    (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)
+}
+
+/// 色板不得篡改：只在组件使用时把颜色朝黑/白微调到指定对比度，保留原色相。
+fn ensure_contrast(color: u32, backgrounds: &[u32], min_ratio: f64) -> u32 {
+    if backgrounds
+        .iter()
+        .all(|background| contrast_ratio(color, *background) >= min_ratio)
+    {
+        return color;
+    }
+    let target = if relative_luminance(backgrounds[0]) < 0.4 {
+        0xffffff
+    } else {
+        0x000000
+    };
+    let mix = |permille: u32| -> u32 {
+        let amount = f64::from(permille) / 1000.0;
+        let channel = |shift| {
+            let from = f64::from((color >> shift) & 0xffu32);
+            let to = f64::from((target >> shift) & 0xffu32);
+            ((from + (to - from) * amount).round() as u32) << shift
+        };
+        channel(16) | channel(8) | channel(0)
+    };
+    let mut best = target;
+    for permille in 1..=1000 {
+        let candidate = mix(permille);
+        if backgrounds
+            .iter()
+            .all(|background| contrast_ratio(candidate, *background) >= min_ratio)
+        {
+            best = candidate;
+            break;
+        }
+    }
+    best
 }
 
 /// `TextInput` 的主题参数（由 `Palette::input_style` 生成）。
@@ -268,29 +343,29 @@ mod tests {
                     "{name}: #{foreground:06X} on #{background:06X}"
                 );
             }
+            let border = pal.control_border();
+            let accent = pal.focus_accent();
             for surface in [
                 ("card", pal.card),
                 ("bg", pal.bg),
                 ("sidebar", pal.sidebar),
             ] {
                 assert!(
-                    contrast(pal.border, surface.1) >= 3.0,
-                    "{name}: border #{:06X} on {} #{:06X}",
-                    pal.border,
+                    contrast(border, surface.1) >= 3.0,
+                    "{name}: control_border #{border:06X} on {} #{:06X}",
                     surface.0,
                     surface.1
                 );
                 assert!(
-                    contrast(pal.accent, surface.1) >= 3.0,
-                    "{name}: accent #{:06X} on {} #{:06X}",
-                    pal.accent,
+                    contrast(accent, surface.1) >= 3.0,
+                    "{name}: focus_accent #{accent:06X} on {} #{:06X}",
                     surface.0,
                     surface.1
                 );
             }
             assert!(
-                contrast(pal.accent_fg, pal.accent) >= 3.0,
-                "{name}: accent_fg icon on accent"
+                contrast(pal.accent_fg, accent) >= 3.0,
+                "{name}: accent_fg icon on focus_accent"
             );
         }
     }
