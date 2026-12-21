@@ -23,7 +23,7 @@ use reprise_runtime::sources::netease::session::Session;
 use reprise_runtime::orchestrate::{
     self, DownloadJob, NeteaseJob, NeteaseOptions, ProgressEvent, ProgressFn,
 };
-use reprise_runtime::sources::netease::{ClientOptions, Level, NeteaseClient, QrState};
+use reprise_runtime::sources::netease::{ClientOptions, Level, NeteaseClient, QrState, ResolveSource};
 
 use crate::cli::{
     NeteaseArgs, NeteaseCommand, NeteaseCommon, NeteaseDownloadArgs, NeteaseLoginArgs,
@@ -299,6 +299,19 @@ fn download(
     }
     let http = build_http(&args.common)?;
     let client = build_client(&args.common, http.clone());
+    // 取流源：auto（未登录默认 GD Studio，已登录默认官方）；也可显式 official/gd。
+    let resolve_source = if args.source.trim().is_empty()
+        || args.source.eq_ignore_ascii_case("auto")
+    {
+        ResolveSource::auto(client.is_logged_in())
+    } else {
+        ResolveSource::parse(&args.source).ok_or_else(|| {
+            Error::new(format!(
+                "unknown source {:?}; available: auto|official|gd",
+                args.source
+            ))
+        })?
+    };
 
     // 进度：百分比变化 ≥1% 才打一行 stderr（FileBytes 回调太密）。
     let last_pct = Arc::new(AtomicU64::new(0));
@@ -337,6 +350,7 @@ fn download(
                 name_template: args.name_template.clone(),
                 dir_template: args.dir_template.clone(),
                 concurrency: 1,
+                resolve_source,
             },
         }),
         Some(progress),

@@ -927,6 +927,9 @@ pub struct NeteaseDownloadArgs {
     /// 目录模板（如 "{album_artist}/{album}"；缺省专辑名）
     #[arg(long)]
     pub dir_template: Option<String>,
+    /// 取流来源：auto（未登录走 GD Studio，已登录走官方）| official | gd
+    #[arg(long, default_value = "auto")]
+    pub source: String,
     #[command(flatten)]
     pub common: NeteaseCommon,
 }

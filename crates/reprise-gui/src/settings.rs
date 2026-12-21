@@ -41,6 +41,8 @@ pub struct Settings {
     pub search_sources: [bool; 3],
     /// 搜索类型筛选：all | track | album。
     pub search_filter: String,
+    /// 网易云取流源：auto（未登录走 GD Studio，已登录走官方）| official | gd。
+    pub netease_source: String,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
             chain_qobuz: vec!["best".into()],
             search_sources: [true; 3],
             search_filter: "all".into(),
+            netease_source: "auto".into(),
         }
     }
 }
@@ -143,6 +146,11 @@ impl Settings {
             s.search_filter = match filter.as_str() {
                 "all" | "track" | "album" => filter,
                 _ => "all".into(),
+            };
+            let netease_source = str_val(gui, "netease_source", &s.netease_source);
+            s.netease_source = match netease_source.as_str() {
+                "official" | "gd" | "auto" => netease_source,
+                _ => "auto".into(),
             };
         }
         s.out_dir = resolve_out_dir(&s.out_dir);
@@ -235,6 +243,10 @@ impl Settings {
         gui.insert(
             "language".into(),
             toml::Value::String(self.language.clone()),
+        );
+        gui.insert(
+            "netease_source".into(),
+            toml::Value::String(self.netease_source.clone()),
         );
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
         gui.insert(

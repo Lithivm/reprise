@@ -15,8 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use reprise_net::http::HttpGet;
+use reprise_runtime::sources::netease::ResolveSource;
 
 use crate::icons::icon;
+use crate::settings::CONFIG_PATH;
 use crate::search_input::TextInput;
 use crate::view_download::PROVIDERS;
 use crate::widgets;
@@ -80,14 +82,26 @@ impl RepriseApp {
         let status = self.acct.status[idx].clone();
         let busy = self.acct.busy[idx];
         let logged_in = self.account_logged_in(idx);
-        let badge_fg = if logged_in { pal.ok } else { pal.muted };
-        let badge_text = self.t(if busy {
-            "account_working"
-        } else if logged_in {
-            "logged_in"
+        let gd_selected =
+            idx == 2 && self.netease_effective_source() == ResolveSource::GdStudio;
+        let (badge_fg, badge_text) = if gd_selected && !busy {
+            (pal.accent_text, self.t("netease_source_badge_gd"))
         } else {
-            "not_logged_in"
-        });
+            let fg = if logged_in { pal.ok } else { pal.muted };
+            let text = self.t(if busy {
+                "account_working"
+            } else if logged_in {
+                "logged_in"
+            } else {
+                "not_logged_in"
+            });
+            (fg, text)
+        };
+        let account_note = if idx == 2 && gd_selected {
+            "account_netease_gd"
+        } else {
+            ["account_apple", "account_qobuz", "account_netease"][idx]
+        };
 
         let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(12.0));
 
@@ -114,11 +128,12 @@ impl RepriseApp {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(widgets::source_name(self, source)),
                     )
-                    .child(div().text_sm().text_color(rgb(pal.muted)).child(self.t([
-                        "account_apple",
-                        "account_qobuz",
-                        "account_netease",
-                    ][idx]))),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t(account_note)),
+                    ),
             )
             .child(widgets::badge(pal.card_hover, badge_fg, badge_text))
             .child(icon(
@@ -134,6 +149,7 @@ impl RepriseApp {
             this.acct.expanded[idx] = !this.acct.expanded[idx];
             if idx == 2
                 && this.acct.expanded[idx]
+                && this.netease_effective_source() == ResolveSource::Official
                 && !this.account_logged_in(idx)
                 && this.acct.qr.is_none()
                 && this.acct.status[2].is_none()
@@ -166,7 +182,7 @@ impl RepriseApp {
             let form = match idx {
                 0 => self.apple_form(cx),
                 1 => self.qobuz_form(cx),
-                _ => self.netease_qr(cx),
+                _ => self.netease_form(cx),
             };
             // 测试连接（三源共用）。
             let test = widgets::icon_button(
@@ -413,6 +429,119 @@ impl RepriseApp {
         self.acct.apple_otp_error = false;
         self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
         window.blur(cx);
+        cx.notify();
+    }
+
+    fn netease_effective_source(&self) -> ResolveSource {
+        ResolveSource::from_setting(&self.settings.netease_source, crate::netease_logged_in())
+    }
+
+    /// 网易云取流源：互斥打勾复选框（扫码登录 / GD Studio API）+ 对应内容区。
+    fn netease_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let effective = self.netease_effective_source();
+        let official =
+            self.netease_source_row(ResolveSource::Official, "netease_source_official", cx);
+        let gd = self.netease_source_row(ResolveSource::GdStudio, "netease_source_gd", cx);
+        let body = if effective == ResolveSource::GdStudio {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(10.0))
+                .rounded_lg()
+                .bg(rgb(pal.card_hover))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.fg))
+                        .child(self.t("netease_gd_notice")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(self.t("netease_gd_search_note")),
+                )
+        } else {
+            div().flex().flex_col().gap_2().child(self.netease_qr(cx))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("netease_source_group")),
+            )
+            .child(official)
+            .child(gd)
+            .child(body)
+    }
+
+    /// 互斥打勾复选框行（选中态打勾；点选即切换）。
+    fn netease_source_row(
+        &mut self,
+        target: ResolveSource,
+        label_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl gpui::IntoElement + use<> {
+        let pal = self.pal();
+        let active = self.netease_effective_source() == target;
+        let boxed = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(rgb(pal.control_border()))
+            .when(active, |el| el.bg(rgb(pal.accent_soft)))
+            .when(active, |el| el.child(icon("check", pal.accent_text, 12.0)));
+        let row = div()
+            .id((
+                "netease-source",
+                usize::from(target == ResolveSource::GdStudio),
+            ))
+            .flex()
+            .items_center()
+            .gap_2()
+            .p(px(6.0))
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(pal.card_hover)))
+            .child(boxed)
+            .child(div().text_sm().child(self.t(label_key)));
+        widgets::click(row, cx, move |this, _, cx| {
+            this.select_netease_source(target, cx)
+        })
+    }
+
+    fn select_netease_source(&mut self, target: ResolveSource, cx: &mut Context<Self>) {
+        let setting = match target {
+            ResolveSource::Official => "official",
+            ResolveSource::GdStudio => "gd",
+        };
+        self.settings.netease_source = setting.to_owned();
+        self.editing.netease_source = setting.to_owned();
+        if let Err(error) = self.settings.save(Path::new(CONFIG_PATH)) {
+            eprintln!("netease source save failed: {error}");
+        }
+        if target == ResolveSource::GdStudio {
+            // 切到 GD 源：让进行中的二维码轮询失效并清理界面状态。
+            self.qr_gen = self.qr_gen.wrapping_add(1);
+            self.qr_polling = false;
+            self.acct.qr = None;
+            self.acct.busy[2] = false;
+            self.acct.status[2] = None;
+        } else if !crate::netease_logged_in()
+            && self.acct.qr.is_none()
+            && self.acct.status[2].is_none()
+        {
+            self.start_netease_qr();
+        }
         cx.notify();
     }
 

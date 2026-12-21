@@ -26,6 +26,7 @@ use reprise_net::http::HttpAll;
 use crate::run::{RunOptions, TrackProgress};
 use crate::runtime::Runtime;
 use crate::sources::naming::NamingTemplates;
+use crate::sources::netease::ResolveSource;
 use crate::sources::netease::client::NeteaseClient;
 use crate::sources::netease::engine::{Engine, EngineOptions, TrackError};
 use crate::sources::netease::link::ResourceKind;
@@ -279,6 +280,8 @@ pub struct NeteaseOptions {
     pub dir_template: Option<String>,
     /// 曲目级并发（集合目标内并发下载；<=1 串行）。
     pub concurrency: u32,
+    /// 取流来源：官方 eapi 或 GD Studio 公共解析 API。
+    pub resolve_source: ResolveSource,
 }
 
 // ---------------------------------------------------------------------------
@@ -624,6 +627,7 @@ fn netease(
         name_template,
         dir_template,
         concurrency,
+        resolve_source,
     } = options;
 
     // 选项先校验（纯计算，不发网络）。
@@ -681,6 +685,7 @@ fn netease(
         quality_priority: priority,
         name_template,
         dir_template,
+        resolve_source,
     };
 
     enum TrackOutcome {
@@ -972,6 +977,7 @@ mod tests {
                     name_template: None,
                     dir_template: None,
                     concurrency: 1,
+                    resolve_source: ResolveSource::Official,
                 },
             }),
             None,

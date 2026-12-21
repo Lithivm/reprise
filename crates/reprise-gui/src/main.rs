@@ -56,7 +56,7 @@ use reprise_runtime::sources::naming::NamingTemplates;
 use reprise_runtime::sources::netease::client::QrState;
 use reprise_runtime::sources::netease::link::ResourceKind;
 use reprise_runtime::sources::netease::session::Session;
-use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient};
+use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient, ResolveSource};
 use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession};
 use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceResult};
 
@@ -112,6 +112,7 @@ pub enum JobParams {
         embed_cover: bool,
         write_lyrics: bool,
         concurrency: u32,
+        resolve_source: ResolveSource,
     },
 }
 
@@ -632,6 +633,10 @@ impl RepriseApp {
                 embed_cover: s.embed_cover,
                 write_lyrics: s.fetch_lyrics,
                 concurrency,
+                resolve_source: ResolveSource::from_setting(
+                    &s.netease_source,
+                    netease_logged_in(),
+                ),
             },
         };
         let label = format!("{} — {}", hit.title, hit.artist);
@@ -1009,6 +1014,13 @@ pub fn netease_available() -> bool {
     Session::load(Path::new(STATE_DIR)).is_some()
 }
 
+/// 网易云会话是否带登录态（`MUSIC_U`），用于 `auto` 取流源选择。
+pub fn netease_logged_in() -> bool {
+    Session::load(Path::new(STATE_DIR))
+        .map(|s| s.is_logged_in())
+        .unwrap_or(false)
+}
+
 /// worker：构造客户端 + 调统一编排层；进度/结果经 mpsc 回 UI。
 fn cover_request_url(url: &str) -> String {
     if url.contains("mzstatic.com") {
@@ -1186,6 +1198,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, proxy: String, tx: Sender<UiE
                 embed_cover,
                 write_lyrics,
                 concurrency,
+                resolve_source,
             } => {
                 let client = NeteaseClient::new(
                     http.clone(),
@@ -1213,6 +1226,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, proxy: String, tx: Sender<UiE
                             name_template: None,
                             dir_template: None,
                             concurrency,
+                            resolve_source,
                         },
                     }),
                     Some(progress),

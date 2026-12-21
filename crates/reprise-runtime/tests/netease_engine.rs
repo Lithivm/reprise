@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use reprise_net::http::{HttpError, HttpGet, HttpPost, HttpStream, HttpResponse};
 use reprise_runtime::sources::netease::client::{ClientOptions, NeteaseClient};
+use reprise_runtime::sources::netease::ResolveSource;
 use reprise_runtime::sources::netease::engine::{
     Engine, EngineOptions, FailKind, TrackError, journal_path, tuning,
 };
@@ -35,6 +36,10 @@ struct NeteaseMock {
     stream_calls: AtomicUsize,
     /// 探针是否已弹过（区分探针与分块请求）。
     probed: AtomicUsize,
+    /// GD Studio API 的响应体（设置后所有 `music-api.gdstudio.xyz` GET 返回它）。
+    gd_body: Mutex<Option<String>>,
+    /// GD API 收到的请求（URL, headers）。
+    gd_requests: Mutex<Vec<(String, BTreeMap<String, String>)>>,
 }
 
 impl NeteaseMock {
@@ -48,7 +53,14 @@ impl NeteaseMock {
             ranges: Mutex::new(Vec::new()),
             stream_calls: AtomicUsize::new(0),
             probed: AtomicUsize::new(0),
+            gd_body: Mutex::new(None),
+            gd_requests: Mutex::new(Vec::new()),
         })
+    }
+
+    fn with_gd(self: &Arc<Self>, body: String) -> Arc<Self> {
+        *self.gd_body.lock().unwrap() = Some(body);
+        self.clone()
     }
 
     fn with_fail_ranges(self: &Arc<Self>, n: usize) -> Arc<Self> {
@@ -74,10 +86,22 @@ impl NeteaseMock {
 impl HttpGet for NeteaseMock {
     fn get(
         &self,
-        _url: &str,
-        _headers: &BTreeMap<String, String>,
+        url: &str,
+        headers: &BTreeMap<String, String>,
         range: Option<(u64, u64)>,
     ) -> Result<HttpResponse, HttpError> {
+        if url.contains("music-api.gdstudio.xyz") {
+            self.gd_requests
+                .lock()
+                .unwrap()
+                .push((url.to_owned(), headers.clone()));
+            let body = self.gd_body.lock().unwrap().clone().unwrap_or_default();
+            return Ok(HttpResponse {
+                status: 200,
+                body: body.into_bytes(),
+                headers: Vec::new(),
+            });
+        }
         let Some((start, length)) = range else {
             return Err(HttpError::new("unexpected plain GET"));
         };
@@ -261,6 +285,7 @@ fn engine_options(out: &Path) -> EngineOptions {
         quality_priority: Vec::new(),
         name_template: None,
         dir_template: None,
+        resolve_source: ResolveSource::Official,
     }
 }
 
@@ -462,6 +487,40 @@ fn quality_priority_falls_back_to_lower() {
     let written = std::fs::read(final_path(&out, 1)).unwrap();
     assert_eq!(written, data);
     std::fs::remove_dir_all(&out).ok();
+}
+
+#[test]
+fn gd_source_downloads_without_official_api() {
+    let data = payload();
+    // GD 返回的 size 故意不与实际字节一致：GD 模式跳过严格大小校验。
+    let gd = format!(
+        r#"{{"url":"https://cdn.example/a.mp3","br":320,"size":{},"from":"music.gdstudio.xyz"}}"#,
+        data.len() + 12_345
+    );
+    let mock = NeteaseMock::new(data.clone(), Vec::new()).with_gd(gd);
+    let engine = build(mock.clone());
+    let out = temp_out("gd");
+    let mut opts = engine_options(&out);
+    opts.level = Level::Exhigh;
+    opts.resolve_source = ResolveSource::GdStudio;
+    let result = engine.download_track(&track(77), &opts, no_progress()).unwrap();
+    assert!(result.path.exists());
+    assert_eq!(result.level, "exhigh");
+    assert_eq!(result.bytes, data.len() as u64);
+    assert_eq!(
+        result.path.extension().and_then(|e| e.to_str()),
+        Some("mp3")
+    );
+    let requests = mock.gd_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.contains("types=url"));
+    assert!(requests[0].0.contains("source=netease"));
+    assert!(requests[0].0.contains("id=77"));
+    assert!(requests[0].0.contains("br=320"));
+    assert_eq!(
+        requests[0].1.get("Referer").map(String::as_str),
+        Some("https://music.gdstudio.xyz/")
+    );
 }
 
 #[test]

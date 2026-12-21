@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 use reprise_net::http::HttpAll;
 use reprise_net::urls::sanitize_filename;
 
+use crate::sources::netease::ResolveSource;
 use crate::sources::netease::client::{Error as ApiError, NeteaseClient};
+use crate::sources::netease::gd::GdStudioClient;
 use crate::sources::netease::models::{Availability, Level, SongUrl, Track};
 use crate::sources::netease::session::SysRng;
 
@@ -1267,6 +1269,8 @@ pub struct EngineOptions {
     pub name_template: Option<String>,
     /// 目录模板（M5⑤；缺省专辑名）。复用 `reprise-net::urls` 渲染。
     pub dir_template: Option<String>,
+    /// 取流来源：官方 eapi 或 GD Studio 公共解析 API（未登录默认，见 [`ResolveSource`]）。
+    pub resolve_source: ResolveSource,
 }
 
 impl Default for EngineOptions {
@@ -1281,6 +1285,7 @@ impl Default for EngineOptions {
             quality_priority: Vec::new(),
             name_template: None,
             dir_template: None,
+            resolve_source: ResolveSource::Official,
         }
     }
 }
@@ -1301,18 +1306,22 @@ pub struct Engine {
     api: NeteaseClient,
     fetcher: Fetcher,
     resolver: UrlResolver,
+    /// GD Studio 公共解析（免登录取流；仅 `ResolveSource::GdStudio` 时使用）。
+    gd: GdStudioClient,
     limiter: Arc<Limiter>,
 }
 
 impl Engine {
     pub fn new(api: NeteaseClient, http: Arc<dyn HttpAll>) -> Self {
         let limiter = Limiter::new();
-        let fetcher = Fetcher::new(http, limiter.clone());
+        let fetcher = Fetcher::new(http.clone(), limiter.clone());
         let resolver = UrlResolver::new(api.clone());
+        let gd = GdStudioClient::new(http);
         Self {
             api,
             fetcher,
             resolver,
+            gd,
             limiter,
         }
     }
@@ -1329,8 +1338,35 @@ impl Engine {
         self.limiter.stop_controller();
     }
 
-    /// 解析曲目下载 URL（流式端点 → 下载端点兜底 → VIP/版权/音质判定）。
-    fn resolve_song(&self, track: &Track, level: Level, upcoming: &[u64], fresh: bool) -> Result<SongUrl, TrackError> {
+    /// 解析曲目下载 URL。
+    ///
+    /// `GdStudio`：只走 GD Studio 公共解析 API（互斥，不混用账号权益），
+    /// 失败/无源直接报错并提示切换到登录源；`Official`：流式端点 → 下载端点兜底 →
+    /// VIP/版权/音质判定（原逻辑）。
+    fn resolve_song(
+        &self,
+        track: &Track,
+        level: Level,
+        upcoming: &[u64],
+        fresh: bool,
+        source: ResolveSource,
+    ) -> Result<SongUrl, TrackError> {
+        if source == ResolveSource::GdStudio {
+            return match self.gd.resolve(track.id, level) {
+                Ok(Some(song)) if song.is_usable() => Ok(song),
+                Ok(_) => Err(TrackError::failed(
+                    FailKind::Network,
+                    format!(
+                        "GD Studio API returned no audio source for track {} (try the login source)",
+                        track.id
+                    ),
+                )),
+                Err(e) => Err(TrackError::failed(
+                    FailKind::Network,
+                    format!("GD Studio API request failed: {e}"),
+                )),
+            };
+        }
         let mut song = self
             .resolver
             .resolve(level, track.id, upcoming, fresh)
@@ -1398,7 +1434,7 @@ impl Engine {
         let mut song = None;
         let mut last_err = None;
         for &lvl in &candidates {
-            match self.resolve_song(track, lvl, &upcoming, false) {
+            match self.resolve_song(track, lvl, &upcoming, false, opts.resolve_source) {
                 Ok(s) => {
                     song = Some(s);
                     break;
@@ -1455,7 +1491,9 @@ impl Engine {
         let bytes = loop {
             let result = self.fetcher.download(FetchRequest {
                 url: song.url.clone().expect("usable song has a url"),
-                size_hint: (song.size > 0).then_some(song.size),
+                // GD 的 size 来自第三方（可能不一致）：不当作分块总长，让 Fetcher 自行探测。
+                size_hint: (opts.resolve_source == ResolveSource::Official && song.size > 0)
+                    .then_some(song.size),
                 dest: part_path.clone(),
                 progress: progress.clone(),
                 resume: Some(Resume {
@@ -1465,8 +1503,12 @@ impl Engine {
             });
             match result {
                 Ok(n) => {
-                    // 校验：大小 + MD5。
-                    match verify_file(&part_path, song.size, song.md5.as_deref()) {
+                    // 校验：大小 + MD5。GD 无 MD5 且 size 来自第三方，跳过严格校验。
+                    let (expect_size, expect_md5) = match opts.resolve_source {
+                        ResolveSource::Official => (song.size, song.md5.as_deref()),
+                        ResolveSource::GdStudio => (0, None),
+                    };
+                    match verify_file(&part_path, expect_size, expect_md5) {
                         Ok(()) => break n,
                         Err(msg) => {
                             discard_partial(&part_path);
@@ -1484,7 +1526,7 @@ impl Engine {
                 }
                 Err(FetchError::Forbidden(_)) => {
                     // 链接在排队期间过期：取新链接重试一次。
-                    song = self.resolve_song(track, opts.level, &upcoming, true)?;
+                    song = self.resolve_song(track, opts.level, &upcoming, true, opts.resolve_source)?;
                     continue;
                 }
                 Err(FetchError::Io(e)) => {
