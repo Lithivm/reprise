@@ -1563,53 +1563,28 @@ fn main() {
     });
 }
 
-/// 解析 ICO 目录，选最接近 `want`（像素）的帧：优先不小于 want 的最小帧，否则最接近帧。
-#[cfg(any(windows, test))]
-fn ico_frame(ico: &[u8], want: u16) -> Option<&[u8]> {
-    if ico.len() < 6 || ico[2] != 1 || ico[3] != 0 {
-        return None;
-    }
-    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
-    let mut best: Option<(u32, &[u8])> = None;
-    for i in 0..count {
-        let entry = 6 + i * 16;
-        if entry + 16 > ico.len() {
-            break;
-        }
-        let e = &ico[entry..entry + 16];
-        let w = if e[0] == 0 { 256u16 } else { u16::from(e[0]) };
-        let size = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
-        let off = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
-        if off + size > ico.len() {
-            continue;
-        }
-        let diff = (i32::from(w) - i32::from(want)).unsigned_abs();
-        let score = if w >= want { diff } else { 0x8000_0000 | diff };
-        if best.is_none_or(|(s, _)| score < s) {
-            best = Some((score, &ico[off..off + size]));
-        }
-    }
-    best.map(|(_, frame)| frame)
-}
-
-/// 从内嵌 ICO 选取合适帧，用 `WM_SETICON` 设置窗口大/小图标（任务栏/Alt-Tab）。
+/// 从内嵌 ICO 设置窗口大/小图标（任务栏/Alt-Tab）。
 ///
-/// 背景：释放/调试链接时 MinGW ld 合并 `.rsrc` 报 `multiple non-default manifests`，
-/// 导致 winres 嵌入的 exe 图标资源被丢弃；GPUI 的 `load_icon()` 按 exe 资源 ID 1
-/// 加载图标失败（HICON 为空），任务栏就没有图标。这里直接从内嵌 ICO 创建 HICON，
-/// 不依赖 exe 资源，绕开链接器合并问题。
+/// 背景：
+/// 1. 链接时 MinGW ld 合并 `.rsrc` 报 `multiple non-default manifests`（gpui manifest 与
+///    MinGW default-manifest 冲突），winres 嵌入的 exe 图标资源被丢弃；GPUI 的
+///    `load_icon()` 按 exe 资源 ID 1 加载图标失败（HICON 为空）。
+/// 2. 本 ICO 的各帧是 PNG 压缩格式；`CreateIconFromResourceEx` 对 PNG 帧支持不可靠，
+///    因此把内嵌 ICO 写到临时文件再用 `LoadImageW(LR_LOADFROMFILE)` 加载（支持 PNG 帧与
+///    按尺寸选帧），并同时设置窗口图标（WM_SETICON）与窗口类图标（SetClassLongPtr）。
 #[cfg(windows)]
 fn apply_window_icon(window: &Window) {
     use raw_window_handle::RawWindowHandle;
+    use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconFromResourceEx, GetSystemMetrics, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON,
-        SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+        GCLP_HICON, GCLP_HICONSM, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_LOADFROMFILE, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW,
+        SetClassLongPtrW, WM_SETICON,
     };
 
     const ICO: &[u8] = include_bytes!("../../../assets/branding/reprise-icon.ico");
 
-    // GPUI 的 `Window::window_handle()`（返回 AnyWindowHandle）遮蔽了 trait 方法，需显式调用。
     let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -1617,27 +1592,36 @@ fn apply_window_icon(window: &Window) {
         return;
     };
     let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+
+    // LoadImageW(LR_LOADFROMFILE) 需要磁盘路径：把内嵌 ICO 写到一个临时文件。
+    let icon_path = std::env::temp_dir().join("reprise-gui-icon.ico");
+    if std::fs::write(&icon_path, ICO).is_err() {
+        return;
+    }
+    let wide: Vec<u16> = icon_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
-        for (which, cx_metric, cy_metric) in [
-            (ICON_BIG, SM_CXICON, SM_CYICON),
-            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+        let name = windows::core::PCWSTR(wide.as_ptr());
+        for (which, cx_metric, cy_metric, class_index) in [
+            (ICON_BIG, SM_CXICON, SM_CYICON, GCLP_HICON),
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON, GCLP_HICONSM),
         ] {
             let cx = GetSystemMetrics(cx_metric);
             let cy = GetSystemMetrics(cy_metric);
-            let Some(frame) = ico_frame(ICO, cx.max(16) as u16) else {
+            let Ok(handle) = LoadImageW(None, name, IMAGE_ICON, cx, cy, LR_LOADFROMFILE) else {
                 continue;
             };
-            let Ok(hicon) =
-                CreateIconFromResourceEx(frame, true, 0x0003_0000, cx, cy, Default::default())
-            else {
-                continue;
-            };
+            let hicon = handle.0 as isize;
             SendMessageW(
                 hwnd,
                 WM_SETICON,
                 Some(WPARAM(which as usize)),
-                Some(LPARAM(hicon.0 as isize)),
+                Some(LPARAM(hicon)),
             );
+            SetClassLongPtrW(hwnd, class_index, hicon);
         }
     }
 }
@@ -1650,28 +1634,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ico_frame_prefers_smallest_not_smaller_than_request() {
-        // 合成 ICO：16px 帧（4 字节 'A'）与 32px 帧（8 字节 'B'）。
-        let mut ico = vec![0u8, 0, 1, 0, 2, 0];
-        let mut entry = |w: u8, size: u32, off: u32| {
-            let mut e = [0u8; 16];
-            e[0] = w;
-            e[1] = w;
-            e[4..6].copy_from_slice(&1u16.to_le_bytes());
-            e[6..8].copy_from_slice(&32u16.to_le_bytes());
-            e[8..12].copy_from_slice(&size.to_le_bytes());
-            e[12..16].copy_from_slice(&off.to_le_bytes());
-            ico.extend_from_slice(&e);
-        };
-        entry(16, 4, 38);
-        entry(32, 8, 42);
-        ico.extend_from_slice(b"AAAA");
-        ico.extend_from_slice(b"BBBBBBBB");
-        assert_eq!(ico_frame(&ico, 16), Some(&b"AAAA"[..]));
-        assert_eq!(ico_frame(&ico, 20), Some(&b"BBBBBBBB"[..]));
-        // 请求超过最大帧时回退到最接近的帧（32）。
-        assert_eq!(ico_frame(&ico, 48), Some(&b"BBBBBBBB"[..]));
-        assert_eq!(ico_frame(b"not-ico", 16), None);
+    fn embedded_icon_asset_is_valid_ico() {
+        const ICO: &[u8] = include_bytes!("../../../assets/branding/reprise-icon.ico");
+        assert!(ICO.len() > 6);
+        // ICO 头：reserved=0, type=1, count>0。
+        assert_eq!(&ICO[..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes([ICO[4], ICO[5]]);
+        assert!(count > 0);
     }
 
     #[test]
