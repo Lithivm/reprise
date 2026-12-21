@@ -59,7 +59,7 @@ fn is_identity_root_filename(name: &str) -> bool {
 }
 
 /// 按长度与格式分类 GUID / 设备标识（hiro `classify_guid_shape`）。
-fn classify_guid_shape(value: &str) -> String {
+pub fn classify_guid_shape(value: &str) -> String {
     if value.is_empty() {
         return "absent".to_owned();
     }

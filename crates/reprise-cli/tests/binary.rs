@@ -188,11 +188,12 @@ fn device_show_with_device_json() {
 }
 
 #[test]
-fn device_unimplemented_subcommand_exits_1() {
-    // device new 尚未实现（需网络/预配占槽位）→ 退出 1；slots/unbind 已实现。
+fn device_new_requires_username_exits_2() {
+    // device new 已接线：缺 --username 由参数解析拒绝（退出 2），不再是未实现占位。
     let out = run_bin(&["device", "new"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(stderr_str(&out).contains("not implemented yet"), "{}", stderr_str(&out));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr_str(&out));
+    assert!(stderr_str(&out).contains("--username"), "{}", stderr_str(&out));
+    assert!(!stderr_str(&out).contains("not implemented yet"), "{}", stderr_str(&out));
 }
 
 #[test]

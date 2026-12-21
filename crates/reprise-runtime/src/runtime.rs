@@ -16,8 +16,12 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use reprise_auth::auth_types::SessionProfile;
+use reprise_auth::identity::{
+    android_id_from_username, identity_from_username,
+};
 use reprise_auth::live::token::{fetch_fps_certificate, FPS_CERT_URL};
-use reprise_auth::profile::DeviceProfile;
+use reprise_auth::profile::{provision_store, DeviceProfile};
+use reprise_auth::provisioning_messages::BodyEntropy;
 use reprise_auth::store::{StoreClient, StoreSession, StoreSigner, DEFAULT_AGENT};
 use reprise_crypto::classic_seed::{validate_account_material, ClassicSeedContext};
 use reprise_net::error::{Error, Result};
@@ -32,6 +36,10 @@ use crate::single_track::TrackError;
 
 /// hiro `net.DEFAULT_RETRIES`.
 pub const DEFAULT_RETRIES: u32 = 8;
+
+/// Default storefront hiro's port backend provisions with when no account
+/// storefront is available (`backends/port.py` `storefront='143441-1,29'`).
+const PROVISION_DEFAULT_STOREFRONT: &str = "143441-1,29";
 
 /// Optional overrides for [`Runtime::create_with`].
 pub struct CreateOptions<'a> {
@@ -170,6 +178,128 @@ impl Runtime {
             return Ok(None);
         }
         Ok(Some(port::load_profile(&target.to_string_lossy())?))
+    }
+
+    /// Provision a new store device identity in `state_dir` and return the
+    /// persisted [`DeviceProfile`] (hiro `Runtime.provision_device` +
+    /// `backends/port.py` `PortBackend.provision`).
+    ///
+    /// Writes `identity.json` (username/android_id/guid/device_id) and
+    /// `device.json`. When an existing `identity.json` or `device.json` carries
+    /// a wrapper GUID for the same derived `android_id`, its F2 segment is
+    /// preserved. The effective storefront is the explicit non-empty value,
+    /// else the persisted account session storefront, else `143441-1,29`.
+    pub fn provision_device(
+        &self,
+        username: &str,
+        start_url: Option<&str>,
+        storefront: Option<&str>,
+    ) -> Result<DeviceProfile> {
+        self.provision_device_with_material(username, start_url, storefront, None, None)
+    }
+
+    fn provision_device_with_material(
+        &self,
+        username: &str,
+        start_url: Option<&str>,
+        storefront: Option<&str>,
+        hardware: Option<[u8; 20]>,
+        entropy: Option<BodyEntropy>,
+    ) -> Result<DeviceProfile> {
+        let log = get_logger("runtime");
+        log.info(&format!(
+            "device: provisioning new profile (state={}, backend={})",
+            self.state_dir.display(),
+            self.backend_name
+        ));
+        fs::create_dir_all(&self.state_dir)
+            .map_err(|e| Error::new(format!("create {}: {e}", self.state_dir.display())))?;
+
+        let stored = read_json_object_optional(&self.path("identity.json"))?;
+        let stored_device = read_json_object_optional(&self.path("device.json"))?;
+        let stored_username = stored
+            .as_ref()
+            .and_then(|data| data.get("username"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let effective_username = if username.is_empty() {
+            stored_username
+        } else {
+            username
+        };
+        if effective_username.is_empty() {
+            return Err(Error::new(
+                "provision needs a username when identity.json is absent",
+            ));
+        }
+
+        // Preserve a legacy wrapper GUID's F2 for the same derived android_id.
+        let expected_android_id = android_id_from_username(effective_username)?;
+        let mut f2: Option<String> = None;
+        for candidate in [stored.as_ref(), stored_device.as_ref()].into_iter().flatten() {
+            let candidate_android_id = candidate
+                .get("android_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if candidate_android_id != expected_android_id {
+                continue;
+            }
+            if let Some(segment) = candidate
+                .get("guid")
+                .and_then(Value::as_str)
+                .and_then(wrapper_guid_f2)
+            {
+                f2 = Some(segment.to_owned());
+                break;
+            }
+        }
+        let identity = identity_from_username(effective_username, f2.as_deref())?;
+
+        let storefront = match storefront.filter(|value| !value.is_empty()) {
+            Some(value) => value.to_owned(),
+            None => self
+                .account_storefront_hint()
+                .unwrap_or_else(|| PROVISION_DEFAULT_STOREFRONT.to_owned()),
+        };
+        let profile = provision_store(
+            &self.http,
+            &identity,
+            self.clock.now(),
+            hardware,
+            entropy,
+            &storefront,
+            start_url,
+            None,
+        )?;
+
+        let saved_username = if username.is_empty() {
+            stored_username
+        } else {
+            username
+        };
+        self.save_json(
+            "identity.json",
+            &json!({
+                "username": saved_username,
+                "android_id": identity.android_id,
+                "guid": identity.guid,
+                "device_id": identity.device_id,
+            }),
+        )?;
+        self.save_json("device.json", &profile.to_dict())?;
+        self.device()?
+            .ok_or_else(|| Error::new("provisioning produced no device.json"))
+    }
+
+    /// Persisted account session storefront hint (hiro `_account_storefront_hint`),
+    /// ignoring a missing or unreadable session.
+    fn account_storefront_hint(&self) -> Option<String> {
+        let session = self.store_session().ok()?;
+        if session.storefront.is_empty() {
+            None
+        } else {
+            Some(session.storefront)
+        }
     }
 
     /// Load the optional store-leg [`DeviceProfile`] from `store_state` or
@@ -642,6 +772,39 @@ fn first_file(material_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     }
     None
 }
+
+/// hiro `backends/port.py` `_guid_f2`: only a 111-char, six-segment wrapper GUID
+/// carries a usable F2 segment.
+fn wrapper_guid_f2(guid: &str) -> Option<&str> {
+    if guid.len() == 111 && guid.matches('.').count() == 5 {
+        guid.split('.').nth(1)
+    } else {
+        None
+    }
+}
+
+/// Read an optional JSON-object state file (hiro `backends/port.py` `_read_json`,
+/// rejecting non-object roots so callers can address fields safely).
+fn read_json_object_optional(path: &Path) -> Result<Option<Value>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|e| Error::new(format!("read {}: {e}", path.display())))?;
+    let data: Value = serde_json::from_str(&text)
+        .map_err(|e| Error::new(format!("invalid JSON in {}: {e}", path.display())))?;
+    if !data.is_object() {
+        return Err(Error::new(format!(
+            "{} must contain a JSON object",
+            path.display()
+        )));
+    }
+    Ok(Some(data))
+}
+
+#[cfg(test)]
+#[path = "runtime_device_new_tests.rs"]
+mod device_new_tests;
 
 /// Resolve the fallback Classic seed from `media_d80.bin` then the environment
 /// (hiro `Runtime.create`), warning rather than failing on invalid input.

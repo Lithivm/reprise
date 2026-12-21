@@ -4309,6 +4309,7 @@ dependencies = [
 name = "reprise-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "lofty",
  "plist",
  "reprise-auth",

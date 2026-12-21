@@ -98,6 +98,9 @@ fn run(argv: Vec<String>) -> i32 {
         }
         Command::Login(args) => reprise_cli::commands::login::execute(args, cli.json, quiet),
         Command::Device(args) => match &args.command {
+            reprise_cli::cli::DeviceCommand::New(a) => {
+                reprise_cli::commands::device::new(a, cli.json, quiet)
+            }
             reprise_cli::cli::DeviceCommand::List(a) => {
                 reprise_cli::commands::device::list(a)
             }
@@ -122,13 +125,6 @@ fn run(argv: Vec<String>) -> i32 {
             reprise_cli::cli::DeviceCommand::Unbind(a) => {
                 reprise_cli::commands::device::unbind(a, cli.json, quiet)
             }
-            other => {
-                eprintln!(
-                    "error: `device {}` is not implemented yet (see TODO.md stage plan)",
-                    device_command_name(other)
-                );
-                Ok(exit_codes::ACTION_FAILED)
-            }
         },
         Command::Doctor(args) => reprise_cli::commands::doctor::doctor(args),
         Command::Qobuz(args) => {
@@ -150,19 +146,5 @@ fn run(argv: Vec<String>) -> i32 {
             eprintln!("error: {error}");
             exit_codes::ACTION_FAILED
         }
-    }
-}
-
-fn device_command_name(command: &reprise_cli::cli::DeviceCommand) -> &'static str {
-    match command {
-        reprise_cli::cli::DeviceCommand::New(_) => "new",
-        reprise_cli::cli::DeviceCommand::Import(_) => "import",
-        reprise_cli::cli::DeviceCommand::List(_) => "list",
-        reprise_cli::cli::DeviceCommand::Show(_) => "show",
-        reprise_cli::cli::DeviceCommand::Verify(_) => "verify",
-        reprise_cli::cli::DeviceCommand::Export(_) => "export",
-        reprise_cli::cli::DeviceCommand::Remove(_) => "remove",
-        reprise_cli::cli::DeviceCommand::Slots(_) => "slots",
-        reprise_cli::cli::DeviceCommand::Unbind(_) => "unbind",
     }
 }

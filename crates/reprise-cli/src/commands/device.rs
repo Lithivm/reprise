@@ -2,20 +2,24 @@
 //! `device_cli.py` `_device_list`/`_device_show`/`_device_verify`/`_device_export`/`_device_import`）。
 //! 业务逻辑在 `reprise_runtime::device_admin`。
 //!
-//! `device slots` 已实现（远程槽位查询，只读）；`device new/unbind` 留待后续（见 TODO.md）。
+//! `device new/slots/unbind` 均已实现（new 会生成并持久化新设备身份）。
 
-use serde_json::Value;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
 
 use reprise_net::error::Result;
+use reprise_net::{HttpAll, UreqClient};
 use reprise_runtime::device_admin::{
-    export_device, import_device_dir, list_devices, remove_device, show_device, verify_device,
+    classify_guid_shape, export_device, import_device_dir, list_devices, mask_identifier,
+    remove_device, show_device, verify_device,
 };
 use reprise_runtime::device_remote::{list_device_slots, remove_device_slot};
 use reprise_runtime::runtime::{CreateOptions, Runtime};
 
 use crate::cli::{
-    DeviceExportArgs, DeviceImportArgs, DeviceListArgs, DeviceRemoveArgs, DeviceSelectArgs,
-    DeviceSlotsArgs, DeviceUnbindArgs, DeviceVerifyArgs,
+    DeviceExportArgs, DeviceImportArgs, DeviceListArgs, DeviceNewArgs, DeviceRemoveArgs,
+    DeviceSelectArgs, DeviceSlotsArgs, DeviceUnbindArgs, DeviceVerifyArgs,
 };
 use crate::output::emit_action_output;
 
@@ -38,6 +42,46 @@ pub fn show(args: &DeviceSelectArgs) -> Result<i32> {
     let target = args.device.as_deref().unwrap_or(args.state.as_str());
     let summary = show_device(target)?;
     print_json(&summary);
+    Ok(0)
+}
+
+/// `reprise device new`：生成并持久化新设备身份（hiro `_device_new`）。
+pub fn new(args: &DeviceNewArgs, json: bool, quiet: bool) -> Result<i32> {
+    if args.cacert.is_some() || args.insecure {
+        eprintln!("warning: --cacert/--insecure are not supported yet; ignored");
+    }
+    let http = match args.proxy.as_deref() {
+        Some(url) => Some(Arc::new(UreqClient::with_proxy_url(url)?) as Arc<dyn HttpAll>),
+        None => None,
+    };
+    let runtime = Runtime::create_with(
+        &args.state,
+        &CreateOptions {
+            http,
+            backend: "port",
+            ..Default::default()
+        },
+    )?;
+    let profile = runtime.provision_device(
+        &args.username,
+        args.start_url.as_deref(),
+        args.storefront.as_deref(),
+    )?;
+    let payload = json!({
+        "android_id": profile.android_id,
+        "guid": profile.guid,
+        "storefront": profile.storefront,
+        "state": runtime.state_dir.display().to_string(),
+    });
+    let summary = format!(
+        "device new: state={} | storefront={} | android_id={} | guid={} ({})",
+        payload["state"].as_str().unwrap_or(""),
+        payload["storefront"].as_str().unwrap_or(""),
+        payload["android_id"].as_str().unwrap_or(""),
+        classify_guid_shape(payload["guid"].as_str().unwrap_or("")),
+        mask_identifier(payload["guid"].as_str().unwrap_or("")),
+    );
+    emit_action_output(json, quiet, &payload, &summary);
     Ok(0)
 }
 

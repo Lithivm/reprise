@@ -618,15 +618,27 @@ pub enum DeviceCommand {
 
 #[derive(Args, Debug)]
 pub struct DeviceNewArgs {
-    /// 设备名称
+    /// Apple ID / 账号名（用于派生设备身份）
     #[arg(long)]
-    pub name: Option<String>,
-    /// 设备类型（mac/ios/windows…）
-    #[arg(long)]
-    pub device_type: Option<String>,
+    pub username: String,
     /// 账号状态目录（默认 state）
     #[arg(long, default_value = "state")]
     pub state: String,
+    /// 覆盖 provisioning start 端点
+    #[arg(long)]
+    pub start_url: Option<String>,
+    /// Storefront 覆盖（默认账号会话 storefront 或 143441-1,29）
+    #[arg(long)]
+    pub storefront: Option<String>,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+    /// 自定义 CA 证书 bundle 路径（暂不支持，忽略）
+    #[arg(long)]
+    pub cacert: Option<String>,
+    /// 禁用 TLS 证书校验（暂不支持，忽略）
+    #[arg(long)]
+    pub insecure: bool,
 }
 
 #[derive(Args, Debug)]
