@@ -39,7 +39,7 @@ const MIN_GUID_PREFIX_LEN: usize = 6;
 const MANAGE_DEVICES_SLOT_INFO_PATH: &str = "/account/v1/devices/manageDevicesSlotInfo";
 const REMOVE_DEVICE_SLOT_PATH: &str = "/account/v1/devices/removeDeviceSlot/{guid}";
 const DEFAULT_BUY_HOST: &str = "buy.itunes.apple.com";
-const REMOTE_SLOT_REAUTH_GUIDANCE: &str = "Remote device slot management requires fresh authentication and SAP signing (AuthDialogAdaptor / 5008). Next: run `reprise login` and retry immediately.";
+const REMOTE_SLOT_REAUTH_GUIDANCE: &str = "Remote device slot management requires fresh authentication and SAP signing (AuthDialogAdaptor / 5008). Next: run `reprise login` or sign in from the GUI account page, then retry immediately.";
 
 /// A single device slot returned by `manageDevicesSlotInfo` (hiro `RemoteDeviceSlot`).
 #[derive(Debug, Clone)]
@@ -232,6 +232,12 @@ fn trim_ascii_start(bytes: &[u8]) -> &[u8] {
         start += 1;
     }
     &bytes[start..]
+}
+
+/// Whether a rendered device-slot error is the fresh-authentication refusal
+/// produced by [`parse_device_slots_response`] / [`parse_remove_slot_response`].
+pub fn is_reauth_error(message: &str) -> bool {
+    message.contains("fresh authentication and SAP signing")
 }
 
 /// Whether the response signals a fresh-authentication requirement
@@ -941,6 +947,14 @@ mod tests {
             &json!({"metrics": {"dialogId": "MZFinance.AccountSummaryLoginRequired"}})
         ));
         assert!(!is_reauth_required(200, &json!({"devicesSlotInfo": []})));
+    }
+
+    #[test]
+    fn reauth_error_message_is_recognized() {
+        let body = json!({"failureType": "5008"});
+        let err = parse_device_slots_response(200, body.to_string().as_bytes()).unwrap_err();
+        assert!(is_reauth_error(&err.to_string()));
+        assert!(!is_reauth_error("Remote device slot query failed (HTTP 500)"));
     }
 
     #[test]

@@ -1,18 +1,22 @@
 //! 设置页：Apple ID 设备槽位管理（远程列表 / 移除）。
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
-    Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div, prelude::*, px,
-    rgb, rgba,
+    ClipboardItem, Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div,
+    prelude::*, px, rgb, rgba,
 };
 use serde_json::Value;
 
 use reprise_net::HttpAll;
+use reprise_runtime::runtime::Runtime;
 
 use crate::widgets::{self, ButtonKind};
-use crate::{RepriseApp, STATE_DIR};
+use crate::{RepriseApp, STATE_DIR, Tab, UiEvent};
 
 #[derive(Clone)]
 pub struct AppleDeviceSlot {
@@ -49,6 +53,24 @@ pub struct DeviceAdminState {
 }
 
 impl RepriseApp {
+    fn device_reauth_credentials(&mut self, cx: &mut Context<Self>) -> Option<(String, String)> {
+        let email = self.acct.apple_email.update(cx, |t, _| t.content());
+        let password = self.acct.apple_pwd.update(cx, |t, _| t.content());
+        let email = email.trim();
+        if email.is_empty() || password.is_empty() {
+            return None;
+        }
+        Some((email.to_owned(), password))
+    }
+
+    fn device_reauth_context(&self) -> ReauthContext {
+        ReauthContext {
+            tx: self.events_tx.clone(),
+            otp_slot: Arc::clone(&self.acct.otp_slot),
+            otp_cancel: Arc::clone(&self.acct.otp_cancel),
+        }
+    }
+
     pub fn ensure_apple_devices_loaded(&mut self, cx: &mut Context<Self>) {
         if self.devices.loaded || self.devices.loading || self.devices.unbinding {
             return;
@@ -81,8 +103,10 @@ impl RepriseApp {
         self.devices.confirm_guid = None;
         let tx = self.events_tx.clone();
         let proxy = self.settings.proxy.clone();
+        let creds = self.device_reauth_credentials(cx);
+        let reauth = self.device_reauth_context();
         std::thread::spawn(move || {
-            let result = load_apple_devices_blocking(&proxy);
+            let result = load_apple_devices_blocking(&proxy, creds.as_ref(), &reauth);
             let _ = tx.send(crate::UiEvent::DeviceSlotsLoaded(result));
         });
         cx.notify();
@@ -98,12 +122,14 @@ impl RepriseApp {
         self.devices.notice = None;
         let tx = self.events_tx.clone();
         let proxy = self.settings.proxy.clone();
+        let creds = self.device_reauth_credentials(cx);
+        let reauth = self.device_reauth_context();
         std::thread::spawn(move || {
-            let unbind = unbind_apple_device_blocking(&proxy, &guid);
+            let unbind = unbind_apple_device_blocking(&proxy, &guid, creds.as_ref(), &reauth);
             let report = unbind
                 .as_ref()
                 .ok()
-                .map(|_| load_apple_devices_blocking(&proxy));
+                .map(|_| load_apple_devices_blocking(&proxy, creds.as_ref(), &reauth));
             let _ = tx.send(crate::UiEvent::DeviceUnbound {
                 target: guid,
                 error: unbind.err(),
@@ -215,14 +241,54 @@ impl RepriseApp {
         );
 
         if let Some(error) = self.devices.error.clone() {
+            let reauth = reprise_runtime::device_remote::is_reauth_error(&error);
+            let copy = widgets::chip(
+                "devices-error-copy",
+                self.t("devices_copy_error"),
+                false,
+                pal,
+                cx,
+                |this, _, cx| {
+                    let Some(error) = this.devices.error.clone() else {
+                        return;
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(error));
+                    this.devices.notice = Some(this.t("devices_error_copied").to_owned());
+                    cx.notify();
+                },
+            );
+            let mut actions = div().flex().items_center().gap_2().flex_shrink_0().child(copy);
+            if reauth {
+                actions = actions.child(widgets::chip(
+                    "devices-relogin",
+                    self.t("devices_relogin"),
+                    false,
+                    pal,
+                    cx,
+                    |this, window, cx| {
+                        this.tab = Tab::Account;
+                        window.blur(cx);
+                        cx.notify();
+                    },
+                ));
+            }
             body = body.child(
                 div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
                     .rounded_md()
                     .p(px(10.0))
                     .bg(rgb(pal.danger_bg))
                     .text_sm()
                     .text_color(rgb(pal.danger))
-                    .child(SharedString::from(error)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(error)),
+                    )
+                    .child(actions),
             );
         }
         if let Some(notice) = self.devices.notice.clone() {
@@ -486,7 +552,47 @@ fn apple_logged_in() -> bool {
     Path::new(STATE_DIR).join("store.json").exists()
 }
 
-fn make_runtime(proxy: &str) -> Result<reprise_runtime::runtime::Runtime, String> {
+#[derive(Clone)]
+struct ReauthContext {
+    tx: Sender<UiEvent>,
+    otp_slot: Arc<Mutex<Option<String>>>,
+    otp_cancel: Arc<AtomicBool>,
+}
+
+impl ReauthContext {
+    fn login(&self, runtime: &Runtime, email: &str, password: &str) -> Result<(), String> {
+        self.otp_cancel.store(false, Ordering::SeqCst);
+        *self.otp_slot.lock().unwrap() = None;
+        let tx_otp = self.tx.clone();
+        let otp_slot = Arc::clone(&self.otp_slot);
+        let otp_cancel = Arc::clone(&self.otp_cancel);
+        let result = runtime.login(reprise_runtime::resilience::LoginOptions {
+            email,
+            password,
+            two_factor: Some(&mut move || {
+                let _ = tx_otp.send(UiEvent::AppleOtpRequired);
+                for _ in 0..600 {
+                    if otp_cancel.load(Ordering::SeqCst) {
+                        return String::new();
+                    }
+                    if let Some(code) = otp_slot.lock().unwrap().take() {
+                        if !code.trim().is_empty() {
+                            return code;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                String::new()
+            }),
+            store_state: Some(STATE_DIR),
+            session_out: None,
+        });
+        let _ = self.tx.send(UiEvent::AppleReauthDone);
+        result.map(|_| ()).map_err(|error| error.to_string())
+    }
+}
+
+fn make_runtime(proxy: &str) -> Result<Runtime, String> {
     let http: Arc<dyn HttpAll> = Arc::new(crate::build_http_client(proxy));
     reprise_runtime::runtime::Runtime::create_with(
         STATE_DIR,
@@ -500,31 +606,66 @@ fn make_runtime(proxy: &str) -> Result<reprise_runtime::runtime::Runtime, String
     .map_err(|error| error.to_string())
 }
 
-fn load_apple_devices_blocking(proxy: &str) -> Result<AppleDeviceSlots, String> {
+fn retry_with_reauth<T>(
+    runtime: &Runtime,
+    creds: Option<&(String, String)>,
+    reauth: &ReauthContext,
+    mut action: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    match action() {
+        Err(error) if reprise_runtime::device_remote::is_reauth_error(&error) => {
+            let Some((email, password)) = creds else {
+                return Err(error);
+            };
+            if let Err(login_error) = reauth.login(runtime, email, password) {
+                return Err(format!(
+                    "{error}\nAutomatic re-authentication failed: {login_error}"
+                ));
+            }
+            action()
+        }
+        other => other,
+    }
+}
+
+fn load_apple_devices_blocking(
+    proxy: &str,
+    creds: Option<&(String, String)>,
+    reauth: &ReauthContext,
+) -> Result<AppleDeviceSlots, String> {
     let runtime = make_runtime(proxy)?;
-    let value = reprise_runtime::device_remote::list_device_slots(
-        &runtime,
-        Some(STATE_DIR),
-        true,
-        &[Some(Path::new(STATE_DIR))],
-    )
-    .map_err(|error| error.to_string())?;
+    let value = retry_with_reauth(&runtime, creds, reauth, || {
+        reprise_runtime::device_remote::list_device_slots(
+            &runtime,
+            Some(STATE_DIR),
+            true,
+            &[Some(Path::new(STATE_DIR))],
+        )
+        .map_err(|error| error.to_string())
+    })?;
     Ok(parse_device_slots(&value))
 }
 
-fn unbind_apple_device_blocking(proxy: &str, guid: &str) -> Result<(), String> {
+fn unbind_apple_device_blocking(
+    proxy: &str,
+    guid: &str,
+    creds: Option<&(String, String)>,
+    reauth: &ReauthContext,
+) -> Result<(), String> {
     let runtime = make_runtime(proxy)?;
-    reprise_runtime::device_remote::remove_device_slot(
-        &runtime,
-        Some(STATE_DIR),
-        Some(guid),
-        None,
-        false,
-        true,
-        &[Some(Path::new(STATE_DIR))],
-    )
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+    retry_with_reauth(&runtime, creds, reauth, || {
+        reprise_runtime::device_remote::remove_device_slot(
+            &runtime,
+            Some(STATE_DIR),
+            Some(guid),
+            None,
+            false,
+            true,
+            &[Some(Path::new(STATE_DIR))],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    })
 }
 
 fn text_field(value: &Value, key: &str) -> String {

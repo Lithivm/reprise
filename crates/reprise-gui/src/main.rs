@@ -254,6 +254,7 @@ pub enum UiEvent {
     /// 原生目录选择器结果（None=取消）。
     OutDirPicked(Option<String>),
     AppleOtpRequired,
+    AppleReauthDone,
     DeviceSlotsLoaded(Result<view_devices::AppleDeviceSlots, String>),
     DeviceUnbound {
         target: String,
@@ -815,6 +816,12 @@ impl RepriseApp {
                 self.acct.apple_otp_open = true;
                 self.acct.apple_otp_error = false;
                 self.acct.apple_otp_focus = true;
+                self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
+            }
+            UiEvent::AppleReauthDone => {
+                self.acct.apple_otp_open = false;
+                self.acct.apple_otp_error = false;
+                self.acct.apple_otp_focus = false;
                 self.acct.apple_2fa.update(cx, |t, _| t.set_content(""));
             }
             UiEvent::DeviceSlotsLoaded(result) => {
