@@ -46,7 +46,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
+            theme: "system".into(),
             theme_family: "jetbrains-islands".into(),
             language: "zh".into(),
             out_dir: "downloads".into(),

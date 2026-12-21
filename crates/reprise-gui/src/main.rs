@@ -1420,7 +1420,7 @@ impl Render for RepriseApp {
             .count();
         for (t, label, icon) in TABS {
             let active = t == self.tab;
-            let fg = if active { pal.accent_text } else { pal.muted };
+            let fg = if active { pal.accent_text } else { pal.fg };
             let item = div()
                 .id(("nav", t as usize))
                 .flex()
@@ -1440,8 +1440,14 @@ impl Render for RepriseApp {
                         pal.card_hover
                     }))
                 })
-                .child(crate::icons::icon(icon, fg, 18.0))
-                .child(div().flex_1().child(self.t(label)))
+                .child(crate::icons::icon(icon, fg, 19.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(18.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(self.t(label)),
+                )
                 .when(t == Tab::Queue && active_jobs > 0, |el| {
                     el.child(widgets::badge(
                         pal.card,
