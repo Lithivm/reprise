@@ -76,7 +76,7 @@ impl RepriseApp {
             return;
         }
         if !apple_logged_in() {
-            self.devices.loaded = true;
+            // 不置 loaded：登录后（或下次进入设置页）仍可自动加载设备槽位。
             self.devices.report = None;
             self.devices.error = None;
             return;
@@ -257,6 +257,7 @@ impl RepriseApp {
                     cx.notify();
                 },
             );
+            let reauth_hint = reauth.then(|| self.t("devices_reauth_hint"));
             let mut actions = div().flex().items_center().gap_2().flex_shrink_0().child(copy);
             if reauth {
                 actions = actions.child(widgets::chip(
@@ -267,6 +268,7 @@ impl RepriseApp {
                     cx,
                     |this, window, cx| {
                         this.tab = Tab::Account;
+                        this.acct.expanded[0] = true;
                         window.blur(cx);
                         cx.notify();
                     },
@@ -286,6 +288,16 @@ impl RepriseApp {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when_some(reauth_hint, |el, hint| {
+                                el.child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(SharedString::from(hint)),
+                                )
+                            })
                             .child(SharedString::from(error)),
                     )
                     .child(actions),
