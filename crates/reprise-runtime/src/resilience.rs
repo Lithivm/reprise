@@ -312,10 +312,10 @@ impl Runtime {
             Some(path) => expanduser(&path.to_string_lossy()),
             None => session_path_for(&store_out.to_string_lossy()),
         };
+        // hiro `store_login` 每次登录都会重写运行会话文件（使后续 `run` 复用最新会话）；
+        // 仅在缺少 dsid/passwordToken 时不写。
         let write_session = options.session_out.is_some()
-            || (!session_file.exists()
-                && !session.dsid().is_empty()
-                && !session.password_token().is_empty());
+            || (!session.dsid().is_empty() && !session.password_token().is_empty());
         if write_session {
             let overrides = RunSessionOverrides {
                 guid: &session.guid,
@@ -427,10 +427,10 @@ impl Runtime {
             Some(path) => expanduser(&path.to_string_lossy()),
             None => session_path_for(&store_out.to_string_lossy()),
         };
+        // hiro `store_login` 每次登录都会重写运行会话文件（使后续 `run` 复用最新会话）；
+        // 仅在缺少 dsid/passwordToken 时不写。
         let write_session = options.session_out.is_some()
-            || (!session_file.exists()
-                && !session.dsid().is_empty()
-                && !session.password_token().is_empty());
+            || (!session.dsid().is_empty() && !session.password_token().is_empty());
         if write_session {
             let overrides = RunSessionOverrides {
                 guid: &session.guid,

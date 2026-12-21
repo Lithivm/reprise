@@ -840,10 +840,14 @@ impl RepriseApp {
                 self.devices.loaded = true;
                 match result {
                     Ok(report) => {
+                        self.devices.authenticated = true;
                         self.devices.report = Some(report);
                         self.devices.error = None;
                     }
                     Err(error) => {
+                        if reprise_runtime::device_remote::is_reauth_error(&error) {
+                            self.devices.authenticated = false;
+                        }
                         self.devices.error = Some(error);
                     }
                 }
@@ -856,6 +860,9 @@ impl RepriseApp {
                 self.devices.unbinding = false;
                 self.devices.confirm_guid = None;
                 if let Some(error) = error {
+                    if reprise_runtime::device_remote::is_reauth_error(&error) {
+                        self.devices.authenticated = false;
+                    }
                     self.devices.error = Some(error);
                 } else {
                     self.devices.error = None;
@@ -878,6 +885,9 @@ impl RepriseApp {
                             self.devices.loaded = true;
                         }
                         Some(Err(error)) => {
+                            if reprise_runtime::device_remote::is_reauth_error(&error) {
+                                self.devices.authenticated = false;
+                            }
                             self.devices.report = None;
                             self.devices.error = Some(error);
                         }

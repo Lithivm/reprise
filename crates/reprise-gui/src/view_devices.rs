@@ -45,6 +45,8 @@ pub struct AppleDeviceSlots {
 pub struct DeviceAdminState {
     pub loading: bool,
     pub loaded: bool,
+    /// 本次运行是否已在设备卡完成 fresh 登录（不持久化；重启后需重新登录）。
+    pub authenticated: bool,
     pub error: Option<String>,
     pub report: Option<AppleDeviceSlots>,
     pub unbinding: bool,
@@ -53,16 +55,6 @@ pub struct DeviceAdminState {
 }
 
 impl RepriseApp {
-    fn device_reauth_credentials(&mut self, cx: &mut Context<Self>) -> Option<(String, String)> {
-        let email = self.acct.apple_email.update(cx, |t, _| t.content());
-        let password = self.acct.apple_pwd.update(cx, |t, _| t.content());
-        let email = email.trim();
-        if email.is_empty() || password.is_empty() {
-            return None;
-        }
-        Some((email.to_owned(), password))
-    }
-
     fn device_reauth_context(&self) -> ReauthContext {
         ReauthContext {
             tx: self.events_tx.clone(),
@@ -75,8 +67,8 @@ impl RepriseApp {
         if self.devices.loaded || self.devices.loading || self.devices.unbinding {
             return;
         }
-        if !apple_logged_in() {
-            // 不置 loaded：登录后（或下次进入设置页）仍可自动加载设备槽位。
+        // 设备槽位接口要求 fresh auth：本次运行未在设备卡登录过时不自动加载。
+        if !apple_logged_in() || !self.devices.authenticated {
             self.devices.report = None;
             self.devices.error = None;
             return;
@@ -85,15 +77,7 @@ impl RepriseApp {
     }
 
     fn start_load_apple_devices(&mut self, cx: &mut Context<Self>) {
-        if self.devices.loading || self.devices.unbinding {
-            return;
-        }
-        if !apple_logged_in() {
-            self.devices.loaded = true;
-            self.devices.report = None;
-            self.devices.error = None;
-            self.devices.notice = None;
-            cx.notify();
+        if self.devices.loading || self.devices.unbinding || !self.devices.authenticated {
             return;
         }
         self.devices.loading = true;
@@ -103,10 +87,35 @@ impl RepriseApp {
         self.devices.confirm_guid = None;
         let tx = self.events_tx.clone();
         let proxy = self.settings.proxy.clone();
-        let creds = self.device_reauth_credentials(cx);
+        std::thread::spawn(move || {
+            let result = load_apple_devices_blocking(&proxy);
+            let _ = tx.send(crate::UiEvent::DeviceSlotsLoaded(result));
+        });
+        cx.notify();
+    }
+
+    /// 设备卡内嵌登录：先 fresh 登录（含 2FA 弹窗），成功后立即用同一会话加载槽位。
+    fn start_device_login_and_load(&mut self, cx: &mut Context<Self>) {
+        if self.devices.loading || self.devices.unbinding {
+            return;
+        }
+        let email = self.acct.apple_email.update(cx, |t, _| t.content());
+        let password = self.acct.apple_pwd.update(cx, |t, _| t.content());
+        let email = email.trim().to_owned();
+        if email.is_empty() || password.is_empty() {
+            self.devices.error = Some(self.t("creds_required").to_owned());
+            cx.notify();
+            return;
+        }
+        self.devices.loading = true;
+        self.devices.error = None;
+        self.devices.notice = None;
+        self.devices.confirm_guid = None;
+        let tx = self.events_tx.clone();
+        let proxy = self.settings.proxy.clone();
         let reauth = self.device_reauth_context();
         std::thread::spawn(move || {
-            let result = load_apple_devices_blocking(&proxy, creds.as_ref(), &reauth);
+            let result = device_login_and_load_blocking(&proxy, &email, &password, &reauth);
             let _ = tx.send(crate::UiEvent::DeviceSlotsLoaded(result));
         });
         cx.notify();
@@ -122,14 +131,12 @@ impl RepriseApp {
         self.devices.notice = None;
         let tx = self.events_tx.clone();
         let proxy = self.settings.proxy.clone();
-        let creds = self.device_reauth_credentials(cx);
-        let reauth = self.device_reauth_context();
         std::thread::spawn(move || {
-            let unbind = unbind_apple_device_blocking(&proxy, &guid, creds.as_ref(), &reauth);
+            let unbind = unbind_apple_device_blocking(&proxy, &guid);
             let report = unbind
                 .as_ref()
                 .ok()
-                .map(|_| load_apple_devices_blocking(&proxy, creds.as_ref(), &reauth));
+                .map(|_| load_apple_devices_blocking(&proxy));
             let _ = tx.send(crate::UiEvent::DeviceUnbound {
                 target: guid,
                 error: unbind.err(),
@@ -156,6 +163,139 @@ impl RepriseApp {
         cx.notify();
     }
 
+    /// 设备卡的错误块：原始错误文本 + 复制按钮 +（5008 时）说明与重新登录入口。
+    fn device_error_block(
+        &mut self,
+        pal: crate::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let error = self.devices.error.clone()?;
+        let reauth = reprise_runtime::device_remote::is_reauth_error(&error);
+        let copy = widgets::chip(
+            "devices-error-copy",
+            self.t("devices_copy_error"),
+            false,
+            pal,
+            cx,
+            |this, _, cx| {
+                let Some(error) = this.devices.error.clone() else {
+                    return;
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(error));
+                this.devices.notice = Some(this.t("devices_error_copied").to_owned());
+                cx.notify();
+            },
+        );
+        let reauth_hint = reauth.then(|| self.t("devices_reauth_hint"));
+        let mut actions = div().flex().items_center().gap_2().flex_shrink_0().child(copy);
+        if reauth {
+            actions = actions.child(widgets::chip(
+                "devices-relogin",
+                self.t("devices_relogin"),
+                false,
+                pal,
+                cx,
+                |this, window, cx| {
+                    this.tab = Tab::Account;
+                    this.acct.expanded[0] = true;
+                    window.blur(cx);
+                    cx.notify();
+                },
+            ));
+        }
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .rounded_md()
+                .p(px(10.0))
+                .bg(rgb(pal.danger_bg))
+                .text_sm()
+                .text_color(rgb(pal.danger))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .when_some(reauth_hint, |el, hint| {
+                            el.child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(SharedString::from(hint)),
+                            )
+                        })
+                        .child(SharedString::from(error)),
+                )
+                .child(actions),
+        )
+    }
+
+    /// 设备卡内嵌登录表单（每次进设备卡/重启后需先登录一次）。
+    fn device_login_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let loading = self.devices.loading;
+        let email = self.acct.apple_email.clone();
+        let password = self.acct.apple_pwd.clone();
+        let login = widgets::text_button(
+            "devices-login",
+            None,
+            self.t("devices_login_and_load"),
+            pal,
+            ButtonKind::Primary,
+            loading,
+            cx,
+            |this, _, cx| this.start_device_login_and_load(cx),
+        );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("devices_login_required")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_w(px(520.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("apple_id")),
+                    )
+                    .child(email),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_w(px(520.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("password")),
+                    )
+                    .child(password),
+            )
+            .child(
+                div().flex().justify_end().w_full().max_w(px(520.0)).child(login),
+            );
+        if let Some(error_block) = self.device_error_block(pal, cx) {
+            body = body.child(error_block);
+        }
+        body
+    }
+
     pub fn apple_devices_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let logged_in = apple_logged_in();
@@ -179,6 +319,9 @@ impl RepriseApp {
                     .text_color(rgb(pal.muted))
                     .child(self.t("devices_login_hint")),
             );
+        }
+        if !self.devices.authenticated {
+            return self.device_login_form(cx);
         }
 
         let mut summary = div().flex().items_center().flex_wrap().gap_2();
@@ -240,68 +383,8 @@ impl RepriseApp {
                 .child(refresh),
         );
 
-        if let Some(error) = self.devices.error.clone() {
-            let reauth = reprise_runtime::device_remote::is_reauth_error(&error);
-            let copy = widgets::chip(
-                "devices-error-copy",
-                self.t("devices_copy_error"),
-                false,
-                pal,
-                cx,
-                |this, _, cx| {
-                    let Some(error) = this.devices.error.clone() else {
-                        return;
-                    };
-                    cx.write_to_clipboard(ClipboardItem::new_string(error));
-                    this.devices.notice = Some(this.t("devices_error_copied").to_owned());
-                    cx.notify();
-                },
-            );
-            let reauth_hint = reauth.then(|| self.t("devices_reauth_hint"));
-            let mut actions = div().flex().items_center().gap_2().flex_shrink_0().child(copy);
-            if reauth {
-                actions = actions.child(widgets::chip(
-                    "devices-relogin",
-                    self.t("devices_relogin"),
-                    false,
-                    pal,
-                    cx,
-                    |this, window, cx| {
-                        this.tab = Tab::Account;
-                        this.acct.expanded[0] = true;
-                        window.blur(cx);
-                        cx.notify();
-                    },
-                ));
-            }
-            body = body.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .rounded_md()
-                    .p(px(10.0))
-                    .bg(rgb(pal.danger_bg))
-                    .text_sm()
-                    .text_color(rgb(pal.danger))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when_some(reauth_hint, |el, hint| {
-                                el.child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(SharedString::from(hint)),
-                                )
-                            })
-                            .child(SharedString::from(error)),
-                    )
-                    .child(actions),
-            );
+        if let Some(error_block) = self.device_error_block(pal, cx) {
+            body = body.child(error_block);
         }
         if let Some(notice) = self.devices.notice.clone() {
             body = body.child(
@@ -618,66 +701,50 @@ fn make_runtime(proxy: &str) -> Result<Runtime, String> {
     .map_err(|error| error.to_string())
 }
 
-fn retry_with_reauth<T>(
-    runtime: &Runtime,
-    creds: Option<&(String, String)>,
-    reauth: &ReauthContext,
-    mut action: impl FnMut() -> Result<T, String>,
-) -> Result<T, String> {
-    match action() {
-        Err(error) if reprise_runtime::device_remote::is_reauth_error(&error) => {
-            let Some((email, password)) = creds else {
-                return Err(error);
-            };
-            if let Err(login_error) = reauth.login(runtime, email, password) {
-                return Err(format!(
-                    "{error}\nAutomatic re-authentication failed: {login_error}"
-                ));
-            }
-            action()
-        }
-        other => other,
-    }
-}
-
-fn load_apple_devices_blocking(
-    proxy: &str,
-    creds: Option<&(String, String)>,
-    reauth: &ReauthContext,
-) -> Result<AppleDeviceSlots, String> {
+fn load_apple_devices_blocking(proxy: &str) -> Result<AppleDeviceSlots, String> {
     let runtime = make_runtime(proxy)?;
-    let value = retry_with_reauth(&runtime, creds, reauth, || {
-        reprise_runtime::device_remote::list_device_slots(
-            &runtime,
-            Some(STATE_DIR),
-            true,
-            &[Some(Path::new(STATE_DIR))],
-        )
-        .map_err(|error| error.to_string())
-    })?;
+    let value = reprise_runtime::device_remote::list_device_slots(
+        &runtime,
+        Some(STATE_DIR),
+        true,
+        &[Some(Path::new(STATE_DIR))],
+    )
+    .map_err(|error| error.to_string())?;
     Ok(parse_device_slots(&value))
 }
 
-fn unbind_apple_device_blocking(
+/// 设备卡内嵌登录：fresh 登录（含 2FA 弹窗）后立即用同一会话加载槽位。
+fn device_login_and_load_blocking(
     proxy: &str,
-    guid: &str,
-    creds: Option<&(String, String)>,
+    email: &str,
+    password: &str,
     reauth: &ReauthContext,
-) -> Result<(), String> {
+) -> Result<AppleDeviceSlots, String> {
     let runtime = make_runtime(proxy)?;
-    retry_with_reauth(&runtime, creds, reauth, || {
-        reprise_runtime::device_remote::remove_device_slot(
-            &runtime,
-            Some(STATE_DIR),
-            Some(guid),
-            None,
-            false,
-            true,
-            &[Some(Path::new(STATE_DIR))],
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-    })
+    reauth.login(&runtime, email, password)?;
+    let value = reprise_runtime::device_remote::list_device_slots(
+        &runtime,
+        Some(STATE_DIR),
+        true,
+        &[Some(Path::new(STATE_DIR))],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(parse_device_slots(&value))
+}
+
+fn unbind_apple_device_blocking(proxy: &str, guid: &str) -> Result<(), String> {
+    let runtime = make_runtime(proxy)?;
+    reprise_runtime::device_remote::remove_device_slot(
+        &runtime,
+        Some(STATE_DIR),
+        Some(guid),
+        None,
+        false,
+        true,
+        &[Some(Path::new(STATE_DIR))],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 fn text_field(value: &Value, key: &str) -> String {
