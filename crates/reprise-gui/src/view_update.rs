@@ -1,6 +1,6 @@
 //! 设置页「关于与更新」：只读检查、用户点击后下载校验替换并重启。
 
-use gpui::{Context, Div, ParentElement, Styled, div, rgb};
+use gpui::{Context, Div, ParentElement, Styled, div, prelude::*, px, rgb};
 use reprise_runtime::update::UpdateInfo;
 
 use crate::{RepriseApp, UiEvent, widgets};
@@ -131,6 +131,114 @@ impl RepriseApp {
     pub fn update_body(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let current = reprise_runtime::update::current_version();
+        let has_new = self
+            .update
+            .info
+            .as_ref()
+            .is_some_and(|info| info.has_new);
+        let has_digest = self.update.info.as_ref().is_some_and(|info| {
+            info.asset
+                .as_ref()
+                .is_some_and(|asset| asset.sha256.is_some())
+        });
+        let (button_label, button_kind, button_disabled) = if self.update.applying {
+            (
+                self.t("update_applying"),
+                widgets::ButtonKind::Secondary,
+                true,
+            )
+        } else if self.update.checking {
+            (
+                self.t("update_checking"),
+                widgets::ButtonKind::Secondary,
+                true,
+            )
+        } else if has_new {
+            (
+                self.t("update_install"),
+                widgets::ButtonKind::Primary,
+                !has_digest,
+            )
+        } else {
+            (self.t("update_check"), widgets::ButtonKind::Secondary, false)
+        };
+        let check_button = widgets::text_button(
+            "update-check",
+            Some("arrow-path"),
+            button_label,
+            pal,
+            button_kind,
+            button_disabled,
+            cx,
+            move |this, _, cx| {
+                if has_new {
+                    this.start_update_install(cx);
+                } else {
+                    this.start_update_check(true, cx);
+                }
+            },
+        );
+        let header = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(36.0))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(16.0))
+                    .child(self.t("update_group")),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(0.0))
+                    .child(check_button),
+            );
+        let repo = reprise_runtime::update::REPO;
+        let url = format!("https://github.com/{repo}");
+        let repo_link = widgets::click(
+            div()
+                .id("about-repo-link")
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .text_color(rgb(pal.fg))
+                .hover(|style| style.text_color(rgb(pal.accent_text)))
+                .child(crate::icons::github_brand(pal.fg, 18.0))
+                .child(
+                    div()
+                        .font_family("Consolas")
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format!("github.com/{repo}")),
+                ),
+            cx,
+            move |_, _, _| open_url(&url),
+        );
+        let version_row = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("update_current")),
+            )
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(rgb(pal.card_hover))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .font_family("Consolas")
+                    .text_sm()
+                    .child(current),
+            );
         let status = if self.update.applying {
             (self.t("update_applying").to_owned(), pal.accent_text)
         } else if self.update.checking {
@@ -152,60 +260,21 @@ impl RepriseApp {
         } else {
             (self.t("update_idle").to_owned(), pal.muted)
         };
-        let has_new = self
-            .update
-            .info
-            .as_ref()
-            .is_some_and(|info| info.has_new);
-        let has_digest = self.update.info.as_ref().is_some_and(|info| {
-            info.asset
-                .as_ref()
-                .is_some_and(|asset| asset.sha256.is_some())
-        });
-        let mut actions = div().flex().items_center().gap_2().child(widgets::text_button(
-            "update-check",
-            Some("arrow-path"),
-            self.t("update_check"),
-            pal,
-            widgets::ButtonKind::Secondary,
-            self.update.checking || self.update.applying,
-            cx,
-            |this, _, cx| this.start_update_check(true, cx),
-        ));
-        if has_new {
-            actions = actions.child(widgets::text_button(
-                "update-install",
-                Some("arrow-down-tray"),
-                self.t("update_install"),
-                pal,
-                widgets::ButtonKind::Primary,
-                self.update.checking || self.update.applying || !has_digest,
-                cx,
-                |this, _, cx| this.start_update_install(cx),
-            ));
-        }
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .text_center()
+            .child(repo_link)
+            .child(version_row)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(widgets::badge(
-                        pal.accent_soft,
-                        pal.accent_text,
-                        format!("v{current}"),
-                    ))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(status.1))
-                            .child(status.0),
-                    ),
-            )
-            .child(actions);
+                    .text_sm()
+                    .text_color(rgb(status.1))
+                    .child(status.0),
+            );
         if has_new && !has_digest {
             body = body.child(
                 div()
@@ -214,6 +283,35 @@ impl RepriseApp {
                     .child(self.t("update_sha_missing")),
             );
         }
-        body
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .text_size(px(12.0))
+                .text_color(rgb(pal.muted))
+                .child("© 2026 Lithivm. Released under the AGPL-3.0 License.")
+                .child("Built with Rust and GPUI."),
+        );
+        widgets::panel(pal)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(16.0))
+            .child(header)
+            .child(body)
+    }
+}
+
+fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
     }
 }

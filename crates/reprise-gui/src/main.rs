@@ -334,7 +334,6 @@ pub struct RepriseApp {
     pub logs: Vec<reprise_net::log::LogRecord>,
     pub log_query: Entity<TextInput>,
     pub log_filter: view_logs::LogFilter,
-    pub log_runtime_level: reprise_net::log::Level,
     pub log_scroll: gpui::ScrollHandle,
     pub modal: Option<ModalState>,
     /// 专辑曲目加载代号；只接收当前代号的结果。
@@ -431,7 +430,6 @@ impl RepriseApp {
             logs: Vec::new(),
             log_query: cx.new(TextInput::new),
             log_filter: view_logs::LogFilter::All,
-            log_runtime_level: reprise_net::log::Level::Info,
             log_scroll: gpui::ScrollHandle::new(),
             modal: None,
             album_gen: 0,

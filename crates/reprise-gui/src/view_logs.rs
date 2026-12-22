@@ -89,6 +89,12 @@ impl RepriseApp {
                 move |this, _, _| this.log_filter = filter,
             ));
         }
+        controls = controls.child(
+            div()
+                .w(px(220.0))
+                .flex_shrink_0()
+                .child(self.log_query.clone()),
+        );
         let query = self.log_query.read(cx).content();
         let shown = self.visible_logs(&query).count();
         let copy = widgets::chip(
@@ -110,44 +116,6 @@ impl RepriseApp {
                 }
             },
         );
-        let mut runtime_controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("log_runtime_level")),
-            );
-        for (index, (name, level)) in [
-            ("DEBUG", Level::Debug),
-            ("INFO", Level::Info),
-            ("WARN", Level::Warning),
-            ("ERROR", Level::Error),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            runtime_controls = runtime_controls.child(widgets::chip(
-                ("log-runtime", index),
-                name,
-                self.log_runtime_level == level,
-                pal,
-                cx,
-                move |this, _, _| {
-                    this.log_runtime_level = level;
-                    reprise_net::log::set_min_level(level);
-                },
-            ));
-        }
-        runtime_controls = runtime_controls.child(
-            div()
-                .text_sm()
-                .text_color(rgb(pal.muted))
-                .child(self.t("log_runtime_hint")),
-        );
         let mut page = widgets::page()
             .child(widgets::page_header(
                 pal,
@@ -168,23 +136,6 @@ impl RepriseApp {
                     ))
                     .when(shown > 0, |el| el.child(copy))
                     .child(clear),
-            )
-            .child(
-                widgets::panel(pal)
-                    .flex()
-                    .gap_3()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .items_center()
-                    .child(runtime_controls),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(self.log_query.clone()),
             );
         if shown == 0 {
             page = page.child(widgets::empty(

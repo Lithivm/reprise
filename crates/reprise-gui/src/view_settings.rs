@@ -152,9 +152,7 @@ impl RepriseApp {
         let devices = self
             .settings_group("devices_group", "devices_hint")
             .child(self.apple_devices_body(cx));
-        let update = self
-            .settings_group("update_group", "update_hint")
-            .child(self.update_body(cx));
+        let update = self.update_body(cx);
 
         let save = widgets::icon_button(
             "settings-save",
