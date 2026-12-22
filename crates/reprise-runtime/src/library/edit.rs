@@ -1,7 +1,6 @@
 //! 元数据编辑与写回（L2）：内嵌标签写回、原子替换、失败保留原文件。
 //!
-//! 单曲编辑写全部字段；专辑编辑只覆盖全专辑共享字段（专辑名/专辑艺人/年份/流派），
-//! 保留各曲自身的标题/艺人/碟号/曲序。
+//! 仅做单曲编辑（写全部可编辑字段）。
 
 use std::path::{Path, PathBuf};
 
@@ -20,15 +19,6 @@ pub struct EditableTags {
     pub genre: String,
     pub track_no: Option<u32>,
     pub disc_no: Option<u32>,
-}
-
-/// 专辑层共享字段（覆盖下属单曲）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AlbumTags {
-    pub album: String,
-    pub album_artist: String,
-    pub year: Option<i32>,
-    pub genre: String,
 }
 
 fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
@@ -147,26 +137,6 @@ pub fn write_track_tags(path: &Path, tags: &EditableTags) -> Result<()> {
     write_tags_atomic(path, tags)
 }
 
-/// 专辑层编辑：对每个文件只覆盖专辑共享字段，返回失败列表 `(path, error)`。
-pub fn write_album_tags(paths: &[String], album: &AlbumTags) -> Vec<(String, String)> {
-    let mut failures = Vec::new();
-    for path in paths {
-        let p = Path::new(path);
-        let result = (|| -> Result<()> {
-            let mut tags = read_editable(p)?;
-            tags.album = album.album.clone();
-            tags.album_artist = album.album_artist.clone();
-            tags.year = album.year;
-            tags.genre = album.genre.clone();
-            write_tags_atomic(p, &tags)
-        })();
-        if let Err(error) = result {
-            failures.push((path.clone(), error.to_string()));
-        }
-    }
-    failures
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,23 +188,20 @@ mod tests {
         let read = read_editable(&path).unwrap();
         assert_eq!(read, tags);
 
-        // 专辑层编辑：只覆盖共享字段。
-        let failures = write_album_tags(
-            &[path.to_string_lossy().into_owned()],
-            &AlbumTags {
-                album: "The Bends (Deluxe)".into(),
-                album_artist: "Radiohead".into(),
-                year: Some(1996),
-                genre: "Rock".into(),
-            },
-        );
-        assert!(failures.is_empty());
+        // 再次编辑清空可选字段。
+        let cleared = EditableTags {
+            title: "Still Here".into(),
+            artist: String::new(),
+            album_artist: String::new(),
+            album: "The Bends".into(),
+            year: None,
+            genre: String::new(),
+            track_no: None,
+            disc_no: None,
+        };
+        write_track_tags(&path, &cleared).unwrap();
         let read = read_editable(&path).unwrap();
-        assert_eq!(read.album, "The Bends (Deluxe)");
-        assert_eq!(read.title, "Planet Telex 2");
-        assert_eq!(read.track_no, Some(7));
-        assert_eq!(read.year, Some(1996));
-        assert_eq!(read.genre, "Rock");
+        assert_eq!(read, cleared);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

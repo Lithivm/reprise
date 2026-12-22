@@ -10,7 +10,7 @@ use gpui::{
     relative, rgb, rgba,
 };
 use reprise_runtime::library::{
-    self, AlbumDetail, AlbumSort, AlbumSummary, AlbumTags, EditableTags, LibraryConfig, LibraryDb,
+    self, AlbumDetail, AlbumSort, AlbumSummary, EditableTags, LibraryConfig, LibraryDb,
     LibraryStats, RootInfo, ScanError, ScanProgress,
 };
 
@@ -65,21 +65,8 @@ impl EditField {
 }
 
 pub struct EditModalState {
-    pub album_mode: bool,
-    pub album_key: String,
-    pub paths: Vec<String>,
+    pub path: String,
     pub inputs: Vec<(EditField, Entity<TextInput>)>,
-}
-
-enum EditJob {
-    Track {
-        path: String,
-        tags: EditableTags,
-    },
-    Album {
-        paths: Vec<String>,
-        album: AlbumTags,
-    },
 }
 
 fn parse_opt_i32(raw: &str) -> Result<Option<i32>, String> {
@@ -376,44 +363,7 @@ impl RepriseApp {
             .map(|(field, value)| (field, self.edit_input(&value, cx)))
             .collect();
         self.library.edit_modal = Some(EditModalState {
-            album_mode: false,
-            album_key: track.album_key.clone(),
-            paths: vec![track.path.clone()],
-            inputs,
-        });
-        self.library.album_menu_open = false;
-        cx.notify();
-    }
-
-    fn open_album_edit(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) {
-        let genre = detail
-            .tracks
-            .iter()
-            .map(|t| t.genre.trim())
-            .filter(|g| !g.is_empty())
-            .collect::<Vec<_>>()
-            .join(" / ");
-        let values = [
-            (EditField::Album, detail.album.title.clone()),
-            (EditField::AlbumArtist, detail.album.album_artist.clone()),
-            (
-                EditField::Year,
-                detail
-                    .album
-                    .year
-                    .map(|y| y.to_string())
-                    .unwrap_or_default(),
-            ),
-            (EditField::Genre, genre),
-        ];
-        let inputs = values
-            .into_iter()
-            .map(|(field, value)| (field, self.edit_input(&value, cx)))
-            .collect();
-        self.library.edit_modal = Some(EditModalState {
-            album_mode: true,
-            album_key: detail.album.key.clone(),
-            paths: detail.tracks.iter().map(|t| t.path.clone()).collect(),
+            path: track.path.clone(),
             inputs,
         });
         self.library.album_menu_open = false;
@@ -440,75 +390,44 @@ impl RepriseApp {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         };
-        let job = if modal.album_mode {
-            let year = match parse_opt_i32(&value_of(EditField::Year)) {
-                Ok(y) => y,
-                Err(error) => {
-                    self.toast_error(self.t("edit_invalid"), error);
-                    return;
-                }
-            };
-            EditJob::Album {
-                paths: modal.paths.clone(),
-                album: AlbumTags {
-                    album: value_of(EditField::Album),
-                    album_artist: value_of(EditField::AlbumArtist),
-                    year,
-                    genre: value_of(EditField::Genre),
-                },
+        let year = match parse_opt_i32(&value_of(EditField::Year)) {
+            Ok(y) => y,
+            Err(error) => {
+                self.toast_error(self.t("edit_invalid"), error);
+                return;
             }
-        } else {
-            let year = match parse_opt_i32(&value_of(EditField::Year)) {
-                Ok(y) => y,
-                Err(error) => {
-                    self.toast_error(self.t("edit_invalid"), error);
-                    return;
-                }
-            };
-            let track_no = match parse_opt_u32(&value_of(EditField::TrackNo)) {
-                Ok(n) => n,
-                Err(error) => {
-                    self.toast_error(self.t("edit_invalid"), error);
-                    return;
-                }
-            };
-            let disc_no = match parse_opt_u32(&value_of(EditField::DiscNo)) {
-                Ok(n) => n,
-                Err(error) => {
-                    self.toast_error(self.t("edit_invalid"), error);
-                    return;
-                }
-            };
-            EditJob::Track {
-                path: modal.paths.first().cloned().unwrap_or_default(),
-                tags: EditableTags {
-                    title: value_of(EditField::Title),
-                    artist: value_of(EditField::Artist),
-                    album_artist: value_of(EditField::AlbumArtist),
-                    album: value_of(EditField::Album),
-                    year,
-                    genre: value_of(EditField::Genre),
-                    track_no,
-                    disc_no,
-                },
+        };
+        let track_no = match parse_opt_u32(&value_of(EditField::TrackNo)) {
+            Ok(n) => n,
+            Err(error) => {
+                self.toast_error(self.t("edit_invalid"), error);
+                return;
             }
+        };
+        let disc_no = match parse_opt_u32(&value_of(EditField::DiscNo)) {
+            Ok(n) => n,
+            Err(error) => {
+                self.toast_error(self.t("edit_invalid"), error);
+                return;
+            }
+        };
+        let path = modal.path.clone();
+        let tags = EditableTags {
+            title: value_of(EditField::Title),
+            artist: value_of(EditField::Artist),
+            album_artist: value_of(EditField::AlbumArtist),
+            album: value_of(EditField::Album),
+            year,
+            genre: value_of(EditField::Genre),
+            track_no,
+            disc_no,
         };
         self.library.edit_modal = None;
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<(), String> {
-                match job {
-                    EditJob::Track { path, tags } => {
-                        library::write_track_tags(Path::new(&path), &tags)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    EditJob::Album { paths, album } => {
-                        let failures = library::write_album_tags(&paths, &album);
-                        if let Some((path, error)) = failures.first() {
-                            return Err(format!("{path}: {error}"));
-                        }
-                    }
-                }
+                library::write_track_tags(Path::new(&path), &tags)
+                    .map_err(|e| e.to_string())?;
                 rescan_roots()
             })();
             let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
@@ -559,35 +478,43 @@ impl RepriseApp {
 
     pub fn render_library_edit_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let pal = self.pal();
-        let (album_mode, inputs) = {
-            let modal = self.library.edit_modal.as_ref()?;
-            (modal.album_mode, modal.inputs.clone())
-        };
-        let title = if album_mode {
-            self.t("lib_edit_album_title")
-        } else {
-            self.t("lib_edit_track_title")
-        };
+        let inputs = self.library.edit_modal.as_ref()?.inputs.clone();
+        let title = self.t("lib_edit_track_title");
         let mut fields = div().flex().flex_col().gap_3();
-        for (field, input) in inputs {
-            fields = fields.child(
+        let mut iter = inputs.into_iter();
+        while let Some((field, input)) = iter.next() {
+            let cell = |field: EditField, input: Entity<TextInput>, this: &RepriseApp| {
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(pal.muted))
-                            .child(self.t(field.label_key())),
+                            .child(this.t(field.label_key())),
                     )
-                    .child(input),
-            );
+                    .child(input)
+            };
+            let first = cell(field, input, self);
+            let row = if let Some((field2, input2)) = iter.next() {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(first)
+                    .child(cell(field2, input2, self))
+            } else {
+                div().flex().gap_3().child(first)
+            };
+            fields = fields.child(row);
         }
         let panel = div()
             .flex()
             .flex_col()
-            .w(px(520.0))
+            .w(px(560.0))
             .max_h(relative(0.82))
             .min_h_0()
             .gap_4()
@@ -1041,42 +968,9 @@ impl RepriseApp {
             },
         );
         let actions = div().flex().items_center().gap_2().child(more).child(close);
-        let header = div()
-            .flex()
-            .items_start()
-            .gap_4()
-            .flex_shrink_0()
-            .child(cover)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(24.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    )
-                    .child(div().text_sm().text_color(rgb(pal.muted)).child(meta_line))
-                    .child(album_meta),
-            )
-            .child(actions);
-
         let menu = if self.library.album_menu_open {
-            let edit_detail = detail.clone();
             let delete_detail = detail.clone();
             let location_path = detail.tracks.first().map(|t| t.path.clone());
-            let edit_item = album_menu_item(
-                ("lib-menu-edit", 0u32),
-                "pencil-square",
-                self.t("lib_edit"),
-                pal,
-                cx,
-                move |this, _, cx| this.open_album_edit(&edit_detail, cx),
-            );
             let delete_item = album_menu_item(
                 ("lib-menu-delete", 0u32),
                 "trash",
@@ -1100,21 +994,48 @@ impl RepriseApp {
                 },
             );
             Some(
-                div().flex().justify_end().child(
-                    widgets::panel(pal)
-                        .flex()
-                        .flex_col()
-                        .p(px(4.0))
-                        .gap_1()
-                        .min_w(px(190.0))
-                        .child(edit_item)
-                        .child(delete_item)
-                        .child(open_item),
-                ),
+                div()
+                    .absolute()
+                    .top(px(68.0))
+                    .right(px(24.0))
+                    .occlude()
+                    .child(
+                        widgets::panel(pal)
+                            .flex()
+                            .flex_col()
+                            .p(px(4.0))
+                            .gap_1()
+                            .min_w(px(190.0))
+                            .child(delete_item)
+                            .child(open_item),
+                    ),
             )
         } else {
             None
         };
+        let header = div()
+            .flex()
+            .items_start()
+            .gap_4()
+            .flex_shrink_0()
+            .child(cover)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(title),
+                    )
+                    .child(div().text_sm().text_color(rgb(pal.muted)).child(meta_line))
+                    .child(album_meta),
+            )
+            .child(actions);
 
         let mut rows = div().flex().flex_col().text_sm();
         for track in &detail.tracks {
@@ -1177,16 +1098,25 @@ impl RepriseApp {
         }
 
         div()
+            .relative()
             .flex()
             .flex_col()
-            .gap_4()
             .flex_1()
             .min_h_0()
             .w_full()
-            .p(px(24.0))
-            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(px(24.0))
+                    .child(header)
+                    .child(widgets::scroll("library-detail-scroll").child(rows)),
+            )
             .when_some(menu, |el, menu| el.child(menu))
-            .child(widgets::scroll("library-detail-scroll").child(rows))
     }
 
     fn toggle_track_expand(&mut self, track_id: i64, cx: &mut Context<Self>) {
@@ -1279,7 +1209,6 @@ impl RepriseApp {
             fmt_duration(track.duration_ms.unwrap_or(0)),
         );
         push(self.t("lib_meta_size"), fmt_size(track.file_size));
-        push(self.t("lib_meta_path"), track.path.clone());
 
         let mut meta = div().flex().flex_wrap().gap_x_4().gap_y_1().flex_1().min_w_0();
         for cell in cells {
