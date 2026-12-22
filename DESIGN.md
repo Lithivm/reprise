@@ -40,9 +40,9 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 | 下载产物 | `--out` 目录 | 下载完成 |
 
 - **原子写**：所有会话/配置落盘走 `reprise_runtime::session::atomic_write_text`（同目录 temp + rename，对照 hiro 的 `tempfile.mkstemp` + `os.replace`），避免崩溃或双进程（GUI+CLI）写坏半截文件。
-- **SQLite：现在不引入**。数据低频写、整文件读写、无查询负载；JSON 人眼可审计，与 fixture/向量对照文化一致。
-- **SQLite 触发条件**（到了再引 `rusqlite` bundled，缓存/索引/历史进 DB，凭据留 JSON 或届时一并迁移）：
-  1. 本地缓存索引（封面/歌词/元数据）
+- **SQLite**：资料库 L1（触发条件 1「本地缓存索引」）已引入 `rusqlite`（bundled），索引 `state/library.db`（可删重建），封面缓存 `state/library_cache/covers/`；凭据/会话仍留 JSON。
+- **其余 SQLite 触发条件**（后续按需接入同库或迁移）：
+  1. ~~本地缓存索引（封面/歌词/元数据）~~（已由资料库 L1 引入）
   2. 下载历史/队列持久化
   3. 大文件断点续传状态
   4. 多进程并发写同一 state 目录成为常态
@@ -58,6 +58,7 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 | `view_queue.rs` | 横排卡片：进度条、自适应速度、完成打开位置、失败重试 |
 | `view_account.rs` | 三源可展开卡：Apple 邮箱/密码/2FA、Qobuz 账密、网易云窗内二维码轮询；测试连接 |
 | `view_logs.rs` | 日志列表（ring 500）、按级别筛选与着色、清空 |
+| `view_library.rs` | 资料库页：专辑封面墙（原图直显/内存搜索/名称排序）、专辑详情曲目列表、根目录管理与扫描状态（业务在 `reprise-runtime/src/library/`） |
 | `view_settings.rs` | 草稿表单（editing）→ 保存 `reprise.toml` |
 | `icons.rs` | Heroicons outline（MIT）24×24 inline SVG，`icon(name, color, size)` |
 | `i18n.rs` | `Lang::{Zh,En}` + `t()`；未知 key 返回空串 |

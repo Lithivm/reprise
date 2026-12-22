@@ -18,6 +18,7 @@ mod theme;
 mod view_account;
 mod view_devices;
 mod view_download;
+mod view_library;
 mod view_logs;
 mod view_queue;
 mod view_settings;
@@ -65,6 +66,7 @@ use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceRes
 /// 左侧 tab 顺序即定稿顺序。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    Library,
     Download,
     Queue,
     Account,
@@ -80,7 +82,8 @@ pub enum SearchFilter {
     Artists,
 }
 
-pub const TABS: [(Tab, &str, &str); 5] = [
+pub const TABS: [(Tab, &str, &str); 6] = [
+    (Tab::Library, "tab_library", "musical-note"),
     (Tab::Download, "tab_download", "arrow-down-tray"),
     (Tab::Queue, "tab_queue", "queue-list"),
     (Tab::Account, "tab_account", "user-circle"),
@@ -287,6 +290,14 @@ pub enum UiEvent {
     },
     /// 原生目录选择器结果（None=取消）。
     OutDirPicked(Option<String>),
+    /// 资料库扫描进度。
+    LibraryScanProgress(reprise_runtime::library::ScanProgress),
+    /// 资料库扫描完成。
+    LibraryScanDone {
+        result: Result<reprise_runtime::library::ScanReport, String>,
+    },
+    /// 资料库添加根目录选择结果（None=取消）。
+    LibraryRootPicked(Option<String>),
     AppleOtpRequired,
     AppleReauthDone,
     DeviceSlotsLoaded(Result<view_devices::AppleDeviceSlots, String>),
@@ -360,6 +371,8 @@ pub struct RepriseApp {
     pub qr_polling: bool,
     /// 打开的下拉（模态并发/设置下拉共用一个槽）。
     pub open_drop: Option<widgets::Dropdown>,
+    /// 资料库页状态。
+    pub library: view_library::LibraryUiState,
 }
 
 impl RepriseApp {
@@ -394,7 +407,7 @@ impl RepriseApp {
             });
         }
         let mut app = Self {
-            tab: Tab::Download,
+            tab: Tab::Library,
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
@@ -468,6 +481,7 @@ impl RepriseApp {
             devices: view_devices::DeviceAdminState::default(),
             update: view_update::UpdateState::default(),
             open_drop: None,
+            library: view_library::LibraryUiState::new(cx),
         };
         app.refresh_input_styles(cx);
         let update_proxy = app.settings.proxy.clone();
@@ -481,7 +495,12 @@ impl RepriseApp {
                 manual: false,
             });
         });
-        for field in [&app.edit_out, &app.edit_proxy, &app.log_query] {
+        for field in [
+            &app.edit_out,
+            &app.edit_proxy,
+            &app.log_query,
+            &app.library.query,
+        ] {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -492,6 +511,8 @@ impl RepriseApp {
             }
         })
         .detach();
+        app.library_reload(cx);
+        app.library_start_scan(cx);
         app
     }
 
@@ -515,6 +536,11 @@ impl RepriseApp {
             t.set_style(normal);
             t.set_placeholder(log_placeholder);
         });
+        let lib_placeholder = self.t("lib_search_ph");
+        self.library.query.update(cx, |t, _| {
+            t.set_style(normal);
+            t.set_placeholder(lib_placeholder);
+        });
         for (entity, is_masked) in [
             (self.edit_out.clone(), false),
             (self.edit_proxy.clone(), false),
@@ -537,6 +563,9 @@ impl RepriseApp {
         if tab == Tab::Settings {
             self.ensure_apple_devices_loaded(cx);
         }
+        if tab == Tab::Library {
+            self.library_reload(cx);
+        }
     }
 
     pub fn has_activity(&self) -> bool {
@@ -544,6 +573,8 @@ impl RepriseApp {
             || self.acct.busy.iter().any(|b| *b)
             || self.qr_polling
             || self.picking_dir
+            || self.library.scanning
+            || self.library.picking_root
             || self.devices.loading
             || self.devices.unbinding
             || !self.cover_pending.is_empty()
@@ -1042,6 +1073,40 @@ impl RepriseApp {
                 if let Some(path) = path {
                     self.editing.out_dir = path.clone();
                     self.edit_out.update(cx, |t, _| t.set_content(&path));
+                }
+            }
+            UiEvent::LibraryScanProgress(progress) => {
+                self.library.progress = Some(progress);
+            }
+            UiEvent::LibraryScanDone { result } => {
+                self.library.scanning = false;
+                self.library.progress = None;
+                match result {
+                    Ok(report) => {
+                        self.library.errors = report.errors;
+                        self.library.scan_error = None;
+                        self.library.cover_cache.clear();
+                        self.library.cover_failed.clear();
+                        self.library_reload(cx);
+                    }
+                    Err(error) => {
+                        self.library.scan_error = Some(error.clone());
+                        self.toast_error(self.t("lib_scan_failed"), error);
+                    }
+                }
+            }
+            UiEvent::LibraryRootPicked(path) => {
+                self.library.picking_root = false;
+                if let Some(path) = path {
+                    let config_path = Path::new(CONFIG_PATH);
+                    let mut cfg = reprise_runtime::library::LibraryConfig::load(config_path);
+                    if cfg.add_root(PathBuf::from(path)) {
+                        if let Err(error) = cfg.save(config_path) {
+                            self.toast_error(self.t("save_failed"), error.to_string());
+                        } else {
+                            self.library_start_scan(cx);
+                        }
+                    }
                 }
             }
             UiEvent::QrInit {
@@ -1628,6 +1693,7 @@ impl Render for RepriseApp {
         }
 
         let content = match self.tab {
+            Tab::Library => self.view_library(cx),
             Tab::Download => {
                 self.view_download(f32::from(window.viewport_size().width) - 232.0, cx)
             }
