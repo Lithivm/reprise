@@ -185,6 +185,7 @@ pub fn scroll(id: &'static str) -> Stateful<Div> {
 pub fn empty(pal: Palette, symbol: &'static str, title: &'static str, hint: &'static str) -> Div {
     panel(pal)
         .flex()
+        .flex_1()
         .flex_col()
         .items_center()
         .justify_center()

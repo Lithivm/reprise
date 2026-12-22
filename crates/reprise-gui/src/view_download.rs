@@ -135,31 +135,32 @@ impl RepriseApp {
                         .child(self.t("search_select_source")),
                 )
             });
-        let body = if self.searching {
-            widgets::empty(
-                pal,
-                "arrow-path",
-                self.t("searching"),
-                self.t("searching_hint"),
-            )
-        } else if self.search_gen == 0 {
-            widgets::empty(
-                pal,
-                "musical-note",
-                self.t("search_ready"),
-                self.t("search_empty"),
-            )
-        } else {
-            self.render_cards(content_width, cx)
-        };
-        widgets::page()
+        let page = widgets::page()
             .child(widgets::page_header(
                 pal,
                 self.t("tab_download"),
                 self.t("download_subtitle"),
             ))
-            .child(controls)
-            .child(widgets::scroll("download-scroll").child(body))
+            .child(controls);
+        if self.searching {
+            return page.child(widgets::empty(
+                pal,
+                "arrow-path",
+                self.t("searching"),
+                self.t("searching_hint"),
+            ));
+        }
+        if self.search_gen == 0 {
+            return page.child(widgets::empty(
+                pal,
+                "musical-note",
+                self.t("search_ready"),
+                self.t("search_empty"),
+            ));
+        }
+        page.child(
+            widgets::scroll("download-scroll").child(self.render_cards(content_width, cx)),
+        )
     }
 
     fn render_cards(&mut self, content_width: f32, cx: &mut Context<Self>) -> Div {
