@@ -5,6 +5,8 @@
 
 pub mod config;
 pub mod db;
+pub mod metadata;
 
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
+pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};

@@ -163,7 +163,7 @@ CLI 设计原则（先定接口再实现）：
 - **排序**：专辑墙按名称首字正/反序（排序键 = 规范化小写名称，Unicode 字典序，不引入拼音等额外依赖）；手工排序作为后续第三种状态，`albums` 预留排序状态/手动序号字段。艺术家视图长期搁置。
 
 **6 条设计（已验证定稿）**：
-- **专辑键**：`显式分组键(自定义标签) > MusicBrainz Album/ReleaseGroup ID > 规范化(albumartist 或 artist) + 规范化(album) > 非根目录父目录名` 逐级回退；根目录直属文件缺 album 标签归「未知专辑」（旧默认扁平布局遗留，不能把根目录名当专辑）；排序字段与身份字段分开。
+- **专辑键**：`MusicBrainz Album/ReleaseGroup ID > 规范化(albumartist 或 artist) + 规范化(album) > 非根目录父目录名` 逐级回退（显式分组键待自定义标签读取能力后置）；根目录直属文件缺 album 标签归「未知专辑」（旧默认扁平布局遗留，不能把根目录名当专辑）；排序字段与身份字段分开。
 - **专辑缓存**：`albums` 保留为可重建物化缓存，用于封面墙、专辑级展示与统计，不作为唯一事实来源。
 - **分组来源**：标签优先，目录兜底仅对非根目录子目录生效；不默认“一目录 = 一专辑”，也不以首曲标签覆盖整张专辑。
 - **缺失文件**：先标记缺失/不可用并隐藏，不立即硬删；区分根目录离线与文件删除，移动/重命名识别后置。
@@ -177,7 +177,7 @@ CLI 设计原则（先定接口再实现）：
 
 **L1 拆分**：
 - [x] **L1a 配置与数据层**：`[library] roots` 读取/保存（含默认下载目录自动纳入/可移除；CLI 跳过该段、GUI 保存保留）；`rusqlite`(bundled) 接入、`state/library.db` schema（library_roots/albums/tracks、user_version 重建）、删库重建、根目录同步与孤儿专辑清理；8 单测
-- [ ] **L1b 元数据读取与专辑归并**：`lofty` 读取字段（title/artist/albumartist/album/disc/track/year/genre/duration/sample_rate/bits/bitrate/内嵌封面有无）+ 专辑键回退 + 规范化；fixture 单测覆盖各回退分支
+- [x] **L1b 元数据读取与专辑归并**：`lofty` 读取字段（title/artist/albumartist/album/disc/track/year/genre/duration/sample_rate/bits/bitrate/内嵌封面有无/MB Release+ReleaseGroup ID）+ 专辑键回退（MBID > RG > 规范化 albumartist/artist+album > 非根父目录名 > unknown）+ 规范化/排序键；9 单测（含最小 WAV 读取与坏文件）；显式分组键暂缓（lofty 0.26 不暴露未映射自由格式标签）
 - [ ] **L1c 扫描器**：递归遍历、白名单、增量跳过、缺失标记、根离线、进度/取消、只读保证；单测
 - [ ] **L1d 封面与歌词**：外置封面候选识别（cover/folder/front/album 等）、内嵌提取+cache、优先级、`.lrc` 路径识别；单测
 - [ ] **L1e 查询 API**：专辑列表（首字排序正/反序）、专辑详情/曲目列表、搜索、统计；单测
