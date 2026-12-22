@@ -53,6 +53,7 @@ pub fn execute(args: &SearchArgs, _config: &RepriseConfig, json_out: bool, quiet
             sources,
             include_tracks: true,
             include_albums: false,
+            include_artists: false,
         },
     );
 

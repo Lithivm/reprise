@@ -26,7 +26,7 @@ pub mod tagging;
 pub use client::{ClientOptions, Error, NeteaseClient, QrState};
 pub use engine::{Engine, EngineOptions, FailKind, FetchError, TrackError, TrackResult};
 pub use gd::GdStudioClient;
-pub use models::{Collection, CollectionKind, Level, SongUrl, Track};
+pub use models::{ArtistSummary, Collection, CollectionKind, Level, SongUrl, Track};
 pub use session::{Account, Session};
 
 /// 网易云取流来源：官方 eapi（登录账号 / 匿名游客）或 GD Studio 公共解析 API。

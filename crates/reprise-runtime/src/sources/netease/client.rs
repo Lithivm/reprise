@@ -22,7 +22,7 @@ use reprise_net::http::HttpAll;
 use crate::sources::netease::crypto::{anonymous_username, eapi_decrypt, eapi_params, md5_hex};
 use crate::sources::netease::link::{ParsedInput, ResourceKind, parse_input};
 use crate::sources::netease::models::{
-    AlbumSummary, Collection, CollectionKind, Level, Lyrics, PlaylistSummary, SongUrl, Track,
+    AlbumSummary, ArtistSummary, Collection, CollectionKind, Level, Lyrics, PlaylistSummary, SongUrl, Track,
     str_of,
 };
 use crate::sources::netease::session::{Account, Session, SysRng};
@@ -745,6 +745,58 @@ impl NeteaseClient {
             .iter()
             .filter_map(AlbumSummary::from_json)
             .collect())
+    }
+
+    /// 搜索歌手（eapi `/cloudsearch/pc`，type=100）。
+    pub fn search_artists(&self, keyword: &str, limit: u32) -> Result<Vec<ArtistSummary>> {
+        let body = self.eapi(
+            "/cloudsearch/pc",
+            json!({
+                "s": keyword,
+                "type": "100",
+                "limit": limit.to_string(),
+                "offset": "0",
+            }),
+        )?;
+        let artists = body
+            .get("result")
+            .and_then(|r| r.get("artists"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(artists
+            .iter()
+            .filter_map(ArtistSummary::from_json)
+            .collect())
+    }
+
+    /// 歌手专辑列表（eapi `/artist/albums/{id}`，分页拉全）。
+    pub fn artist_albums(&self, id: u64, limit: u32) -> Result<Vec<AlbumSummary>> {
+        let mut all = Vec::new();
+        let mut offset = 0u32;
+        let page_size = limit.max(1);
+        loop {
+            let body = self.eapi(
+                &format!("/artist/albums/{id}"),
+                json!({
+                    "limit": page_size.to_string(),
+                    "offset": offset.to_string(),
+                    "total": true,
+                }),
+            )?;
+            let page: Vec<AlbumSummary> = body
+                .get("hotAlbums")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(AlbumSummary::from_json).collect())
+                .unwrap_or_default();
+            let n = page.len();
+            all.extend(page);
+            let more = body.get("more").and_then(Value::as_bool).unwrap_or(false);
+            if !more || n == 0 || all.len() >= 500 {
+                return Ok(all);
+            }
+            offset += n as u32;
+        }
     }
 
     /// `ids` 的曲目元数据，按给定顺序。服务端已不认识的 id 被丢弃。

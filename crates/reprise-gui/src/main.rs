@@ -75,6 +75,7 @@ pub enum SearchFilter {
     All,
     Tracks,
     Albums,
+    Artists,
 }
 
 pub const TABS: [(Tab, &str, &str); 5] = [
@@ -167,6 +168,10 @@ pub struct ModalState {
     pub tracks_error: Option<String>,
     /// 与 `tracks` 等长的勾选状态（默认全选）。
     pub selected: Vec<bool>,
+    /// 歌手模态：该歌手的专辑列表。
+    pub albums: Option<Vec<SearchHit>>,
+    pub albums_loading: bool,
+    pub albums_error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,6 +236,10 @@ pub enum UiEvent {
     AlbumTracksLoaded {
         generation: u64,
         tracks: Result<Vec<SearchHit>, String>,
+    },
+    ArtistAlbumsLoaded {
+        generation: u64,
+        albums: Result<Vec<SearchHit>, String>,
     },
     CoverLoaded {
         url: String,
@@ -369,6 +378,7 @@ impl RepriseApp {
             filter: match settings.search_filter.as_str() {
                 "track" => SearchFilter::Tracks,
                 "album" => SearchFilter::Albums,
+                "artist" => SearchFilter::Artists,
                 _ => SearchFilter::All,
             },
             searching: false,
@@ -490,7 +500,10 @@ impl RepriseApp {
             || self.devices.loading
             || self.devices.unbinding
             || !self.cover_pending.is_empty()
-            || self.modal.as_ref().is_some_and(|m| m.tracks_loading)
+            || self
+                .modal
+                .as_ref()
+                .is_some_and(|m| m.tracks_loading || m.albums_loading)
             || self.queue.iter().any(|q| q.status == ItemStatus::Running)
     }
 
@@ -548,8 +561,9 @@ impl RepriseApp {
                 &SearchOptions {
                     limit: 30,
                     sources,
-                    include_tracks: filter != SearchFilter::Albums,
-                    include_albums: filter != SearchFilter::Tracks,
+                    include_tracks: matches!(filter, SearchFilter::All | SearchFilter::Tracks),
+                    include_albums: matches!(filter, SearchFilter::All | SearchFilter::Albums),
+                    include_artists: matches!(filter, SearchFilter::All | SearchFilter::Artists),
                 },
             );
             let _ = tx.send(UiEvent::SearchDone {
@@ -565,6 +579,7 @@ impl RepriseApp {
         settings.search_filter = match self.filter {
             SearchFilter::Tracks => "track",
             SearchFilter::Albums => "album",
+            SearchFilter::Artists => "artist",
             SearchFilter::All => "all",
         }
         .into();
@@ -733,6 +748,18 @@ impl RepriseApp {
                             modal.tracks = Some(list);
                         }
                         Err(error) => modal.tracks_error = Some(error),
+                    }
+                }
+            }
+            UiEvent::ArtistAlbumsLoaded { generation, albums } => {
+                if generation != self.album_gen {
+                    return;
+                }
+                if let Some(modal) = self.modal.as_mut() {
+                    modal.albums_loading = false;
+                    match albums {
+                        Ok(list) => modal.albums = Some(list),
+                        Err(error) => modal.albums_error = Some(error),
                     }
                 }
             }

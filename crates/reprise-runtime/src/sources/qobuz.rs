@@ -323,6 +323,48 @@ impl QobuzClient {
         Ok(albums)
     }
 
+    /// 歌手搜索。
+    pub fn search_artists(&self, query: &str, limit: u32) -> Result<Vec<ArtistHit>> {
+        let value = self.get_json(
+            "/artist/search",
+            vec![
+                ("query".into(), query.into()),
+                ("limit".into(), limit.to_string()),
+            ],
+        )?;
+        let items = value
+            .pointer("/artists/items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(items.iter().filter_map(artist_hit_from_json).collect())
+    }
+
+    /// 歌手的专辑/发行列表。
+    pub fn artist_albums(&self, artist_id: &str, limit: u32) -> Result<Vec<AlbumHit>> {
+        let value = self.get_json(
+            "/artist/getReleasesList",
+            vec![
+                ("artist_id".into(), artist_id.into()),
+                ("limit".into(), limit.to_string()),
+                ("offset".into(), "0".into()),
+            ],
+        )?;
+        let items = value
+            .get("items")
+            .and_then(Value::as_array)
+            .or_else(|| value.pointer("/albums/items").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+        let mut albums = Vec::new();
+        for item in &items {
+            if let Ok(hit) = album_hit_from_json(item) {
+                albums.push(hit);
+            }
+        }
+        Ok(albums)
+    }
+
     /// 专辑详情（元数据 + 曲目列表）。
     pub fn get_album(&self, album_id: &str) -> Result<AlbumDetail> {
         let value =
@@ -734,6 +776,13 @@ pub struct QobuzTags {
     pub upc: Option<String>,
 }
 
+/// 歌手（搜索结果映射）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArtistHit {
+    pub id: String,
+    pub name: String,
+}
+
 /// 专辑（搜索/详情响应映射）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AlbumHit {
@@ -826,15 +875,44 @@ fn track_hit_from_json(value: &Value) -> Result<TrackHit> {
     })
 }
 
+fn flex_id(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(n) => Some(n.to_string()),
+        other => flex_str(other),
+    }
+}
+
+fn flex_image(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => ["large", "extralarge", "medium", "small", "thumbnail", "mega"]
+            .iter()
+            .find_map(|key| {
+                map.get(*key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            }),
+        other => flex_str(other),
+    }
+}
+
+fn artist_hit_from_json(value: &Value) -> Option<ArtistHit> {
+    Some(ArtistHit {
+        id: flex_id(value.get("id")?)?,
+        name: flex_str(value.get("name").unwrap_or(&Value::Null))?,
+    })
+}
+
 fn album_hit_from_json(value: &Value) -> Result<AlbumHit> {
-    let id = flex_str(value.get("id").unwrap_or(&Value::Null))
+    let id = flex_id(value.get("id").unwrap_or(&Value::Null))
         .ok_or_else(|| Error::new("qobuz album missing id"))?;
     Ok(AlbumHit {
         id,
         title: flex_str(value.get("title").unwrap_or(&Value::Null)).unwrap_or_default(),
         artist: flex_str(value.get("artist").unwrap_or(&Value::Null)).unwrap_or_default(),
         upc: flex_str(value.get("upc").unwrap_or(&Value::Null)).unwrap_or_default(),
-        cover_url: flex_str(value.get("cover").unwrap_or(&Value::Null)),
+        cover_url: flex_str(value.get("cover").unwrap_or(&Value::Null))
+            .or_else(|| value.get("image").and_then(flex_image)),
         url: flex_str(value.get("url").unwrap_or(&Value::Null)),
         date: flex_str(value.get("released_at").unwrap_or(&Value::Null))
             .or_else(|| flex_str(value.get("date").unwrap_or(&Value::Null))),
@@ -1204,6 +1282,31 @@ mod tests {
         assert_eq!(flex_str(&json!("")), None);
         assert_eq!(flex_str(&json!(null)), None);
         assert_eq!(flex_str(&json!(42)), None);
+    }
+
+    #[test]
+    fn artist_and_album_mapping_handles_numeric_ids_and_image_object() {
+        let artist = artist_hit_from_json(&json!({
+            "id": 123,
+            "name": {"display": "Daft Punk"},
+        }))
+        .unwrap();
+        assert_eq!(artist.id, "123");
+        assert_eq!(artist.name, "Daft Punk");
+        assert!(artist_hit_from_json(&json!({"name": "No Id"})).is_none());
+
+        let album = album_hit_from_json(&json!({
+            "id": 456,
+            "title": "Discovery",
+            "artist": {"name": "Daft Punk"},
+            "image": {"large": "https://img/large.jpg", "thumbnail": "https://img/t.jpg"},
+        }))
+        .unwrap();
+        assert_eq!(album.id, "456");
+        assert_eq!(album.cover_url.as_deref(), Some("https://img/large.jpg"));
+        assert_eq!(flex_image(&json!({"small": "https://img/s.jpg"})).as_deref(), Some("https://img/s.jpg"));
+        assert_eq!(flex_id(&json!("xr123")).as_deref(), Some("xr123"));
+        assert_eq!(flex_id(&json!(789)).as_deref(), Some("789"));
     }
 
     #[test]

@@ -86,6 +86,7 @@ impl RepriseApp {
             (SearchFilter::All, "type_all"),
             (SearchFilter::Tracks, "kind_track"),
             (SearchFilter::Albums, "kind_album"),
+            (SearchFilter::Artists, "kind_artist"),
         ]
         .into_iter()
         .enumerate()
@@ -287,19 +288,26 @@ impl RepriseApp {
         let cover_url = hits
             .iter()
             .find_map(|hit| hit.cover_url.as_deref().filter(|url| !url.is_empty()));
-        let cover = self.cover_tile(cover_url, 52.0, cx);
-        let kind_colors = if first.kind.is_album() {
+        let is_album = first.kind.is_album();
+        let is_artist = first.kind.is_artist();
+        let cover = if is_artist {
+            widgets::cover(pal, "user-circle", 52.0).into_any_element()
+        } else {
+            self.cover_tile(cover_url, 52.0, cx)
+        };
+        let kind_colors = if is_album || is_artist {
             (pal.accent_soft, pal.accent_text)
         } else {
             (pal.card_hover, pal.muted)
         };
-        let kind_label = self.t(if first.kind.is_album() {
+        let kind_label = self.t(if is_album {
             "kind_album"
+        } else if is_artist {
+            "kind_artist"
         } else {
             "kind_track"
         });
-        let is_album = first.kind.is_album();
-        let expanded = !is_album && self.expanded.as_ref() == Some(&key);
+        let expanded = !is_album && !is_artist && self.expanded.as_ref() == Some(&key);
         let providers = PROVIDERS
             .iter()
             .filter(|&&source| hits.iter().any(|hit| hit.source == source))
@@ -335,13 +343,15 @@ impl RepriseApp {
                                     .child(first.title.clone()),
                             ),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(first.artist.clone()),
-                    ),
+                    .when(!first.artist.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(rgb(pal.muted))
+                                .child(first.artist.clone()),
+                        )
+                    }),
             )
             .child(widgets::badge(
                 pal.card_hover,
@@ -365,7 +375,9 @@ impl RepriseApp {
                 pal.border
             }))
             .child(widgets::click(headline, cx, move |this, window, cx| {
-                if is_album {
+                if is_artist {
+                    this.open_artist_modal(header_hits.clone(), window, cx);
+                } else if is_album {
                     this.open_album_modal(header_hits.clone(), window, cx);
                 } else {
                     this.expanded = if this.expanded.as_ref() == Some(&key) {
@@ -425,6 +437,9 @@ impl RepriseApp {
                         tracks_loading: false,
                         tracks_error: None,
                         selected: Vec::new(),
+                        albums: None,
+                        albums_loading: false,
+                        albums_error: None,
                     });
                     this.modal_focus.focus(window, cx);
                 })
@@ -472,9 +487,92 @@ impl RepriseApp {
             tracks_loading: true,
             tracks_error: None,
             selected: Vec::new(),
+            albums: None,
+            albums_loading: false,
+            albums_error: None,
         });
         self.modal_focus.focus(window, cx);
         self.fetch_album_tracks(generation, hit, cx);
+    }
+
+    fn open_artist_modal(
+        &mut self,
+        hits: Vec<SearchHit>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hit) = hits.first().cloned() else {
+            return;
+        };
+        let chain = self.default_chain(hit.source);
+        self.open_drop = None;
+        self.album_gen += 1;
+        let generation = self.album_gen;
+        self.modal = Some(ModalState {
+            hit: hit.clone(),
+            chain,
+            concurrency: self.settings.song_concurrency.clamp(1, 8) as u8,
+            providers: hits,
+            tracks: None,
+            tracks_loading: false,
+            tracks_error: None,
+            selected: Vec::new(),
+            albums: None,
+            albums_loading: true,
+            albums_error: None,
+        });
+        self.modal_focus.focus(window, cx);
+        self.fetch_artist_albums(generation, hit, cx);
+    }
+
+    fn select_artist_provider(&mut self, index: usize, cx: &mut Context<Self>) {
+        let target = self
+            .modal
+            .as_ref()
+            .and_then(|modal| modal.providers.get(index).cloned());
+        let Some(hit) = target else {
+            return;
+        };
+        if self
+            .modal
+            .as_ref()
+            .is_some_and(|modal| modal.hit.source == hit.source)
+        {
+            return;
+        }
+        let chain = self.default_chain(hit.source);
+        if let Some(modal) = self.modal.as_mut() {
+            modal.hit = hit.clone();
+            modal.chain = chain;
+            modal.albums = None;
+            modal.albums_loading = true;
+            modal.albums_error = None;
+        }
+        self.album_gen += 1;
+        let generation = self.album_gen;
+        self.fetch_artist_albums(generation, hit, cx);
+    }
+
+    fn fetch_artist_albums(
+        &mut self,
+        generation: u64,
+        hit: SearchHit,
+        cx: &mut Context<Self>,
+    ) {
+        let http: Arc<dyn HttpAll> = Arc::new(build_http_client(&self.settings.proxy));
+        let qobuz = qobuz_client(http.clone());
+        let netease = NeteaseClient::new(
+            http.clone(),
+            Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
+            ClientOptions::default(),
+        );
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let albums =
+                search::artist_albums(http.as_ref(), &hit, qobuz.as_ref(), Some(&netease));
+            let _ = tx.send(UiEvent::ArtistAlbumsLoaded { generation, albums });
+        });
+        cx.notify();
     }
 
     fn select_album_provider(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -568,6 +666,9 @@ impl RepriseApp {
         let Some(modal) = self.modal.clone() else {
             return div();
         };
+        if modal.hit.kind.is_artist() {
+            return self.render_artist_modal(modal, cx);
+        }
         if modal.hit.kind.is_album() {
             return self.render_album_modal(modal, cx);
         }
@@ -1142,6 +1243,236 @@ impl RepriseApp {
                     .py(px(14.0))
                     .flex_shrink_0()
                     .child(submit),
+            );
+        self.modal_overlay(panel, cx)
+    }
+
+    fn render_artist_modal(&mut self, modal: ModalState, cx: &mut Context<Self>) -> Div {
+        let pal = self.pal();
+        let source = modal.hit.source;
+        let close = widgets::icon_button(
+            "modal-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, window, cx| this.dismiss_modal(window, cx),
+        );
+        let mut provider_chips = div().flex().flex_wrap().gap_2();
+        if modal.providers.len() > 1 {
+            for (index, provider) in modal.providers.iter().enumerate() {
+                let active = provider.source == source;
+                let name = widgets::source_name(self, provider.source);
+                provider_chips = provider_chips.child(widgets::chip(
+                    ("artist-provider", index),
+                    name,
+                    active,
+                    pal,
+                    cx,
+                    move |this, _, cx| this.select_artist_provider(index, cx),
+                ));
+            }
+        }
+        let info = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .p(px(14.0))
+            .rounded_lg()
+            .bg(rgb(pal.bg))
+            .child(widgets::cover(pal, "user-circle", 64.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(widgets::badge(
+                                pal.accent_soft,
+                                pal.accent_text,
+                                self.t("kind_artist"),
+                            ))
+                            .child(widgets::badge(
+                                pal.card_hover,
+                                pal.muted,
+                                widgets::source_name(self, source),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(modal.hit.title.clone()),
+                    )
+                    .when(modal.providers.len() > 1, |el| el.child(provider_chips)),
+            );
+
+        let list = if modal.albums_loading {
+            div()
+                .py(px(16.0))
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(self.t("artist_albums_loading"))
+        } else if let Some(error) = &modal.albums_error {
+            let retry = {
+                let hit = modal.hit.clone();
+                let mut el = div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded_full()
+                    .bg(rgb(pal.card_hover))
+                    .text_sm()
+                    .cursor_pointer()
+                    .child(self.t("artist_albums_retry"));
+                el.interactivity().on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(modal) = this.modal.as_mut() {
+                            modal.albums_loading = true;
+                            modal.albums_error = None;
+                            modal.albums = None;
+                        }
+                        this.album_gen += 1;
+                        let generation = this.album_gen;
+                        this.fetch_artist_albums(generation, hit.clone(), cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+                el
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .py(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(rgb(pal.danger))
+                        .child(format!("{}: {error}", self.t("artist_albums_error"))),
+                )
+                .child(retry)
+        } else if modal.albums.as_ref().is_none_or(|albums| albums.is_empty()) {
+            div()
+                .py(px(16.0))
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(self.t("artist_albums_empty"))
+        } else {
+            let mut rows = Vec::new();
+            for (index, album) in modal
+                .albums
+                .as_ref()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+                let cover = self.cover_tile(album.cover_url.as_deref(), 44.0, cx);
+                let album_hit = album.clone();
+                let row = div()
+                    .id(("artist-album-row", index))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded_lg()
+                    .hover(move |style| style.bg(rgb(pal.card_hover)))
+                    .cursor_pointer()
+                    .child(cover)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(album.title.clone()),
+                            )
+                            .when(!album.artist.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(pal.muted))
+                                        .child(album.artist.clone()),
+                                )
+                            }),
+                    )
+                    .child(icon("chevron-right", pal.muted, 14.0));
+                rows.push(widgets::click(row, cx, move |this, window, cx| {
+                    this.open_album_modal(vec![album_hit.clone()], window, cx);
+                }));
+            }
+            div().flex().flex_col().gap_1().children(rows)
+        };
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .px(px(20.0))
+            .py(px(4.0))
+            .pb(px(16.0))
+            .child(info)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("modal_artist_albums")),
+                    )
+                    .child(list),
+            );
+        let panel = widgets::panel(pal)
+            .w(px(620.0))
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p(px(20.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.t("modal_artist_title")),
+                    )
+                    .child(close),
+            )
+            .child(
+                div()
+                    .id("artist-modal-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
             );
         self.modal_overlay(panel, cx)
     }

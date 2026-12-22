@@ -339,6 +339,22 @@ pub struct AlbumSummary {
     pub cover_url: Option<String>,
 }
 
+/// 歌手摘要（搜索结果）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArtistSummary {
+    pub id: u64,
+    pub name: String,
+}
+
+impl ArtistSummary {
+    pub fn from_json(artist: &Value) -> Option<Self> {
+        Some(Self {
+            id: artist.get("id")?.as_u64()?,
+            name: str_of(artist, "name"),
+        })
+    }
+}
+
 impl AlbumSummary {
     pub fn from_json(album: &Value) -> Option<Self> {
         let artist = album
@@ -511,6 +527,15 @@ mod tests {
         let summary = AlbumSummary::from_json(&with_artists).unwrap();
         assert_eq!(summary.artist, "B");
         assert_eq!(summary.cover_url, None);
+    }
+
+    #[test]
+    fn parses_artist_summary() {
+        let artist = serde_json::json!({"id": 6452, "name": "Daft Punk"});
+        let summary = ArtistSummary::from_json(&artist).unwrap();
+        assert_eq!(summary.id, 6452);
+        assert_eq!(summary.name, "Daft Punk");
+        assert!(ArtistSummary::from_json(&serde_json::json!({"name": "No Id"})).is_none());
     }
 
     #[test]
