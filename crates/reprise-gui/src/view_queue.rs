@@ -2,7 +2,7 @@
 
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
-use crate::{ItemStatus, RepriseApp, Tab, fmt_speed, widgets};
+use crate::{ItemStatus, RepriseApp, fmt_speed, widgets};
 
 impl RepriseApp {
     pub fn view_queue(&mut self, cx: &mut Context<Self>) -> Div {
@@ -13,30 +13,21 @@ impl RepriseApp {
             self.t("queue_subtitle"),
         ));
         if self.queue.is_empty() {
-            let go = widgets::icon_button(
-                "queue-browse",
-                "magnifying-glass",
-                self.t("tab_download"),
+            return page.child(widgets::empty(
                 pal,
-                true,
-                false,
-                cx,
-                |this, _, _| {
-                    this.tab = Tab::Download;
-                    this.open_drop = None;
-                },
-            );
-            return page.child(
-                widgets::empty(
-                    pal,
-                    "queue-list",
-                    self.t("queue_empty"),
-                    self.t("queue_empty_hint"),
-                )
-                .child(go),
-            );
+                "queue-list",
+                self.t("queue_empty"),
+                self.t("queue_empty_hint"),
+            ));
         }
-        let mut summary = div().flex().flex_wrap().gap_2();
+        let mut summary = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .pb(px(12.0))
+            .border_b_1()
+            .border_color(rgb(pal.border))
+            .flex_shrink_0();
         for (status, label, color) in [
             (ItemStatus::Running, "running", pal.accent_text),
             (ItemStatus::Done, "done", pal.ok),
