@@ -9,6 +9,7 @@ pub mod device_admin;
 pub mod device_remote;
 pub mod doctor;
 pub mod inspect;
+pub mod library;
 pub mod media_finalize;
 pub mod media_outputs;
 pub mod orchestrate;

@@ -10,6 +10,8 @@ reprise-crypto = { path = "../reprise-crypto" }
 reprise-net = { path = "../reprise-net" }
 reprise-auth = { path = "../reprise-auth" }
 serde_json = "1"
+toml = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
 plist = "1"
 sha2 = "0.10"
 flate2 = "1"

@@ -369,3 +369,16 @@ fn format_single_summary_classic() {
     let summary = format_run_summary(&payload);
     assert!(summary.contains("alac classic(48khz-16bit)"), "{summary}");
 }
+#[test]
+fn gui_and_library_sections_are_ignored() {
+    let config = config_from(
+        "gui-library-sections",
+        "[defaults]\nquality = \"alac\"\n\n[gui]\ntheme = \"dark\"\n\n[library]\nroots = [\"C:/Music\"]\n",
+    );
+    let args = RunArgs {
+        urls: vec![song_url()],
+        ..Default::default()
+    };
+    let resolved = resolve(&args, &config).unwrap();
+    assert_eq!(resolved.options.quality, "alac");
+}

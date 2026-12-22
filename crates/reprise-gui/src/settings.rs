@@ -363,7 +363,7 @@ mod tests {
         let path = dir.join("reprise.toml");
         std::fs::write(
             &path,
-            "[defaults]\nout = \"old\"\nsession_out = \"keep.json\"\ntimeout = 30\n\n[gui]\ntheme = \"dark\"\ncustom_gui = 1\n\n[other]\nkeep = true\n",
+            "[defaults]\nout = \"old\"\nsession_out = \"keep.json\"\ntimeout = 30\n\n[gui]\ntheme = \"dark\"\ncustom_gui = 1\n\n[library]\nroots = [\"C:/Music\"]\n\n[other]\nkeep = true\n",
         )
         .unwrap();
         let mut s = Settings::load(&path);
@@ -381,6 +381,10 @@ mod tests {
         assert_eq!(g["theme_family"].as_str(), Some("ayu"));
         assert_eq!(g["custom_gui"].as_integer(), Some(1));
         assert!(doc["other"].as_table().unwrap()["keep"].as_bool().unwrap());
+        assert_eq!(
+            doc["library"].as_table().unwrap()["roots"].as_array().unwrap()[0].as_str(),
+            Some("C:/Music")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

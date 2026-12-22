@@ -176,7 +176,7 @@ CLI 设计原则（先定接口再实现）：
 - **响度**：参考 foobar2000 行为（闭源，只能做行为对照；默认 `-18 LUFS`、track+album、true peak/防削波）；不复制其代码，不依赖 ffmpeg。
 
 **L1 拆分**：
-- [ ] **L1a 配置与数据层**：`[library] roots` 读取/保存（含默认下载目录自动纳入）；`rusqlite` 接入、schema（library_roots/albums/tracks）、删库重建；单测
+- [x] **L1a 配置与数据层**：`[library] roots` 读取/保存（含默认下载目录自动纳入/可移除；CLI 跳过该段、GUI 保存保留）；`rusqlite`(bundled) 接入、`state/library.db` schema（library_roots/albums/tracks、user_version 重建）、删库重建、根目录同步与孤儿专辑清理；8 单测
 - [ ] **L1b 元数据读取与专辑归并**：`lofty` 读取字段（title/artist/albumartist/album/disc/track/year/genre/duration/sample_rate/bits/bitrate/内嵌封面有无）+ 专辑键回退 + 规范化；fixture 单测覆盖各回退分支
 - [ ] **L1c 扫描器**：递归遍历、白名单、增量跳过、缺失标记、根离线、进度/取消、只读保证；单测
 - [ ] **L1d 封面与歌词**：外置封面候选识别（cover/folder/front/album 等）、内嵌提取+cache、优先级、`.lrc` 路径识别；单测
