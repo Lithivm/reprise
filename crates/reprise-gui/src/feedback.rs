@@ -132,10 +132,13 @@ pub struct NoticeBar {
     pub action: Option<NoticeAction>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum DialogAction {
     Close,
     OpenSettings,
+    DeleteLibraryAlbum {
+        paths: Vec<String>,
+    },
 }
 
 pub struct DialogState {
@@ -217,6 +220,7 @@ impl RepriseApp {
     ) {
         match action {
             DialogAction::OpenSettings => self.select_tab(Tab::Settings, cx),
+            DialogAction::DeleteLibraryAlbum { paths } => self.library_delete_album(paths, cx),
             DialogAction::Close => {}
         }
         self.close_dialog(window, cx);
@@ -306,7 +310,7 @@ impl RepriseApp {
         let tone = dialog.tone;
         let accent = tone.color(pal);
         let copy = dialog.copy.clone();
-        let action = dialog.action;
+        let action = dialog.action.clone();
         let cancel_label = dialog.cancel_label.clone();
         let mut buttons = div().flex().items_center().gap_2();
         if let Some(copy) = copy {
@@ -352,7 +356,7 @@ impl RepriseApp {
             },
             false,
             cx,
-            move |this, window, cx| this.run_dialog_action(action, window, cx),
+            move |this, window, cx| this.run_dialog_action(action.clone(), window, cx),
         ));
         let panel = div()
             .flex()

@@ -5,10 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{Context, Div, Entity, FontWeight, Image, ObjectFit, div, img, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, Entity, FontWeight, Image, KeyDownEvent, ObjectFit, div, img, prelude::*, px,
+    relative, rgb, rgba,
+};
 use reprise_runtime::library::{
-    self, AlbumDetail, AlbumSort, AlbumSummary, LibraryConfig, LibraryDb, LibraryStats, RootInfo,
-    ScanError, ScanProgress,
+    self, AlbumDetail, AlbumSort, AlbumSummary, AlbumTags, EditableTags, LibraryConfig, LibraryDb,
+    LibraryStats, RootInfo, ScanError, ScanProgress,
 };
 
 use crate::search_input::TextInput;
@@ -30,6 +33,82 @@ pub struct LibraryUiState {
     pub cover_cache: HashMap<String, Arc<Image>>,
     pub cover_failed: HashSet<String>,
     pub expanded_track: Option<i64>,
+    pub album_menu_open: bool,
+    pub edit_modal: Option<EditModalState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditField {
+    Title,
+    Artist,
+    AlbumArtist,
+    Album,
+    Year,
+    Genre,
+    TrackNo,
+    DiscNo,
+}
+
+impl EditField {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Title => "lib_meta_title",
+            Self::Artist => "lib_meta_artist",
+            Self::AlbumArtist => "lib_meta_album_artist",
+            Self::Album => "lib_meta_album",
+            Self::Year => "lib_meta_year",
+            Self::Genre => "lib_meta_genre",
+            Self::TrackNo => "lib_meta_track_no",
+            Self::DiscNo => "lib_meta_disc_no",
+        }
+    }
+}
+
+pub struct EditModalState {
+    pub album_mode: bool,
+    pub album_key: String,
+    pub paths: Vec<String>,
+    pub inputs: Vec<(EditField, Entity<TextInput>)>,
+}
+
+enum EditJob {
+    Track {
+        path: String,
+        tags: EditableTags,
+    },
+    Album {
+        paths: Vec<String>,
+        album: AlbumTags,
+    },
+}
+
+fn parse_opt_i32(raw: &str) -> Result<Option<i32>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    raw.parse::<i32>()
+        .map(Some)
+        .map_err(|_| format!("invalid number: {raw}"))
+}
+
+fn parse_opt_u32(raw: &str) -> Result<Option<u32>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    raw.parse::<u32>()
+        .map(Some)
+        .map_err(|_| format!("invalid number: {raw}"))
+}
+
+fn rescan_roots() -> Result<(), String> {
+    let roots = LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).roots;
+    let db_path = Path::new(STATE_DIR).join("library.db");
+    let mut db = LibraryDb::open(&db_path).map_err(|e| e.to_string())?;
+    library::scan(&mut db, &roots, &library::ScanOptions::default())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 impl LibraryUiState {
@@ -50,6 +129,8 @@ impl LibraryUiState {
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
             expanded_track: None,
+            album_menu_open: false,
+            edit_modal: None,
         }
     }
 }
@@ -100,6 +181,40 @@ fn fmt_total_duration(ms: i64) -> String {
     } else {
         format!("{mins} min")
     }
+}
+
+fn meta_cell(pal: crate::theme::Palette, label: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap_1()
+        .text_sm()
+        .child(div().text_color(rgb(pal.muted)).child(format!("{label}:")))
+        .child(div().child(value))
+}
+
+fn album_menu_item(
+    id: (&'static str, u32),
+    icon_name: &'static str,
+    label: &'static str,
+    pal: crate::theme::Palette,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut gpui::Window, &mut Context<RepriseApp>) + 'static,
+) -> gpui::Stateful<Div> {
+    let row = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(9.0))
+        .h(px(30.0))
+        .rounded_md()
+        .cursor_pointer()
+        .text_sm()
+        .hover(move |style| style.bg(rgb(pal.card_hover)))
+        .child(crate::icons::icon(icon_name, pal.muted, 14.0))
+        .child(label);
+    widgets::click(row, cx, handler)
 }
 
 impl RepriseApp {
@@ -222,6 +337,336 @@ impl RepriseApp {
             .cover_cache
             .insert(path.to_owned(), image.clone());
         Some(image)
+    }
+
+    fn edit_input(&mut self, value: &str, cx: &mut Context<Self>) -> Entity<TextInput> {
+        let pal = self.pal();
+        let style = pal.input_style(false);
+        let value = value.to_owned();
+        cx.new(|cx| {
+            let mut input = TextInput::new(cx);
+            input.set_content(&value);
+            input.set_style(style);
+            input
+        })
+    }
+
+    fn open_track_edit(&mut self, track: &library::TrackRow, cx: &mut Context<Self>) {
+        let values = [
+            (EditField::Title, track.title.clone()),
+            (EditField::Artist, track.artist.clone()),
+            (EditField::AlbumArtist, track.album_artist.clone()),
+            (EditField::Album, track.album.clone()),
+            (
+                EditField::Year,
+                track.year.map(|y| y.to_string()).unwrap_or_default(),
+            ),
+            (EditField::Genre, track.genre.clone()),
+            (
+                EditField::TrackNo,
+                track.track_no.map(|n| n.to_string()).unwrap_or_default(),
+            ),
+            (
+                EditField::DiscNo,
+                track.disc_no.map(|n| n.to_string()).unwrap_or_default(),
+            ),
+        ];
+        let inputs = values
+            .into_iter()
+            .map(|(field, value)| (field, self.edit_input(&value, cx)))
+            .collect();
+        self.library.edit_modal = Some(EditModalState {
+            album_mode: false,
+            album_key: track.album_key.clone(),
+            paths: vec![track.path.clone()],
+            inputs,
+        });
+        self.library.album_menu_open = false;
+        cx.notify();
+    }
+
+    fn open_album_edit(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) {
+        let genre = detail
+            .tracks
+            .iter()
+            .map(|t| t.genre.trim())
+            .filter(|g| !g.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let values = [
+            (EditField::Album, detail.album.title.clone()),
+            (EditField::AlbumArtist, detail.album.album_artist.clone()),
+            (
+                EditField::Year,
+                detail
+                    .album
+                    .year
+                    .map(|y| y.to_string())
+                    .unwrap_or_default(),
+            ),
+            (EditField::Genre, genre),
+        ];
+        let inputs = values
+            .into_iter()
+            .map(|(field, value)| (field, self.edit_input(&value, cx)))
+            .collect();
+        self.library.edit_modal = Some(EditModalState {
+            album_mode: true,
+            album_key: detail.album.key.clone(),
+            paths: detail.tracks.iter().map(|t| t.path.clone()).collect(),
+            inputs,
+        });
+        self.library.album_menu_open = false;
+        cx.notify();
+    }
+
+    fn close_edit_modal(&mut self, cx: &mut Context<Self>) {
+        self.library.edit_modal = None;
+        cx.notify();
+    }
+
+    fn submit_edit_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.library.edit_modal.as_ref() else {
+            return;
+        };
+        let mut texts: Vec<(EditField, String)> = Vec::new();
+        for (field, input) in &modal.inputs {
+            texts.push((*field, input.read(cx).content()));
+        }
+        let value_of = |field: EditField| -> String {
+            texts
+                .iter()
+                .find(|(f, _)| *f == field)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let job = if modal.album_mode {
+            let year = match parse_opt_i32(&value_of(EditField::Year)) {
+                Ok(y) => y,
+                Err(error) => {
+                    self.toast_error(self.t("edit_invalid"), error);
+                    return;
+                }
+            };
+            EditJob::Album {
+                paths: modal.paths.clone(),
+                album: AlbumTags {
+                    album: value_of(EditField::Album),
+                    album_artist: value_of(EditField::AlbumArtist),
+                    year,
+                    genre: value_of(EditField::Genre),
+                },
+            }
+        } else {
+            let year = match parse_opt_i32(&value_of(EditField::Year)) {
+                Ok(y) => y,
+                Err(error) => {
+                    self.toast_error(self.t("edit_invalid"), error);
+                    return;
+                }
+            };
+            let track_no = match parse_opt_u32(&value_of(EditField::TrackNo)) {
+                Ok(n) => n,
+                Err(error) => {
+                    self.toast_error(self.t("edit_invalid"), error);
+                    return;
+                }
+            };
+            let disc_no = match parse_opt_u32(&value_of(EditField::DiscNo)) {
+                Ok(n) => n,
+                Err(error) => {
+                    self.toast_error(self.t("edit_invalid"), error);
+                    return;
+                }
+            };
+            EditJob::Track {
+                path: modal.paths.first().cloned().unwrap_or_default(),
+                tags: EditableTags {
+                    title: value_of(EditField::Title),
+                    artist: value_of(EditField::Artist),
+                    album_artist: value_of(EditField::AlbumArtist),
+                    album: value_of(EditField::Album),
+                    year,
+                    genre: value_of(EditField::Genre),
+                    track_no,
+                    disc_no,
+                },
+            }
+        };
+        self.library.edit_modal = None;
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                match job {
+                    EditJob::Track { path, tags } => {
+                        library::write_track_tags(Path::new(&path), &tags)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    EditJob::Album { paths, album } => {
+                        let failures = library::write_album_tags(&paths, &album);
+                        if let Some((path, error)) = failures.first() {
+                            return Err(format!("{path}: {error}"));
+                        }
+                    }
+                }
+                rescan_roots()
+            })();
+            let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
+        });
+        cx.notify();
+    }
+
+    fn show_delete_album_dialog(
+        &mut self,
+        detail: &AlbumDetail,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.library.album_menu_open = false;
+        let paths: Vec<String> = detail.tracks.iter().map(|t| t.path.clone()).collect();
+        let count = paths.len();
+        let body = self
+            .t("lib_delete_body")
+            .replace("{n}", &count.to_string());
+        let dialog = crate::feedback::DialogState {
+            title: self.t("lib_delete_title").to_owned(),
+            body,
+            tone: crate::feedback::Tone::Warning,
+            copy: None,
+            confirm_label: self.t("lib_delete_confirm").to_owned(),
+            cancel_label: Some(self.t("cancel").to_owned()),
+            action: crate::feedback::DialogAction::DeleteLibraryAlbum { paths },
+        };
+        self.open_dialog(dialog, window, cx);
+    }
+
+    pub fn library_delete_album(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                for path in &paths {
+                    if Path::new(path).exists() {
+                        std::fs::remove_file(path)
+                            .map_err(|e| format!("{path}: {e}"))?;
+                    }
+                }
+                rescan_roots()
+            })();
+            let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
+        });
+        cx.notify();
+    }
+
+    pub fn render_library_edit_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let pal = self.pal();
+        let (album_mode, inputs) = {
+            let modal = self.library.edit_modal.as_ref()?;
+            (modal.album_mode, modal.inputs.clone())
+        };
+        let title = if album_mode {
+            self.t("lib_edit_album_title")
+        } else {
+            self.t("lib_edit_track_title")
+        };
+        let mut fields = div().flex().flex_col().gap_3();
+        for (field, input) in inputs {
+            fields = fields.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t(field.label_key())),
+                    )
+                    .child(input),
+            );
+        }
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(520.0))
+            .max_h(relative(0.82))
+            .min_h_0()
+            .gap_4()
+            .p(px(20.0))
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(pal.border))
+            .bg(rgb(pal.card))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .id("lib-edit-body")
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(fields),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(widgets::text_button(
+                        ("lib-edit-cancel", 0u32),
+                        None,
+                        self.t("cancel"),
+                        pal,
+                        widgets::ButtonKind::Secondary,
+                        false,
+                        cx,
+                        |this, _, cx| this.close_edit_modal(cx),
+                    ))
+                    .child(widgets::text_button(
+                        ("lib-edit-save", 0u32),
+                        Some("check"),
+                        self.t("save"),
+                        pal,
+                        widgets::ButtonKind::Primary,
+                        false,
+                        cx,
+                        |this, _, cx| this.submit_edit_modal(cx),
+                    )),
+            );
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .bg(rgba(pal.overlay))
+            .occlude()
+            .track_focus(&self.modal_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_edit_modal(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(widgets::swallow(panel));
+        Some(overlay)
     }
 
     pub fn view_library(&mut self, cx: &mut Context<Self>) -> Div {
@@ -523,6 +968,48 @@ impl RepriseApp {
         ));
         meta_parts.push(fmt_total_duration(album.duration_ms));
         let meta_line = meta_parts.join(" · ");
+        let genres: Vec<String> = {
+            let mut seen: Vec<String> = Vec::new();
+            for track in &detail.tracks {
+                let genre = track.genre.trim();
+                if !genre.is_empty() && !seen.iter().any(|g| g == genre) {
+                    seen.push(genre.to_owned());
+                }
+            }
+            seen
+        };
+        let dash = |value: &str| {
+            if value.trim().is_empty() {
+                "—".to_owned()
+            } else {
+                value.trim().to_owned()
+            }
+        };
+        let album_meta = div()
+            .flex()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_1()
+            .child(meta_cell(pal, self.t("lib_meta_album"), dash(&album.title)))
+            .child(meta_cell(
+                pal,
+                self.t("lib_meta_album_artist"),
+                dash(&album.album_artist),
+            ))
+            .child(meta_cell(
+                pal,
+                self.t("lib_meta_year"),
+                album.year.map(|y| y.to_string()).unwrap_or_else(|| "—".to_owned()),
+            ))
+            .child(meta_cell(
+                pal,
+                self.t("lib_meta_genre"),
+                if genres.is_empty() {
+                    "—".to_owned()
+                } else {
+                    genres.join(" / ")
+                },
+            ));
 
         let close = widgets::icon_button(
             ("lib-close", 0u32),
@@ -536,9 +1023,24 @@ impl RepriseApp {
                 this.library.selected_album = None;
                 this.library.detail = None;
                 this.library.expanded_track = None;
+                this.library.album_menu_open = false;
                 cx.notify();
             },
         );
+        let more = widgets::icon_button(
+            ("lib-more", 0u32),
+            "ellipsis-horizontal",
+            self.t("lib_menu"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                this.library.album_menu_open = !this.library.album_menu_open;
+                cx.notify();
+            },
+        );
+        let actions = div().flex().items_center().gap_2().child(more).child(close);
         let header = div()
             .flex()
             .items_start()
@@ -558,9 +1060,61 @@ impl RepriseApp {
                             .font_weight(FontWeight::BOLD)
                             .child(title),
                     )
-                    .child(div().text_sm().text_color(rgb(pal.muted)).child(meta_line)),
+                    .child(div().text_sm().text_color(rgb(pal.muted)).child(meta_line))
+                    .child(album_meta),
             )
-            .child(close);
+            .child(actions);
+
+        let menu = if self.library.album_menu_open {
+            let edit_detail = detail.clone();
+            let delete_detail = detail.clone();
+            let location_path = detail.tracks.first().map(|t| t.path.clone());
+            let edit_item = album_menu_item(
+                ("lib-menu-edit", 0u32),
+                "pencil-square",
+                self.t("lib_edit"),
+                pal,
+                cx,
+                move |this, _, cx| this.open_album_edit(&edit_detail, cx),
+            );
+            let delete_item = album_menu_item(
+                ("lib-menu-delete", 0u32),
+                "trash",
+                self.t("lib_delete"),
+                pal,
+                cx,
+                move |this, window, cx| this.show_delete_album_dialog(&delete_detail, window, cx),
+            );
+            let open_item = album_menu_item(
+                ("lib-menu-open", 0u32),
+                "folder-open",
+                self.t("lib_open_location"),
+                pal,
+                cx,
+                move |this, _, cx| {
+                    this.library.album_menu_open = false;
+                    if let Some(path) = &location_path {
+                        Self::open_location(path);
+                    }
+                    cx.notify();
+                },
+            );
+            Some(
+                div().flex().justify_end().child(
+                    widgets::panel(pal)
+                        .flex()
+                        .flex_col()
+                        .p(px(4.0))
+                        .gap_1()
+                        .min_w(px(190.0))
+                        .child(edit_item)
+                        .child(delete_item)
+                        .child(open_item),
+                ),
+            )
+        } else {
+            None
+        };
 
         let mut rows = div().flex().flex_col().text_sm();
         for track in &detail.tracks {
@@ -608,7 +1162,7 @@ impl RepriseApp {
                     if expanded {
                         "chevron-down"
                     } else {
-                        "chevron-right"
+                        "chevron-left"
                     },
                     pal.muted,
                     14.0,
@@ -618,7 +1172,7 @@ impl RepriseApp {
                 this.toggle_track_expand(track_id, cx);
             }));
             if expanded {
-                rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref()));
+                rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref(), cx));
             }
         }
 
@@ -631,6 +1185,7 @@ impl RepriseApp {
             .w_full()
             .p(px(24.0))
             .child(header)
+            .when_some(menu, |el, menu| el.child(menu))
             .child(widgets::scroll("library-detail-scroll").child(rows))
     }
 
@@ -643,7 +1198,12 @@ impl RepriseApp {
         cx.notify();
     }
 
-    fn render_track_expand(&mut self, track: &library::TrackRow, album_cover: Option<&str>) -> Div {
+    fn render_track_expand(
+        &mut self,
+        track: &library::TrackRow,
+        album_cover: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         let cover_path = track.cover_path.as_deref().or(album_cover);
         let cover = match self.library_cover(cover_path) {
@@ -726,6 +1286,17 @@ impl RepriseApp {
             meta = meta.child(cell);
         }
 
+        let track_edit = track.clone();
+        let edit = widgets::icon_button(
+            ("lib-edit-track", track.id as u64),
+            "pencil-square",
+            self.t("lib_edit"),
+            pal,
+            false,
+            false,
+            cx,
+            move |this, _, cx| this.open_track_edit(&track_edit, cx),
+        );
         div()
             .flex()
             .items_start()
@@ -738,5 +1309,6 @@ impl RepriseApp {
             .bg(rgb(pal.card))
             .child(cover)
             .child(meta)
+            .child(edit)
     }
 }

@@ -298,6 +298,10 @@ pub enum UiEvent {
     },
     /// 资料库添加根目录选择结果（None=取消）。
     LibraryRootPicked(Option<String>),
+    /// 资料库元数据编辑/删除完成（后台写回+增量重扫）。
+    LibraryEditDone {
+        result: Result<(), String>,
+    },
     AppleOtpRequired,
     AppleReauthDone,
     DeviceSlotsLoaded(Result<view_devices::AppleDeviceSlots, String>),
@@ -1095,6 +1099,14 @@ impl RepriseApp {
                     }
                 }
             }
+            UiEvent::LibraryEditDone { result } => {
+                match result {
+                    Ok(()) => self.toast_success(self.t("saved")),
+                    Err(error) => self.toast_error(self.t("edit_failed"), error),
+                }
+                self.library.edit_modal = None;
+                self.library_reload(cx);
+            }
             UiEvent::LibraryRootPicked(path) => {
                 self.library.picking_root = false;
                 if let Some(path) = path {
@@ -1731,6 +1743,9 @@ impl Render for RepriseApp {
             .child(content_col);
         if self.modal.is_some() {
             root = root.child(self.render_modal(cx));
+        }
+        if let Some(modal) = self.render_library_edit_modal(cx) {
+            root = root.child(modal);
         }
         if self.acct.apple_otp_open {
             root = root.child(self.render_apple_otp_modal(cx));
