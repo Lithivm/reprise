@@ -656,9 +656,7 @@ impl RepriseApp {
                 }
             }))
             .child(widgets::swallow(panel));
-        widgets::click(overlay, cx, |this, window, cx| {
-            this.dismiss_modal(window, cx)
-        })
+        overlay
     }
 
     pub fn render_modal(&mut self, cx: &mut Context<Self>) -> Div {

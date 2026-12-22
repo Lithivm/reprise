@@ -288,9 +288,12 @@ impl RepriseApp {
                 self.settings_saved = Some(true);
                 self.settings = self.editing.clone();
                 self.refresh_input_styles(cx);
+                self.toast_success(self.t("saved"));
             }
             Err(error) => {
-                self.settings_save_error = Some(error.to_string());
+                let message = error.to_string();
+                self.toast_error(self.t("save_failed"), message.clone());
+                self.settings_save_error = Some(message);
                 self.settings_saved = Some(false);
             }
         }

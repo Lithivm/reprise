@@ -9,6 +9,7 @@
 //! 均为 `impl RepriseApp` 块，保持「GUI 薄壳、业务在 runtime」。
 
 mod branding;
+mod feedback;
 mod i18n;
 mod icons;
 mod search_input;
@@ -291,6 +292,11 @@ pub struct RepriseApp {
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
     dropdown_focus: gpui::FocusHandle,
+    dialog_focus: gpui::FocusHandle,
+    pub toasts: feedback::ToastCenter,
+    pub notice: Option<feedback::NoticeBar>,
+    pub dialog: Option<feedback::DialogState>,
+    pub dialog_copied: bool,
     pub input: Entity<TextInput>,
     /// [Apple, Qobuz, 网易云] 搜索源开关。
     pub sources: [bool; 3],
@@ -373,6 +379,11 @@ impl RepriseApp {
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
+            toasts: feedback::ToastCenter::default(),
+            notice: None,
+            dialog: None,
+            dialog_copied: false,
             input: cx.new(|cx| TextInput::new(cx)),
             sources: settings.search_sources,
             filter: match settings.search_filter.as_str() {
@@ -1470,7 +1481,7 @@ impl Render for RepriseApp {
         if !logs.is_empty() {
             self.append_logs(logs);
         }
-        if self.has_activity() || drained {
+        if self.has_activity() || drained || !self.toasts.is_empty() {
             // 有后台活动（搜索/账户/QR/队列）或本帧刚收到事件：请求下一帧继续轮询与重绘。
             window.request_animation_frame();
         }
@@ -1567,13 +1578,16 @@ impl Render for RepriseApp {
         };
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。
-        let content_col = div()
+        let mut content_col = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.window_titlebar(pal, window.is_maximized(), cx))
-            .child(content);
+            .child(self.window_titlebar(pal, window.is_maximized(), cx));
+        if let Some(notice) = self.render_noticebar(cx) {
+            content_col = content_col.child(notice);
+        }
+        content_col = content_col.child(content);
         let mut root = div()
             .size_full()
             .relative()
@@ -1593,6 +1607,12 @@ impl Render for RepriseApp {
         }
         if let Some(menu) = self.dropdown_overlay(cx) {
             root = root.child(menu);
+        }
+        if let Some(dialog) = self.render_dialog(cx) {
+            root = root.child(dialog);
+        }
+        if let Some(toasts) = self.render_toasts(cx) {
+            root = root.child(toasts);
         }
         root
     }
