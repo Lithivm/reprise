@@ -249,10 +249,26 @@ impl RepriseApp {
             cx,
             |this, _, cx| this.start_device_login_and_load(cx),
         );
+        let field = |label: &'static str, entity: gpui::Entity<crate::search_input::TextInput>| {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(SharedString::from(label)),
+                )
+                .child(entity)
+        };
         let mut body = div()
             .flex()
             .flex_col()
             .gap_3()
+            .w_full()
             .child(
                 div()
                     .text_sm()
@@ -262,34 +278,13 @@ impl RepriseApp {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .max_w(px(520.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t("apple_id")),
-                    )
-                    .child(email),
+                    .items_start()
+                    .gap_3()
+                    .w_full()
+                    .child(field(self.t("apple_id"), email))
+                    .child(field(self.t("password"), password)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .max_w(px(520.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t("password")),
-                    )
-                    .child(password),
-            )
-            .child(
-                div().flex().justify_end().w_full().max_w(px(520.0)).child(login),
-            );
+            .child(div().flex().justify_end().w_full().child(login));
         if let Some(error_block) = self.device_error_block(pal, cx) {
             body = body.child(error_block);
         }
