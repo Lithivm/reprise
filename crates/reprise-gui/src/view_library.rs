@@ -587,15 +587,6 @@ impl RepriseApp {
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .when(expanded, |el| el.bg(rgb(pal.card_hover)))
-                .child(crate::icons::icon(
-                    if expanded {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    pal.muted,
-                    13.0,
-                ))
                 .child(
                     div()
                         .w(px(26.0))
@@ -619,7 +610,16 @@ impl RepriseApp {
                         .justify_end()
                         .text_color(rgb(pal.muted))
                         .child(fmt_duration(track.duration_ms.unwrap_or(0))),
-                );
+                )
+                .child(crate::icons::icon(
+                    if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    pal.muted,
+                    14.0,
+                ));
             let track_id = track.id;
             let lyrics_path = track.lyrics_path.clone();
             rows = rows.child(widgets::click(row, cx, move |this, _, cx| {
