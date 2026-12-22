@@ -790,23 +790,25 @@ impl RepriseApp {
             for (index, album) in albums.into_iter().enumerate() {
                 grid = grid.child(self.render_album_card(index, album, cx));
             }
-            widgets::scroll("library-scroll").child(grid).into_any_element()
+            grid.into_any_element()
         };
-        page.child(content).child(
-            div()
-                .flex()
-                .justify_center()
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(rgb(pal.muted))
-                .child(format!(
-                    "{} {} · {} {} · {}",
-                    self.library.stats.albums,
-                    self.t("lib_album_unit"),
-                    self.library.stats.tracks,
-                    self.t("lib_track_unit"),
-                    fmt_total_duration(self.library.stats.duration_ms)
-                )),
+        // 统计行跟随专辑墙内容滚动：专辑多到一页放不下时需滚到底才可见。
+        let stats = div()
+            .flex()
+            .justify_center()
+            .text_sm()
+            .text_color(rgb(pal.muted))
+            .child(format!(
+                "{} {} · {} {} · {}",
+                self.library.stats.albums,
+                self.t("lib_album_unit"),
+                self.library.stats.tracks,
+                self.t("lib_track_unit"),
+                fmt_total_duration(self.library.stats.duration_ms)
+            ));
+        page.child(
+            widgets::scroll("library-scroll")
+                .child(div().flex().flex_col().gap_4().child(content).child(stats)),
         )
     }
 
