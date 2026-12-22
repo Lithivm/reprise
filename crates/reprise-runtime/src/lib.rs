@@ -23,3 +23,4 @@ pub mod single_track;
 pub mod song_meta;
 pub mod sources;
 pub mod traced_http;
+pub mod update;

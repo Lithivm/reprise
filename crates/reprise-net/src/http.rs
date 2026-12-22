@@ -147,6 +147,24 @@ fn response_headers(response: &ureq::http::Response<ureq::Body>) -> Vec<(String,
 
 pub struct UreqClient {
     agent: Agent,
+    no_redirect_agent: Agent,
+}
+
+fn build_agent(proxy: Option<Proxy>, max_redirects: u32) -> Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+    let config = Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .max_redirects(max_redirects)
+        .proxy(proxy)
+        .tls_config(tls)
+        .build();
+    config.into()
 }
 
 impl UreqClient {
@@ -167,19 +185,38 @@ impl UreqClient {
         // 校验会报 “unable to find any user-specified roots in the final cert chain”。
         // 显式改用平台根证书库（Windows schannel / macOS Security.framework），
         // 与浏览器/系统信任一致。
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
-        let config = Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_per_read(Some(Duration::from_secs(60)))
-            .proxy(proxy)
-            .tls_config(tls)
-            .build();
-        Self { agent: config.into() }
+        let agent = build_agent(proxy.clone(), 10);
+        let no_redirect_agent = build_agent(proxy, 0);
+        Self {
+            agent,
+            no_redirect_agent,
+        }
+    }
+
+    /// GET 但不跟随重定向（用于 GitHub `releases/latest` 的 302 取 tag）。
+    pub fn get_no_redirect(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        let mut request = self.no_redirect_agent.get(url);
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let mut response = request
+            .call()
+            .map_err(|e| HttpError::new(e.to_string()))?;
+        let status = response.status().as_u16();
+        let headers = response_headers(&response);
+        let mut reader = response.body_mut().as_reader();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut body)
+            .map_err(|e| HttpError::new(e.to_string()))?;
+        Ok(HttpResponse {
+            status,
+            body,
+            headers,
+        })
     }
 
     /// Native TLS with an explicit proxy URL (hiro `--proxy` semantics).

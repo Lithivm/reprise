@@ -21,6 +21,7 @@ mod view_download;
 mod view_logs;
 mod view_queue;
 mod view_settings;
+mod view_update;
 mod widgets;
 
 pub use theme::Palette;
@@ -284,6 +285,11 @@ pub enum UiEvent {
         error: Option<String>,
         report: Option<Result<view_devices::AppleDeviceSlots, String>>,
     },
+    UpdateChecked {
+        result: Result<reprise_runtime::update::UpdateInfo, String>,
+        manual: bool,
+    },
+    UpdateApplied(Result<(), String>),
 }
 
 /// 全局状态（阶段 7）。
@@ -339,6 +345,7 @@ pub struct RepriseApp {
     pub cover_failed: HashSet<String>,
     pub acct: AccountState,
     pub devices: view_devices::DeviceAdminState,
+    pub update: view_update::UpdateState,
     /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
     pub qr_gen: u64,
     pub qr_polling: bool,
@@ -348,6 +355,7 @@ pub struct RepriseApp {
 
 impl RepriseApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        reprise_runtime::update::cleanup_after_update();
         apply_window_icon(window);
         let (tx, rx) = mpsc::channel();
         let (log_tx, log_rx) = mpsc::channel();
@@ -450,9 +458,21 @@ impl RepriseApp {
             qr_gen: 0,
             qr_polling: false,
             devices: view_devices::DeviceAdminState::default(),
+            update: view_update::UpdateState::default(),
             open_drop: None,
         };
         app.refresh_input_styles(cx);
+        let update_proxy = app.settings.proxy.clone();
+        let update_tx = app.events_tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let http = build_http_client(&update_proxy);
+            let result = reprise_runtime::update::check_for_update(&http);
+            let _ = update_tx.send(UiEvent::UpdateChecked {
+                result,
+                manual: false,
+            });
+        });
         for field in [&app.edit_out, &app.edit_proxy, &app.log_query] {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
         }
@@ -520,6 +540,8 @@ impl RepriseApp {
                 .as_ref()
                 .is_some_and(|m| m.tracks_loading || m.albums_loading)
             || self.queue.iter().any(|q| q.status == ItemStatus::Running)
+            || self.update.checking
+            || self.update.applying
     }
 
     pub fn lang(&self) -> Lang {
@@ -1051,6 +1073,12 @@ impl RepriseApp {
                         }
                     }
                 });
+            }
+            UiEvent::UpdateChecked { result, manual } => {
+                self.update_check_event(result, manual);
+            }
+            UiEvent::UpdateApplied(result) => {
+                self.update_apply_event(result, cx);
             }
         }
     }

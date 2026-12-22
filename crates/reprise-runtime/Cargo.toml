@@ -12,6 +12,7 @@ reprise-auth = { path = "../reprise-auth" }
 serde_json = "1"
 plist = "1"
 sha2 = "0.10"
+flate2 = "1"
 
 [dev-dependencies]
 base64 = "0.23"
