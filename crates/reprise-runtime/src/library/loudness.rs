@@ -254,24 +254,58 @@ fn measure_file(path: &Path, oversample: u32) -> Result<DecodedMeasure> {
 }
 
 /// 测量整张专辑：`tracks` 为 `(文件路径, 展示曲名)` 列表。
+/// 按曲并行（线程数 = `available_parallelism()` 与曲目数取小），结果按输入顺序返回。
 pub fn measure_album(
     tracks: &[(String, String)],
     oversample: u32,
     cancel: Option<&AtomicBool>,
-    progress: Option<&dyn Fn(usize, usize, &str)>,
+    progress: Option<&(dyn Fn(usize, usize, &str) + Sync)>,
 ) -> Result<AlbumLoudness> {
     let mut out = AlbumLoudness::default();
+    if tracks.is_empty() {
+        return Ok(out);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(tracks.len())
+        .max(1);
+
+    // 每曲结果槽：保持输入顺序；失败保存错误字符串。
+    let slots: Vec<std::sync::Mutex<Option<std::result::Result<DecodedMeasure, String>>>> = (0..tracks.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let cancelled_flag = AtomicBool::new(false);
+    let progress_lock = std::sync::Mutex::new(());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    || cancelled_flag.load(Ordering::Relaxed)
+                {
+                    cancelled_flag.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((path, title)) = tracks.get(index) else {
+                    break;
+                };
+                if let Some(callback) = progress {
+                    let _guard = progress_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    callback(index, tracks.len(), title);
+                }
+                let measured = measure_file(Path::new(path), oversample).map_err(|e| e.to_string());
+                *slots[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(measured);
+            });
+        }
+    });
+
     let mut analyzers: Vec<EbuR128> = Vec::new();
     let mut max_true_peak: Option<f64> = None;
     let mut lra_ok = true;
     for (index, (path, title)) in tracks.iter().enumerate() {
-        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            out.cancelled = true;
-            break;
-        }
-        if let Some(callback) = progress {
-            callback(index, tracks.len(), title);
-        }
         let mut entry = TrackLoudness {
             path: path.clone(),
             title: title.clone(),
@@ -281,8 +315,12 @@ pub fn measure_album(
             sample_peak_dbfs: None,
             error: None,
         };
-        match measure_file(Path::new(path), oversample) {
-            Ok(measured) => {
+        let measured = slots[index]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match measured {
+            Some(Ok(measured)) => {
                 entry.integrated_lufs = measured.analyzer.loudness_global().ok();
                 entry.lra = measured.analyzer.loudness_range().ok();
                 if entry.lra.is_none() {
@@ -293,14 +331,22 @@ pub fn measure_album(
                 if let Some(tp) = entry.true_peak_dbfs {
                     max_true_peak = Some(max_true_peak.map_or(tp, |m: f64| m.max(tp)));
                 }
-                // 只保留能计算集成响度的分析器参与专辑聚合。
                 if entry.integrated_lufs.is_some() {
                     analyzers.push(measured.analyzer);
                 }
             }
-            Err(error) => entry.error = Some(error.to_string()),
+            Some(Err(error)) => entry.error = Some(error),
+            None => {
+                // 未处理（取消）。
+                cancelled_flag.store(true, Ordering::Relaxed);
+            }
         }
         out.tracks.push(entry);
+    }
+    if cancelled_flag.load(Ordering::Relaxed)
+        || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        out.cancelled = true;
     }
     if let Some(callback) = progress {
         callback(out.tracks.len(), tracks.len(), "");

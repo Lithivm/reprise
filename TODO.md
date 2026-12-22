@@ -195,7 +195,7 @@ CLI 设计原则（先定接口再实现）：
   - 写入：ReplayGain 四件套（`REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK`，原子替换、失败隔离）；参考响度预设（ReplayGain -18 / EBU -23 / Streaming -14 / Apple -16，可切换并持久化 `[gui].replaygain_target_lufs`）；`replaygain_true_peak_oversample` 可编辑并持久化
   - GUI：专辑菜单「增益扫描」→ 后台测量（工具栏进度）→ 结果弹窗（左曲名右 LUFS/增益/True Peak + 专辑汇总 + 削波提示）→ 应用/取消；参考响度与过采样在弹窗内调整
   - 播放端配置已落 `[gui]`：`replaygain_mode`(off/track/album)、`replaygain_preamp_db`、`replaygain_prevent_clipping`（待播放器接入；设置页 UI 后续随播放器补）
-  - 已做：可选 R128 标签开关（结果弹窗 chip，持久化 `[gui].replaygain_write_r128`，仅 FLAC/Ogg/Opus 写 Q7.8 `R128_TRACK/ALBUM_GAIN`）；未做/后续：设置页可视化（播放端三项）、扫描并行化优化、`replaygain_reference_loudness` 标签（lofty 无 ItemKey）
+  - 已做：可选 R128 标签开关（结果弹窗 chip，持久化 `[gui].replaygain_write_r128`，仅 FLAC/Ogg/Opus 写 Q7.8 `R128_TRACK/ALBUM_GAIN`）；按曲并行测量（线程数=`available_parallelism()`，本机 4 线程 The Bends x4 45.7s→15.7s）；未做/后续：设置页可视化（播放端三项）、`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 0.26 不暴露未映射自定义标签，需手写容器格式，暂缓）
 - [ ] **L4 后续**（不进首期）：文件监听、重命名/移动识别、重复检测、全文检索、批量编辑、播放归一化
 
 **待调研**：

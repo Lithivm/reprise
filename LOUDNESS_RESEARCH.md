@@ -55,6 +55,8 @@ foobar2000 是闭源软件，仅做行为对照，不复制代码。
 3. 记录 release 可执行体积增量、扫描 12 首 355 MB 的耗时（预期数秒内）；
 4. 确认 `ebur128` 设置：`Mode::I | Mode::LRA | Mode::TruePeak`（或 crate 对应 API），采样率原生处理（不默认降采样 >48k；如加，作为选项）。
 
+并行：`measure_album` 按曲并行（`std::thread::available_parallelism()`，线程数≤曲目数），专辑聚合在最后串行完成（本机 4 线程实测 x4 从 45.7s 降至 15.7s）。
+
 测量口径：
 - **Track**：单曲 integrated loudness（LUFS）、LRA、true peak（dBFS）。
 - **Album**：把专辑内全部曲目按序喂给同一测量器得到整专辑积分响度（门限按整专辑统计），peak 取全专辑最大值；`album_gain_dB = -18 - album_lufs`。
