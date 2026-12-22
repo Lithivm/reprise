@@ -153,12 +153,20 @@ pub struct QueueItem {
     pub last_activity: Instant,
 }
 
-/// 下载模态：源锁定的 hit + 临时质量链 + 并发选择。
+/// 下载模态：源锁定的 hit + 临时质量链 + 并发选择；专辑模态还带曲目勾选。
 #[derive(Clone)]
 pub struct ModalState {
     pub hit: SearchHit,
     pub chain: Vec<String>,
     pub concurrency: u8,
+    /// 专辑在其它源的候选（同组 hits），供模态内切换来源。
+    pub providers: Vec<SearchHit>,
+    /// 专辑曲目（加载完成后 Some）。
+    pub tracks: Option<Vec<SearchHit>>,
+    pub tracks_loading: bool,
+    pub tracks_error: Option<String>,
+    /// 与 `tracks` 等长的勾选状态（默认全选）。
+    pub selected: Vec<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +227,10 @@ pub enum UiEvent {
     SearchDone {
         generation: u64,
         results: Vec<SourceResult>,
+    },
+    AlbumTracksLoaded {
+        generation: u64,
+        tracks: Result<Vec<SearchHit>, String>,
     },
     CoverLoaded {
         url: String,
@@ -302,6 +314,8 @@ pub struct RepriseApp {
     pub log_query: Entity<TextInput>,
     pub log_filter: view_logs::LogFilter,
     pub modal: Option<ModalState>,
+    /// 专辑曲目加载代号；只接收当前代号的结果。
+    pub album_gen: u64,
     pub cover_tx: Sender<String>,
     pub cover_cache: HashMap<String, Arc<gpui::Image>>,
     pub cover_pending: HashSet<String>,
@@ -387,6 +401,7 @@ impl RepriseApp {
             log_query: cx.new(TextInput::new),
             log_filter: view_logs::LogFilter::All,
             modal: None,
+            album_gen: 0,
             cover_tx,
             cover_cache: HashMap::new(),
             cover_pending: HashSet::new(),
@@ -475,6 +490,7 @@ impl RepriseApp {
             || self.devices.loading
             || self.devices.unbinding
             || !self.cover_pending.is_empty()
+            || self.modal.as_ref().is_some_and(|m| m.tracks_loading)
             || self.queue.iter().any(|q| q.status == ItemStatus::Running)
     }
 
@@ -704,6 +720,21 @@ impl RepriseApp {
                 }
                 self.results = results;
                 self.searching = false;
+            }
+            UiEvent::AlbumTracksLoaded { generation, tracks } => {
+                if generation != self.album_gen {
+                    return;
+                }
+                if let Some(modal) = self.modal.as_mut() {
+                    modal.tracks_loading = false;
+                    match tracks {
+                        Ok(list) => {
+                            modal.selected = vec![true; list.len()];
+                            modal.tracks = Some(list);
+                        }
+                        Err(error) => modal.tracks_error = Some(error),
+                    }
+                }
             }
             UiEvent::CoverLoaded { url, bytes } => {
                 self.cover_pending.remove(&url);

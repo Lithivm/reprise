@@ -440,6 +440,45 @@ pub fn chip(
     click(el, cx, handler)
 }
 
+/// 复选框（勾选/取消，点击回调）。
+pub fn checkbox(
+    id: impl Into<ElementId>,
+    checked: bool,
+    pal: Palette,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
+) -> Stateful<Div> {
+    let mut box_el = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(18.0))
+        .flex_shrink_0()
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if checked {
+            pal.focus_accent()
+        } else {
+            pal.control_border()
+        }))
+        .bg(rgb(if checked {
+            pal.focus_accent()
+        } else {
+            pal.card
+        }));
+    if checked {
+        box_el = box_el.child(icon("check", pal.accent_fg, 12.0));
+    }
+    click(
+        box_el.cursor_pointer().hover(move |s| {
+            s.border_color(rgb(pal.focus_accent()))
+        }),
+        cx,
+        handler,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 质量链拖拽编辑器
 // ---------------------------------------------------------------------------

@@ -161,6 +161,146 @@ pub fn unified_search(
 }
 
 // ---------------------------------------------------------------------------
+// 专辑曲目列表（确认专辑用）
+// ---------------------------------------------------------------------------
+
+/// 取专辑内曲目列表：Apple 走 iTunes lookup，Qobuz / 网易云走各自详情接口。
+pub fn album_tracks(
+    http: &dyn HttpGet,
+    hit: &SearchHit,
+    qobuz: Option<&QobuzClient>,
+    netease: Option<&NeteaseClient>,
+) -> Result<Vec<SearchHit>, String> {
+    match hit.source {
+        Source::Apple => apple_album_tracks(http, &hit.source_id, hit.cover_url.as_deref()),
+        Source::Qobuz => {
+            let client = qobuz.ok_or_else(|| {
+                "Qobuz missing app credentials (--app-id/--app-secret or env vars)".to_owned()
+            })?;
+            let detail = client
+                .get_album(&hit.source_id)
+                .map_err(|e| format!("Qobuz album tracks failed: {e}"))?;
+            let album = if detail.album.title.is_empty() {
+                hit.title.as_str()
+            } else {
+                detail.album.title.as_str()
+            };
+            let cover = detail
+                .album
+                .cover_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .or(hit.cover_url.as_deref().filter(|u| !u.is_empty()));
+            Ok(detail
+                .tracks
+                .iter()
+                .map(|track| qobuz_track_hit(track, album, cover))
+                .collect())
+        }
+        Source::Netease => {
+            let client = netease.ok_or_else(|| "NetEase client not built".to_owned())?;
+            let id = hit
+                .source_id
+                .parse::<u64>()
+                .map_err(|_| format!("invalid NetEase album id: {}", hit.source_id))?;
+            let collection = client
+                .album(id)
+                .map_err(|e| format!("NetEase album tracks failed: {e}"))?;
+            let cover = collection
+                .cover_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .or(hit.cover_url.as_deref().filter(|u| !u.is_empty()));
+            Ok(collection
+                .tracks
+                .iter()
+                .map(|track| netease_track_hit(track, &collection.name, cover))
+                .collect())
+        }
+    }
+}
+
+fn itunes_lookup_url(collection_id: &str) -> String {
+    format!(
+        "https://itunes.apple.com/lookup?id={}&entity=song&limit=200",
+        url_encode(collection_id)
+    )
+}
+
+fn apple_album_tracks(
+    http: &dyn HttpGet,
+    collection_id: &str,
+    fallback_cover: Option<&str>,
+) -> Result<Vec<SearchHit>, String> {
+    let items = fetch_itunes_results(http, &itunes_lookup_url(collection_id))?;
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let mut hit = apple_hit(item)?;
+            if hit.cover_url.as_deref().is_none_or(str::is_empty) {
+                hit.cover_url = fallback_cover
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_owned);
+            }
+            Some(hit)
+        })
+        .collect())
+}
+
+fn qobuz_track_hit(
+    track: &crate::sources::qobuz::TrackHit,
+    album: &str,
+    cover: Option<&str>,
+) -> SearchHit {
+    SearchHit {
+        source: Source::Qobuz,
+        kind: SearchKind::Track,
+        source_id: track.id.to_string(),
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: if track.album.is_empty() {
+            album.to_owned()
+        } else {
+            track.album.clone()
+        },
+        duration_ms: track.duration_ms,
+        url: track.url.clone(),
+        cover_url: track
+            .cover_url
+            .clone()
+            .filter(|u| !u.is_empty())
+            .or_else(|| cover.map(str::to_owned)),
+    }
+}
+
+fn netease_track_hit(
+    track: &crate::sources::netease::Track,
+    album: &str,
+    cover: Option<&str>,
+) -> SearchHit {
+    SearchHit {
+        source: Source::Netease,
+        kind: SearchKind::Track,
+        source_id: track.id.to_string(),
+        title: track.name.clone(),
+        artist: track.artist_names("、"),
+        album: if track.album.name.is_empty() {
+            album.to_owned()
+        } else {
+            track.album.name.clone()
+        },
+        duration_ms: Some(track.duration_ms as i64),
+        url: None,
+        cover_url: track
+            .album
+            .pic_url
+            .clone()
+            .filter(|u| !u.is_empty())
+            .or_else(|| cover.map(str::to_owned)),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Apple：iTunes 公共搜索 API
 // ---------------------------------------------------------------------------
 
@@ -593,6 +733,94 @@ mod tests {
                 .as_deref()
                 .is_some_and(|url| url.contains("entity=album"))
         );
+    }
+
+    #[test]
+    fn apple_album_tracks_uses_lookup_and_skips_collection_row() {
+        let body = serde_json::json!({
+            "results": [
+                {
+                    "wrapperType": "collection",
+                    "collectionId": 456,
+                    "collectionName": "Album",
+                },
+                {
+                    "trackId": 101,
+                    "trackName": "First",
+                    "artistName": "Artist",
+                    "collectionName": "Album",
+                    "trackTimeMillis": 1000,
+                    "trackViewUrl": "https://music.apple.com/song/101",
+                },
+                {
+                    "trackId": 102,
+                    "trackName": "Second",
+                    "artistName": "Artist",
+                    "collectionName": "Album",
+                    "trackTimeMillis": 2000,
+                    "artworkUrl100": "https://img.example/102.jpg",
+                },
+            ],
+        })
+        .to_string()
+        .into_bytes();
+        let mock = Arc::new(ItunesMock {
+            body,
+            last_url: std::sync::Mutex::new(None),
+        });
+        let tracks = apple_album_tracks(mock.as_ref(), "456", Some("https://img.example/album.jpg"))
+            .unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].source_id, "101");
+        assert_eq!(tracks[0].kind, SearchKind::Track);
+        assert_eq!(tracks[0].album, "Album");
+        assert_eq!(
+            tracks[0].cover_url.as_deref(),
+            Some("https://img.example/album.jpg")
+        );
+        assert_eq!(
+            tracks[1].cover_url.as_deref(),
+            Some("https://img.example/102.jpg")
+        );
+        let url = mock.last_url.lock().unwrap().clone().unwrap();
+        assert!(url.contains("/lookup?id=456"), "{url}");
+        assert!(url.contains("entity=song"), "{url}");
+        assert!(!url.contains("country="), "{url}");
+    }
+
+    #[test]
+    fn qobuz_track_mapping_falls_back_to_album_cover() {
+        let mut track = crate::sources::qobuz::TrackHit::default();
+        track.id = 32;
+        track.title = "Track".into();
+        track.artist = "Artist".into();
+        track.duration_ms = Some(123000);
+        let hit = qobuz_track_hit(&track, "Album", Some("https://img/cover.jpg"));
+        assert_eq!(hit.source, Source::Qobuz);
+        assert_eq!(hit.source_id, "32");
+        assert_eq!(hit.album, "Album");
+        assert_eq!(hit.cover_url.as_deref(), Some("https://img/cover.jpg"));
+    }
+
+    #[test]
+    fn netease_track_mapping_uses_collection_fallbacks() {
+        let track = crate::sources::netease::Track {
+            id: 77,
+            name: "Song".into(),
+            artists: vec![crate::sources::netease::models::Artist {
+                id: 1,
+                name: "A".into(),
+            }],
+            duration_ms: 5000,
+            ..Default::default()
+        };
+        let hit = netease_track_hit(&track, "Album", Some("https://img/cover.jpg"));
+        assert_eq!(hit.source, Source::Netease);
+        assert_eq!(hit.source_id, "77");
+        assert_eq!(hit.artist, "A");
+        assert_eq!(hit.album, "Album");
+        assert_eq!(hit.duration_ms, Some(5000));
+        assert_eq!(hit.cover_url.as_deref(), Some("https://img/cover.jpg"));
     }
 
     #[test]

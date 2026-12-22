@@ -1,15 +1,24 @@
 //! 下载页：跨源搜索、分列结果与下载设置弹窗。
 
+use std::path::Path;
+use std::sync::Arc;
+
 use gpui::{
     ClipboardItem,
     AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, div, prelude::*, px, rgb, rgba,
 };
+use reprise_net::http::HttpAll;
+use reprise_runtime::sources::netease::session::Session;
+use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient};
 use reprise_runtime::sources::{
     Source,
-    search::{SearchHit, SearchKind, SourceResult},
+    search::{self, SearchHit, SearchKind, SourceResult},
 };
 
-use crate::{ModalState, RepriseApp, SearchFilter, Tab, icons::icon, widgets};
+use crate::{
+    ModalState, RepriseApp, STATE_DIR, SearchFilter, Tab, UiEvent, build_http_client, icons::icon,
+    qobuz_client, widgets,
+};
 
 pub(crate) const PROVIDERS: [Source; 3] = [Source::Apple, Source::Qobuz, Source::Netease];
 
@@ -289,7 +298,8 @@ impl RepriseApp {
         } else {
             "kind_track"
         });
-        let expanded = self.expanded.as_ref() == Some(&key);
+        let is_album = first.kind.is_album();
+        let expanded = !is_album && self.expanded.as_ref() == Some(&key);
         let providers = PROVIDERS
             .iter()
             .filter(|&&source| hits.iter().any(|hit| hit.source == source))
@@ -347,18 +357,23 @@ impl RepriseApp {
                 pal.muted,
                 14.0,
             ));
+        let header_hits = hits.to_vec();
         let mut card = widgets::panel(pal)
             .border_color(rgb(if expanded {
                 pal.accent_text
             } else {
                 pal.border
             }))
-            .child(widgets::click(headline, cx, move |this, _, _| {
-                this.expanded = if this.expanded.as_ref() == Some(&key) {
-                    None
+            .child(widgets::click(headline, cx, move |this, window, cx| {
+                if is_album {
+                    this.open_album_modal(header_hits.clone(), window, cx);
                 } else {
-                    Some(key.clone())
-                };
+                    this.expanded = if this.expanded.as_ref() == Some(&key) {
+                        None
+                    } else {
+                        Some(key.clone())
+                    };
+                }
             }));
         if expanded {
             let rows = hits.iter().enumerate().map(|(row_index, hit)| {
@@ -405,6 +420,11 @@ impl RepriseApp {
                         hit: hit.clone(),
                         chain: chain.clone(),
                         concurrency: this.settings.song_concurrency.clamp(1, 8) as u8,
+                        providers: vec![hit.clone()],
+                        tracks: None,
+                        tracks_loading: false,
+                        tracks_error: None,
+                        selected: Vec::new(),
                     });
                     this.modal_focus.focus(window, cx);
                 })
@@ -422,10 +442,125 @@ impl RepriseApp {
         card
     }
 
+    fn default_chain(&self, source: Source) -> Vec<String> {
+        match source {
+            Source::Apple => self.settings.chain_apple.clone(),
+            Source::Qobuz => self.settings.chain_qobuz.clone(),
+            Source::Netease => self.settings.chain_netease.clone(),
+        }
+    }
+
+    fn open_album_modal(
+        &mut self,
+        hits: Vec<SearchHit>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hit) = hits.first().cloned() else {
+            return;
+        };
+        let chain = self.default_chain(hit.source);
+        self.open_drop = None;
+        self.album_gen += 1;
+        let generation = self.album_gen;
+        self.modal = Some(ModalState {
+            hit: hit.clone(),
+            chain,
+            concurrency: self.settings.song_concurrency.clamp(1, 8) as u8,
+            providers: hits,
+            tracks: None,
+            tracks_loading: true,
+            tracks_error: None,
+            selected: Vec::new(),
+        });
+        self.modal_focus.focus(window, cx);
+        self.fetch_album_tracks(generation, hit, cx);
+    }
+
+    fn select_album_provider(&mut self, index: usize, cx: &mut Context<Self>) {
+        let target = self
+            .modal
+            .as_ref()
+            .and_then(|modal| modal.providers.get(index).cloned());
+        let Some(hit) = target else {
+            return;
+        };
+        if self
+            .modal
+            .as_ref()
+            .is_some_and(|modal| modal.hit.source == hit.source)
+        {
+            return;
+        }
+        let chain = self.default_chain(hit.source);
+        if let Some(modal) = self.modal.as_mut() {
+            modal.hit = hit.clone();
+            modal.chain = chain;
+            modal.tracks = None;
+            modal.tracks_loading = true;
+            modal.tracks_error = None;
+            modal.selected.clear();
+        }
+        self.album_gen += 1;
+        let generation = self.album_gen;
+        self.fetch_album_tracks(generation, hit, cx);
+    }
+
+    fn fetch_album_tracks(
+        &mut self,
+        generation: u64,
+        hit: SearchHit,
+        cx: &mut Context<Self>,
+    ) {
+        let http: Arc<dyn HttpAll> = Arc::new(build_http_client(&self.settings.proxy));
+        let qobuz = qobuz_client(http.clone());
+        let netease = NeteaseClient::new(
+            http.clone(),
+            Session::load(Path::new(STATE_DIR)).unwrap_or_default(),
+            ClientOptions::default(),
+        );
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let tracks = search::album_tracks(http.as_ref(), &hit, qobuz.as_ref(), Some(&netease));
+            let _ = tx.send(UiEvent::AlbumTracksLoaded { generation, tracks });
+        });
+        cx.notify();
+    }
+
     fn dismiss_modal(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.modal = None;
+        self.album_gen += 1;
         self.open_drop = None;
         window.blur(cx);
+    }
+
+    fn modal_overlay(&mut self, panel: Div, cx: &mut Context<Self>) -> Div {
+        let pal = self.pal();
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .bg(rgba(pal.overlay))
+            .occlude()
+            .track_focus(&self.modal_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if this.open_drop.is_some() {
+                        this.open_drop = None;
+                    } else {
+                        this.dismiss_modal(window, cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(widgets::swallow(panel));
+        widgets::click(overlay, cx, |this, window, cx| {
+            this.dismiss_modal(window, cx)
+        })
     }
 
     pub fn render_modal(&mut self, cx: &mut Context<Self>) -> Div {
@@ -433,6 +568,9 @@ impl RepriseApp {
         let Some(modal) = self.modal.clone() else {
             return div();
         };
+        if modal.hit.kind.is_album() {
+            return self.render_album_modal(modal, cx);
+        }
         let source = modal.hit.source;
         let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 96.0, cx);
         let (kind_bg, kind_fg) = if modal.hit.kind.is_album() {
@@ -628,32 +766,390 @@ impl RepriseApp {
                     .flex_shrink_0()
                     .child(submit),
             );
-        let overlay = div()
-            .absolute()
-            .inset_0()
+        self.modal_overlay(panel, cx)
+    }
+
+    fn render_album_modal(&mut self, modal: ModalState, cx: &mut Context<Self>) -> Div {
+        let pal = self.pal();
+        let source = modal.hit.source;
+        let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 120.0, cx);
+        let close = widgets::icon_button(
+            "modal-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, window, cx| this.dismiss_modal(window, cx),
+        );
+        let mut provider_chips = div().flex().flex_wrap().gap_2();
+        if modal.providers.len() > 1 {
+            for (index, provider) in modal.providers.iter().enumerate() {
+                let active = provider.source == source;
+                let name = widgets::source_name(self, provider.source);
+                provider_chips = provider_chips.child(widgets::chip(
+                    ("album-provider", index),
+                    name,
+                    active,
+                    pal,
+                    cx,
+                    move |this, _, cx| this.select_album_provider(index, cx),
+                ));
+            }
+        }
+        let info = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(widgets::badge(
+                        pal.accent_soft,
+                        pal.accent_text,
+                        self.t("kind_album"),
+                    ))
+                    .child(widgets::badge(
+                        pal.card_hover,
+                        pal.muted,
+                        widgets::source_name(self, source),
+                    )),
+            )
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child(modal.hit.title.clone()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(modal.hit.artist.clone()),
+            )
+            .when(modal.providers.len() > 1, |el| el.child(provider_chips));
+        let cover = div()
             .flex()
             .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.modal_focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    if this.open_drop.is_some() {
-                        this.open_drop = None;
-                    } else {
-                        this.dismiss_modal(window, cx);
+            .gap_4()
+            .p(px(14.0))
+            .rounded_lg()
+            .bg(rgb(pal.bg))
+            .child(cover_tile)
+            .child(info);
+
+        let total = modal.tracks.as_ref().map_or(0, Vec::len);
+        let selected_count = modal.selected.iter().filter(|s| **s).count();
+        let all_selected = total > 0 && selected_count == total;
+        let select_all = widgets::checkbox(
+            "album-select-all",
+            all_selected,
+            pal,
+            cx,
+            move |this, _, _| {
+                if let Some(modal) = this.modal.as_mut() {
+                    let target = !modal.selected.iter().all(|s| *s);
+                    for selected in &mut modal.selected {
+                        *selected = target;
                     }
-                    cx.stop_propagation();
-                    cx.notify();
                 }
-            }))
-            .child(widgets::swallow(panel));
-        widgets::click(overlay, cx, |this, window, cx| {
-            this.dismiss_modal(window, cx)
-        })
+            },
+        );
+        let mut track_area = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(select_all)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("select_all")),
+                    )
+                    .child(widgets::badge(
+                        pal.card_hover,
+                        pal.muted,
+                        format!("{selected_count} / {total}"),
+                    )),
+            );
+        let list = if modal.tracks_loading {
+            div()
+                .py(px(16.0))
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(self.t("album_tracks_loading"))
+        } else if let Some(error) = &modal.tracks_error {
+            let retry = {
+                let hit = modal.hit.clone();
+                let mut el = div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded_full()
+                    .bg(rgb(pal.card_hover))
+                    .text_sm()
+                    .cursor_pointer()
+                    .child(self.t("album_tracks_retry"));
+                el.interactivity().on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(modal) = this.modal.as_mut() {
+                            modal.tracks_loading = true;
+                            modal.tracks_error = None;
+                            modal.tracks = None;
+                            modal.selected.clear();
+                        }
+                        this.album_gen += 1;
+                        let generation = this.album_gen;
+                        this.fetch_album_tracks(generation, hit.clone(), cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+                el
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .py(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(rgb(pal.danger))
+                        .child(format!("{}: {error}", self.t("album_tracks_error"))),
+                )
+                .child(retry)
+        } else if total == 0 {
+            div()
+                .py(px(16.0))
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(self.t("album_tracks_empty"))
+        } else {
+            let tracks = modal.tracks.as_ref().map(Vec::as_slice).unwrap_or(&[]);
+            let rows = tracks.iter().enumerate().map(|(index, track)| {
+                let checked = modal.selected.get(index).copied().unwrap_or(false);
+                let checkbox = widgets::checkbox(
+                    ("album-track-check", index),
+                    checked,
+                    pal,
+                    cx,
+                    move |this, _, _| {
+                        if let Some(modal) = this.modal.as_mut() {
+                            if let Some(selected) = modal.selected.get_mut(index) {
+                                *selected = !*selected;
+                            }
+                        }
+                    },
+                );
+                let duration = track
+                    .duration_ms
+                    .map(fmt_duration)
+                    .unwrap_or_default();
+                let row = div()
+                    .id(("album-track-row", index))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded_lg()
+                    .hover(move |style| style.bg(rgb(pal.card_hover)))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w(px(24.0))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(format!("{}", index + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(track.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(duration),
+                    )
+                    .child(checkbox);
+                widgets::click(row, cx, move |this, _, _| {
+                    if let Some(modal) = this.modal.as_mut() {
+                        if let Some(selected) = modal.selected.get_mut(index) {
+                            *selected = !*selected;
+                        }
+                    }
+                })
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows)
+        };
+        track_area = track_area.child(list);
+
+        let chain = widgets::chain_editor(
+            cx,
+            pal,
+            "album-chain",
+            &modal.chain,
+            self.t(if source == Source::Qobuz {
+                "qobuz_chain_hint"
+            } else {
+                "chain_hint"
+            }),
+            |this: &mut Self, edit| {
+                if let Some(modal) = this.modal.as_mut() {
+                    widgets::apply_chain_edit(
+                        &mut modal.chain,
+                        edit,
+                        &sources_capsules(modal.hit.source),
+                    );
+                }
+            },
+        );
+        let options = ["1", "2", "3", "4", "5", "6", "7", "8"]
+            .into_iter()
+            .map(|value| (value, value.to_owned()))
+            .collect();
+        let concurrency = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_sm()
+            .child(self.t("song_concurrency"))
+            .child(widgets::dropdown(
+                cx,
+                pal,
+                "album-concurrency",
+                &modal.concurrency.to_string(),
+                options,
+                |this, _, value| {
+                    if let (Some(modal), Ok(value)) = (this.modal.as_mut(), value.parse()) {
+                        modal.concurrency = value;
+                    }
+                },
+            ));
+        let can_download = !modal.tracks_loading && modal.tracks_error.is_none() && selected_count > 0;
+        let submit = widgets::text_button(
+            "album-download",
+            Some("arrow-down-tray"),
+            self.t("modal_download"),
+            pal,
+            widgets::ButtonKind::Primary,
+            !can_download,
+            cx,
+            |this, window, cx| {
+                let Some(modal) = this.modal.take() else {
+                    return;
+                };
+                this.open_drop = None;
+                this.album_gen += 1;
+                let tracks = modal.tracks.unwrap_or_default();
+                let all_selected = !tracks.is_empty()
+                    && modal.selected.len() == tracks.len()
+                    && modal.selected.iter().all(|s| *s);
+                if all_selected {
+                    this.queue_hit(&modal.hit, &modal.chain, modal.concurrency);
+                } else {
+                    for (track, selected) in tracks.iter().zip(modal.selected.iter()) {
+                        if *selected {
+                            this.queue_hit(track, &modal.chain, modal.concurrency);
+                        }
+                    }
+                }
+                this.tab = Tab::Queue;
+                window.blur(cx);
+            },
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .px(px(20.0))
+            .py(px(4.0))
+            .child(cover)
+            .child(track_area)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("modal_chain")),
+                    )
+                    .child(chain),
+            )
+            .child(concurrency);
+        let panel = widgets::panel(pal)
+            .w(px(720.0))
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p(px(20.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.t("modal_album_title")),
+                    )
+                    .child(close),
+            )
+            .child(
+                div()
+                    .id("album-modal-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .px(px(20.0))
+                    .py(px(14.0))
+                    .flex_shrink_0()
+                    .child(submit),
+            );
+        self.modal_overlay(panel, cx)
     }
+}
+
+fn fmt_duration(ms: i64) -> String {
+    let total = (ms / 1000).max(0);
+    format!("{}:{:02}", total / 60, total % 60)
 }
 
 pub fn quality_label(quality: &str) -> &str {
