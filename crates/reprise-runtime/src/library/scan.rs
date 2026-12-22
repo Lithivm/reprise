@@ -204,15 +204,18 @@ pub fn scan(
                 }
                 let sidecars_changed = stub.cover_path != sidecars.cover_path
                     || stub.cover_source != sidecars.cover_source
+                    || stub.external_cover != sidecars.external_cover
                     || stub.lyrics_path != sidecars.lyrics_path
                     || stub.lyrics_mtime_ns != sidecars.lyrics_mtime_ns;
                 if sidecars_changed {
                     tx.execute(
-                        "UPDATE tracks SET cover_path = ?1, cover_source = ?2, lyrics_path = ?3,
-                                           lyrics_mtime_ns = ?4, last_seen = ?5 WHERE id = ?6",
+                        "UPDATE tracks SET cover_path = ?1, cover_source = ?2, external_cover = ?3,
+                                           lyrics_path = ?4, lyrics_mtime_ns = ?5, last_seen = ?6
+                         WHERE id = ?7",
                         params![
                             sidecars.cover_path,
                             sidecars.cover_source,
+                            sidecars.external_cover,
                             sidecars.lyrics_path,
                             sidecars.lyrics_mtime_ns,
                             now,
@@ -312,6 +315,7 @@ pub fn scan(
 struct Sidecars {
     cover_path: Option<String>,
     cover_source: Option<String>,
+    external_cover: Option<String>,
     lyrics_path: Option<String>,
     lyrics_mtime_ns: Option<i64>,
 }
@@ -335,10 +339,10 @@ fn resolve_sidecars(
         .entry(dir.to_path_buf())
         .or_insert_with(|| find_external_cover(dir));
     if let Some(path) = external {
-        sidecars.cover_path = Some(path_string(path));
-        sidecars.cover_source = Some("external".to_owned());
-    } else if has_embedded_cover {
-        // 已提取且缓存文件还在 → 不重复读内嵌图。
+        sidecars.external_cover = Some(path_string(path));
+    }
+    if has_embedded_cover {
+        // 曲目封面：内嵌优先（提取到内容 hash 缓存）；已在缓存则不重复读图。
         let cached = stored_cover_source == Some("embedded")
             && stored_cover_path.is_some_and(|p| Path::new(p).is_file());
         if cached {
@@ -354,6 +358,9 @@ fn resolve_sidecars(
                 Err(e) => error = Some(e.to_string()),
             }
         }
+    } else if let Some(path) = external {
+        sidecars.cover_path = Some(path_string(path));
+        sidecars.cover_source = Some("external".to_owned());
     }
     if let Some(path) = find_lyrics(audio_path, title, artist) {
         sidecars.lyrics_mtime_ns = lyrics_mtime_ns(&path);
@@ -374,6 +381,7 @@ struct TrackStub {
     has_embedded_cover: bool,
     cover_path: Option<String>,
     cover_source: Option<String>,
+    external_cover: Option<String>,
     lyrics_path: Option<String>,
     lyrics_mtime_ns: Option<i64>,
 }
@@ -382,7 +390,8 @@ fn load_stubs(conn: &Connection, root: &str) -> Result<Vec<TrackStub>> {
     let mut stmt = conn
         .prepare(
             "SELECT id, path, file_size, mtime_ns, missing_since, first_seen, title, artist,
-                    has_embedded_cover, cover_path, cover_source, lyrics_path, lyrics_mtime_ns
+                    has_embedded_cover, cover_path, cover_source, external_cover, lyrics_path,
+                    lyrics_mtime_ns
              FROM tracks WHERE root = ?1",
         )
         .map_err(|e| sql_err("prepare stubs", e))?;
@@ -400,8 +409,9 @@ fn load_stubs(conn: &Connection, root: &str) -> Result<Vec<TrackStub>> {
                 has_embedded_cover: row.get::<_, i64>(8)? != 0,
                 cover_path: row.get(9)?,
                 cover_source: row.get(10)?,
-                lyrics_path: row.get(11)?,
-                lyrics_mtime_ns: row.get(12)?,
+                external_cover: row.get(11)?,
+                lyrics_path: row.get(12)?,
+                lyrics_mtime_ns: row.get(13)?,
             })
         })
         .map_err(|e| sql_err("query stubs", e))?;
@@ -496,9 +506,9 @@ fn upsert_track(
         "INSERT INTO tracks (root, path, file_size, mtime_ns, format, title, artist, album_artist,
                              album, album_key, disc_no, track_no, year, genre, duration_ms,
                              sample_rate, bits_per_sample, bitrate, has_embedded_cover,
-                             cover_path, cover_source, lyrics_path, lyrics_mtime_ns,
+                             cover_path, cover_source, external_cover, lyrics_path, lyrics_mtime_ns,
                              first_seen, last_seen)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT(path) DO UPDATE SET
              root = excluded.root,
              file_size = excluded.file_size,
@@ -520,6 +530,7 @@ fn upsert_track(
              has_embedded_cover = excluded.has_embedded_cover,
              cover_path = excluded.cover_path,
              cover_source = excluded.cover_source,
+             external_cover = excluded.external_cover,
              lyrics_path = excluded.lyrics_path,
              lyrics_mtime_ns = excluded.lyrics_mtime_ns,
              last_seen = excluded.last_seen,
@@ -546,6 +557,7 @@ fn upsert_track(
             meta.has_embedded_cover as i64,
             sidecars.cover_path,
             sidecars.cover_source,
+            sidecars.external_cover,
             sidecars.lyrics_path,
             sidecars.lyrics_mtime_ns,
             first_seen,

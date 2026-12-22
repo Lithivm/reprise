@@ -35,6 +35,13 @@ pub struct LibraryUiState {
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
+    pub hovered_cover: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum CoverTarget {
+    Album { paths: Vec<String> },
+    Track { path: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +125,7 @@ impl LibraryUiState {
             expanded_track: None,
             album_menu_open: false,
             edit_modal: None,
+            hovered_cover: None,
         }
     }
 }
@@ -167,6 +175,84 @@ fn fmt_total_duration(ms: i64) -> String {
         format!("{hours} h {mins} min")
     } else {
         format!("{mins} min")
+    }
+}
+
+#[cfg(windows)]
+fn recycle_paths(paths: &[String]) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, SHFILEOPSTRUCTW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+        FOF_SILENT, FO_DELETE,
+    };
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for path in paths {
+        wide.extend(path.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0);
+    let flags = (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16;
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: HWND::default(),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(wide.as_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: flags,
+        fAnyOperationsAborted: Default::default(),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        return Err(format!("recycle failed (code {code})"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn recycle_paths(paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        if Path::new(path).exists() {
+            std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn norm_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('/', "\\");
+    if cfg!(windows) { s.to_lowercase() } else { s }
+}
+
+fn prune_empty_dirs(files: &[String], roots: &[std::path::PathBuf]) {
+    let root_keys: Vec<String> = roots.iter().map(|r| norm_path(r)).collect();
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for file in files {
+        if let Some(parent) = Path::new(file).parent() {
+            let parent = parent.to_path_buf();
+            if !dirs.iter().any(|d| norm_path(d) == norm_path(&parent)) {
+                dirs.push(parent);
+            }
+        }
+    }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for mut dir in dirs {
+        loop {
+            if dir.as_os_str().is_empty() || root_keys.contains(&norm_path(&dir)) {
+                break;
+            }
+            if std::fs::remove_dir(&dir).is_err() {
+                break;
+            }
+            match dir.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => dir = parent.to_path_buf(),
+                _ => break,
+            }
+        }
     }
 }
 
@@ -442,7 +528,23 @@ impl RepriseApp {
         cx: &mut Context<Self>,
     ) {
         self.library.album_menu_open = false;
-        let paths: Vec<String> = detail.tracks.iter().map(|t| t.path.clone()).collect();
+        let mut paths: Vec<String> = Vec::new();
+        let mut add = |path: String| {
+            if !paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+                paths.push(path);
+            }
+        };
+        for track in &detail.tracks {
+            add(track.path.clone());
+            if let Some(lyrics) = &track.lyrics_path {
+                add(lyrics.clone());
+            }
+            if let Some(dir) = Path::new(&track.path).parent() {
+                for cover in library::cover::cover_candidates(dir) {
+                    add(cover.to_string_lossy().into_owned());
+                }
+            }
+        }
         let count = paths.len();
         let body = self
             .t("lib_delete_body")
@@ -461,14 +563,11 @@ impl RepriseApp {
 
     pub fn library_delete_album(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let tx = self.events_tx.clone();
+        let roots = LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).roots;
         std::thread::spawn(move || {
             let result = (|| -> Result<(), String> {
-                for path in &paths {
-                    if Path::new(path).exists() {
-                        std::fs::remove_file(path)
-                            .map_err(|e| format!("{path}: {e}"))?;
-                    }
-                }
+                recycle_paths(&paths)?;
+                prune_empty_dirs(&paths, &roots);
                 rescan_roots()
             })();
             let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
@@ -869,6 +968,112 @@ impl RepriseApp {
         }))
     }
 
+    fn start_cover_pick(&mut self, target: CoverTarget, cx: &mut Context<Self>) {
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("Image", &["jpg", "jpeg", "png", "webp", "bmp", "gif"])
+                .pick_file();
+            let Some(picked) = picked else {
+                return;
+            };
+            let result = (|| -> Result<(), String> {
+                let bytes = std::fs::read(&picked)
+                    .map_err(|e| format!("{}: {e}", picked.display()))?;
+                match target {
+                    CoverTarget::Track { path } => {
+                        library::write_track_cover(Path::new(&path), &bytes)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    CoverTarget::Album { paths } => {
+                        let failures = library::write_album_cover(&paths, &bytes)
+                            .map_err(|e| e.to_string())?;
+                        if let Some((path, error)) = failures.first() {
+                            return Err(format!("{path}: {error}"));
+                        }
+                    }
+                }
+                rescan_roots()
+            })();
+            let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
+        });
+        cx.notify();
+    }
+
+    fn render_editable_cover(
+        &mut self,
+        id: gpui::ElementId,
+        tag: u64,
+        key: String,
+        image: Option<Arc<Image>>,
+        size: f32,
+        large: bool,
+        target: CoverTarget,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pal = self.pal();
+        let hovered = self.library.hovered_cover.as_deref() == Some(key.as_str());
+        let inner = match image {
+            Some(image) => {
+                let img_el = img(image)
+                    .size(px(size))
+                    .object_fit(ObjectFit::Cover);
+                let img_el = if large {
+                    img_el.rounded_xl()
+                } else {
+                    img_el.rounded_lg()
+                };
+                img_el.into_any_element()
+            }
+            None => {
+                let cover = widgets::cover(pal, "musical-note", size);
+                if large {
+                    cover.rounded_xl().into_any_element()
+                } else {
+                    cover.into_any_element()
+                }
+            }
+        };
+        let key_for_hover = key.clone();
+        let mut el = div()
+            .id(("lib-cover-wrap", tag))
+            .relative()
+            .size(px(size))
+            .flex_shrink_0()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.library.hovered_cover = Some(key_for_hover.clone());
+                } else if this.library.hovered_cover.as_deref() == Some(key_for_hover.as_str()) {
+                    this.library.hovered_cover = None;
+                }
+                cx.notify();
+            }))
+            .child(inner);
+        if hovered {
+            let overlay = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(pal.overlay))
+                .when(large, |el| el.rounded_xl())
+                .when(!large, |el| el.rounded_lg())
+                .child(widgets::icon_button(
+                    id,
+                    "pencil-square",
+                    self.t("lib_edit_cover"),
+                    pal,
+                    false,
+                    false,
+                    cx,
+                    move |this, _, cx| this.start_cover_pick(target.clone(), cx),
+                ));
+            el = el.child(overlay);
+        }
+        div().child(el)
+    }
+
     fn render_album_detail(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let album = &detail.album;
@@ -877,14 +1082,19 @@ impl RepriseApp {
         } else {
             album.title.clone()
         };
-        let cover = match self.library_cover(album.cover_path.as_deref()) {
-            Some(image) => img(image)
-                .size(px(200.0))
-                .rounded_xl()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            None => widgets::cover(pal, "musical-note", 200.0).into_any_element(),
-        };
+        let album_cover_image = self.library_cover(album.cover_path.as_deref());
+        let cover = self.render_editable_cover(
+            ("lib-cover-edit-album", 0u32).into(),
+            0,
+            format!("album:{}", album.key),
+            album_cover_image,
+            200.0,
+            true,
+            CoverTarget::Album {
+                paths: detail.tracks.iter().map(|t| t.path.clone()).collect(),
+            },
+            cx,
+        );
         let mut meta_parts: Vec<String> = Vec::new();
         if !album.album_artist.trim().is_empty() {
             meta_parts.push(album.album_artist.clone());
@@ -1140,15 +1350,19 @@ impl RepriseApp {
     ) -> Div {
         let pal = self.pal();
         let cover_path = track.cover_path.as_deref().or(album_cover);
-        let cover = match self.library_cover(cover_path) {
-            Some(image) => img(image)
-                .size(px(96.0))
-                .rounded_lg()
-                .object_fit(ObjectFit::Cover)
-                .flex_shrink_0()
-                .into_any_element(),
-            None => widgets::cover(pal, "musical-note", 96.0).into_any_element(),
-        };
+        let cover_image = self.library_cover(cover_path);
+        let cover = self.render_editable_cover(
+            ("lib-cover-edit-track", track.id as u64).into(),
+            track.id as u64,
+            format!("track:{}", track.id),
+            cover_image,
+            96.0,
+            false,
+            CoverTarget::Track {
+                path: track.path.clone(),
+            },
+            cx,
+        );
         let mut cells: Vec<Div> = Vec::new();
         let mut push = |label: &'static str, value: String| {
             cells.push(

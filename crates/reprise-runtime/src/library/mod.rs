@@ -13,7 +13,7 @@ pub mod scan;
 
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
-pub use edit::{read_editable, write_track_tags, EditableTags};
+pub use edit::{read_editable, write_album_cover, write_track_cover, write_track_tags, EditableTags};
 pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};
 pub use query::{
     album_detail, list_albums, list_roots, search, stats, AlbumDetail, AlbumSort, AlbumSummary,

@@ -51,6 +51,64 @@ pub fn find_external_cover(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, _, path)| path)
 }
 
+/// 目录下所有外置封面候选文件（用于删除专辑时一并移入回收站）。
+pub fn cover_candidates(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            continue;
+        };
+        if COVER_NAMES.contains(&stem) && COVER_EXTENSIONS.contains(&ext) {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 按文件头识别图片格式并返回扩展名（仅支持常见位图）。
+pub fn image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else {
+        None
+    }
+}
+
+/// 若目录存在外置封面，则用新图替换（删除全部旧候选文件并写入 `cover.<ext>`）；
+/// 目录原本没有外置封面时不做任何事返回 `Ok(false)`。
+pub fn replace_external_cover(dir: &Path, image: &[u8]) -> Result<bool> {
+    if find_external_cover(dir).is_none() {
+        return Ok(false);
+    }
+    let ext = image_extension(image)
+        .ok_or_else(|| Error::new("unsupported cover image format"))?;
+    for old in cover_candidates(dir) {
+        std::fs::remove_file(&old)
+            .map_err(|e| Error::new(format!("remove old cover {}: {e}", old.display())))?;
+    }
+    let target = dir.join(format!("cover.{ext}"));
+    std::fs::write(&target, image)
+        .map_err(|e| Error::new(format!("write cover {}: {e}", target.display())))?;
+    Ok(true)
+}
+
 fn sanitize_lrc_part(value: &str) -> String {
     value
         .trim()

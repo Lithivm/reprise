@@ -11,7 +11,7 @@ use rusqlite::{params, Connection};
 use super::config::same_path;
 
 pub const DB_FILENAME: &str = "library.db";
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// `state_dir` 下的索引文件路径。
 pub fn db_path(state_dir: &Path) -> PathBuf {
@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     has_embedded_cover INTEGER NOT NULL DEFAULT 0,
     cover_path TEXT,
     cover_source TEXT,
+    external_cover TEXT,
     lyrics_path TEXT,
     lyrics_mtime_ns INTEGER,
     missing_since INTEGER,
@@ -229,7 +230,8 @@ impl LibraryDb {
             let mut stmt = tx
                 .prepare(
                     "SELECT t.album_key, COALESCE(MAX(t.album), ''), COALESCE(MAX(t.album_artist), ''),
-                            MAX(t.year), COUNT(*), COALESCE(SUM(t.duration_ms), 0), MAX(t.cover_path)
+                            MAX(t.year), COUNT(*), COALESCE(SUM(t.duration_ms), 0),
+                            COALESCE(MAX(t.external_cover), MAX(t.cover_path))
                      FROM tracks t
                      LEFT JOIN library_roots r ON r.path = t.root
                      WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0

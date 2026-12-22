@@ -1105,6 +1105,7 @@ impl RepriseApp {
                     Err(error) => self.toast_error(self.t("edit_failed"), error),
                 }
                 self.library.edit_modal = None;
+                self.library.hovered_cover = None;
                 self.library_reload(cx);
             }
             UiEvent::LibraryRootPicked(path) => {

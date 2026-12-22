@@ -83,9 +83,9 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{stem}.reprise-edit{ext}"))
 }
 
-/// 原子写回：复制到同目录临时副本 → 在副本上写标签 → rename 覆盖原文件；
+/// 原子写回：复制到同目录临时副本 → 在副本上改标签 → rename 覆盖原文件；
 /// 任一步失败清理临时文件，原文件保持不变。
-fn write_tags_atomic(path: &Path, tags: &EditableTags) -> Result<()> {
+fn edit_file_atomic(path: &Path, apply: impl FnOnce(&mut Tag) -> Result<()>) -> Result<()> {
     let tmp = temp_path(path);
     let _ = std::fs::remove_file(&tmp);
     std::fs::copy(path, &tmp)
@@ -100,7 +100,7 @@ fn write_tags_atomic(path: &Path, tags: &EditableTags) -> Result<()> {
         let tag = tagged
             .primary_tag_mut()
             .ok_or_else(|| Error::new(format!("no writable tag type for {}", path.display())))?;
-        apply_to_tag(tag, tags);
+        apply(tag)?;
         tagged
             .save_to_path(&tmp, Default::default())
             .map_err(|e| Error::new(format!("save tags {}: {e}", path.display())))?;
@@ -115,6 +115,13 @@ fn write_tags_atomic(path: &Path, tags: &EditableTags) -> Result<()> {
         return Err(Error::new(format!("replace {}: {error}", path.display())));
     }
     Ok(())
+}
+
+fn write_tags_atomic(path: &Path, tags: &EditableTags) -> Result<()> {
+    edit_file_atomic(path, |tag| {
+        apply_to_tag(tag, tags);
+        Ok(())
+    })
 }
 
 /// 读取曲目当前可编辑字段。
@@ -135,6 +142,64 @@ pub fn read_editable(path: &Path) -> Result<EditableTags> {
 /// 写回单曲全部可编辑字段。
 pub fn write_track_tags(path: &Path, tags: &EditableTags) -> Result<()> {
     write_tags_atomic(path, tags)
+}
+
+fn picture_mime(ext: &str) -> lofty::picture::MimeType {
+    use lofty::picture::MimeType;
+    match ext {
+        "png" => MimeType::Png,
+        "webp" => MimeType::Unknown("image/webp".to_owned()),
+        "bmp" => MimeType::Bmp,
+        "gif" => MimeType::Gif,
+        _ => MimeType::Jpeg,
+    }
+}
+
+fn validate_cover(image: &[u8]) -> Result<&'static str> {
+    super::cover::image_extension(image)
+        .ok_or_else(|| Error::new("unsupported cover image format (jpg/png/webp/bmp/gif)"))
+}
+
+/// 把内嵌封面替换为新图（清空旧图片后写入 FrontCover）；单曲级。
+pub fn write_track_cover(path: &Path, image: &[u8]) -> Result<()> {
+    use lofty::picture::{Picture, PictureType};
+    let ext = validate_cover(image)?;
+    let picture = Picture::unchecked(image.to_vec())
+        .pic_type(PictureType::CoverFront)
+        .mime_type(picture_mime(ext))
+        .build();
+    edit_file_atomic(path, |tag| {
+        while !tag.pictures().is_empty() {
+            tag.remove_picture(0);
+        }
+        tag.push_picture(picture);
+        Ok(())
+    })
+}
+
+/// 专辑级封面：覆盖全部目标音频的内嵌封面；目录若原本有外置封面，也替换为新图。
+/// 返回失败列表 `(path, error)`。
+pub fn write_album_cover(paths: &[String], image: &[u8]) -> Result<Vec<(String, String)>> {
+    validate_cover(image)?;
+    let mut failures = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let p = Path::new(path);
+        if let Err(error) = write_track_cover(p, image) {
+            failures.push((path.clone(), error.to_string()));
+        }
+        if let Some(dir) = p.parent() {
+            if !dirs.iter().any(|d| d == dir) {
+                dirs.push(dir.to_path_buf());
+            }
+        }
+    }
+    for dir in dirs {
+        if let Err(error) = super::cover::replace_external_cover(&dir, image) {
+            failures.push((dir.to_string_lossy().into_owned(), error.to_string()));
+        }
+    }
+    Ok(failures)
 }
 
 #[cfg(test)]
@@ -203,6 +268,47 @@ mod tests {
         let read = read_editable(&path).unwrap();
         assert_eq!(read, cleared);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cover_edit_rewrites_embedded_and_external_cover() {
+        use lofty::file::{AudioFile, TaggedFileExt};
+        let dir = std::env::temp_dir().join(format!(
+            "reprise-library-cover-edit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("01.wav");
+        write_wav(&path);
+        let old_cover = dir.join("cover.jpg");
+        std::fs::write(&old_cover, [0xFF, 0xD8, 0xFF, 0x00]).unwrap();
+
+        let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let failures = write_album_cover(&paths, &png).unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+
+        // 外置封面被替换为 cover.png，旧 cover.jpg 已删除。
+        assert!(!old_cover.exists());
+        assert_eq!(std::fs::read(dir.join("cover.png")).unwrap(), png);
+        // 内嵌封面已写入。
+        let tagged = lofty::read_from_path(&path).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.pictures().len(), 1);
+        assert_eq!(tag.pictures()[0].data(), png);
+
+        // 单曲级更换只改指定文件内嵌图。
+        let jpg = [0xFFu8, 0xD8, 0xFF, 9, 9];
+        write_track_cover(&path, &jpg).unwrap();
+        let tagged = lofty::read_from_path(&path).unwrap();
+        assert_eq!(tagged.primary_tag().unwrap().pictures()[0].data(), jpg);
+
+        // 非图片字节报错且原文件不变。
+        assert!(write_track_cover(&path, b"not an image").is_err());
+        let tagged = lofty::read_from_path(&path).unwrap();
+        assert_eq!(tagged.primary_tag().unwrap().pictures()[0].data(), jpg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
