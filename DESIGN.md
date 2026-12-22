@@ -67,7 +67,8 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 
 ### 视觉系统
 
-- **Palette**：内置 JetBrains、JetBrains Islands、One、Ayu、Tokyo Night、Catppuccin、Nord、Gruvbox、NetHub（颜色映射自 NetHub `DESIGN.md`/`style.css` 的浅/深 token）。`[gui].theme_family` 选择系列，原有 `[gui].theme` 保留深色、浅色与跟随系统；Ayu 额外支持 Mirage。主题只是 `theme.rs` 里的色值常量（无资源文件，每个系列仅增加几 KB 编译体积），新主题须通过对比度测试。
+- **Palette**：内置 Default（内部键 `nethub`，默认系列）、JetBrains、JetBrains Islands、One、Ayu、Tokyo Night、Catppuccin、Nord、Gruvbox。`[gui].theme_family` 选择系列，原有 `[gui].theme` 保留深色、浅色与跟随系统；Ayu 额外支持 Mirage。主题只是 `theme.rs` 里的色值常量（无资源文件，每个系列仅增加几 KB 编译体积），新主题须通过对比度测试。
+- **配色来源署名**：Default 配色映射自 Lithivm/NetHub（MIT）的 `DESIGN.md` / `style.css` 浅深 token；Tokyo Night、Catppuccin、Nord、Gruvbox 分别取自 enkia/tokyo-night-vscode-theme、catppuccin/catppuccin、nordtheme/nord、morhetz/gruvbox 的公开配色。
 - **下拉与品牌**：下拉在根节点中按触发器位置锚定，不参与表单排版；品牌图标与 Reprise 标志编译时嵌入，不在运行时请求图标。
 - **布局**：侧栏固定，页面头部与主操作可见，长内容在各页独立滚动。搜索卡片宽窗双列、窄窗单列；展开只影响所在列。模态独立滚动，可点遮罩或按 `Esc` 关闭。
 - **字体**：拉丁/数字 UI 用内置 **Inter**（`assets/fonts/`，OFL-1.1，Regular/SemiBold/Bold 三字重共约 1.2MB，编进 exe），中文经 `FontFallbacks` 回退系统 **Microsoft YaHei UI / Microsoft YaHei**（不内置中文字体，避免 +10MB 体积；项目仅面向 Windows，回退确定）。等宽场景（日志、版本号、仓库地址、错误详情）保留系统 `Consolas`。字体策略与文案解耦，不按界面文案做子集裁剪，改文案无需重做字体包；许可证在 `assets/fonts/OFL.txt`。

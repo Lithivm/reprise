@@ -93,7 +93,7 @@ impl Palette {
                 [0xfbf1c7, 0xf2e5bc, 0xfffbdd, 0xebdbb2, 0xd5c4a1],
                 [0x3c3836, 0x665c54, 0xaf3a03, 0xffffff, 0xf3dbb8, 0x8f3200],
             ),
-            // NetHub：映射自 NetHub DESIGN.md / style.css 的浅/深 token。
+            // Default（内部键 nethub）：映射自 Lithivm/NetHub（MIT）的 DESIGN.md / style.css 浅深 token。
             ("nethub", false, _) => (
                 [0xffffff, 0xf4f4f5, 0xffffff, 0xececee, 0xdcdde1],
                 [0x2a2a2a, 0x686869, 0x1e3a8a, 0xffffff, 0xeef2fb, 0x1e3a8a],

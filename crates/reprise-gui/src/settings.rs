@@ -49,7 +49,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
-            theme_family: "jetbrains-islands".into(),
+            theme_family: "nethub".into(),
             language: "zh".into(),
             out_dir: "downloads".into(),
             proxy: String::new(),
