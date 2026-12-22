@@ -129,6 +129,10 @@ CLI 设计原则（先定接口再实现）：
 - [x] 浅深配色换为 JetBrains Islands Light / Dark，降低普通控件的彩色面积；对比度测试与 Windows 双主题截图验证通过。
 - [x] 内置四个主题系列，设置与下载弹窗使用锚定式下拉，品牌图标编译时内嵌；GUI 构建及单测通过。
 - [x] GUI 冒烟测试（已验证 Windows 五页切换、展开账户卡、主题落盘和高 DPI 窄窗；用户确认阶段 7 已完成）
+- [x] 全局反馈体系：toast（最多 4 条、自动过期）、顶部告警条、通用对话框与错误详情/复制（`feedback.rs`）；模态遮罩不再误触背景关闭。
+- [x] 日志页增强：本地时间戳、运行时最低级别、级别筛选与整行告警底色、自动跟随；设置保存改为 toast 提示。
+- [x] 软件内更新：GitHub Release 只读检查（302 tag + expanded_assets HTML 摘要，回退 API）、SHA-256 fail-closed 校验、白名单 exe + PE 头校验、Windows 自替换与失败恢复、重启后清理 `.old` 与暂存目录；设置页“关于与更新”卡片 + 启动后台检查 + 告警条入口。
+- [x] Release 打包脚本 `scripts/release.ps1`（输出 `dist\reprise-windows-x64.zip`，含 exe/LICENSE/LICENSE-MIT/README.txt；品牌显示名统一为 Reprise）。
 
 > 保留边界：Apple 入队仍未接线（RunOptions 无 Default + 需登录会话）；封面使用音乐图标占位（SearchHit 无 artwork 字段）。
 
