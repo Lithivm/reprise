@@ -9,6 +9,8 @@ use std::sync::{Arc, RwLock};
 /// 结构化日志记录：交给注册的 sink（GUI 按级别着色/过滤用）。
 #[derive(Debug, Clone)]
 pub struct LogRecord {
+    /// 本地时间 `HH:MM:SS`（记录产生时生成）。
+    pub timestamp: String,
     pub level: Level,
     pub module: String,
     pub message: String,
@@ -733,6 +735,22 @@ pub fn log_level() -> u8 {
     LOG_LEVEL.load(Ordering::Relaxed)
 }
 
+/// 运行时调整最低日志级别（GUI 日志页的本次运行档位，不落盘）。
+pub fn set_min_level(level: Level) {
+    LOG_LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
+fn format_local_time(at: std::time::SystemTime) -> String {
+    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    let local = time::OffsetDateTime::from(at).to_offset(offset);
+    format!(
+        "{:02}:{:02}:{:02}",
+        local.hour(),
+        local.minute(),
+        local.second()
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct Logger {
     pub name: String,
@@ -758,8 +776,10 @@ impl Logger {
         // 格式：[级别] [模块] 消息；stderr 纯文本不带色码。
         let line = format!("[{}] {mod_tag}{redacted}", level.as_str());
         eprintln!("{}", strip_ansi(&line));
+        let timestamp = format_local_time(std::time::SystemTime::now());
         for sink in SINKS.read().unwrap().iter() {
             sink(LogRecord {
+                timestamp: timestamp.clone(),
                 level,
                 module: module.clone(),
                 message: redacted.clone(),

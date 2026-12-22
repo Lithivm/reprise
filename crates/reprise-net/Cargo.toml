@@ -12,4 +12,5 @@ reprise-crypto = { path = "../reprise-crypto" }
 plist = "1"
 base64 = "0.23"
 serde_json = "1"
+time = { version = "0.3", features = ["local-offset"] }
 
