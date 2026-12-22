@@ -41,6 +41,10 @@ use crate::sources::Source;
 /// 统一进度事件。GUI 下载队列按此渲染进度条/日志。
 #[derive(Debug, Clone)]
 pub enum ProgressEvent {
+    /// 预期曲目清单（下载开始前一次性发出）。
+    TrackList {
+        labels: Vec<String>,
+    },
     TrackStarted {
         index: usize,
         /// 曲目总数（GUI 据此渲染逐曲行并计算 album 总进度）。
@@ -343,6 +347,7 @@ fn apple(job: AppleJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
     if let Some(progress) = progress.clone() {
         options.track_progress = Some(Arc::new(move |event: TrackProgress| {
             let mapped = match event {
+                TrackProgress::List { labels } => ProgressEvent::TrackList { labels },
                 TrackProgress::Started { index, total, label } => {
                     ProgressEvent::TrackStarted { index, total, label }
                 }
@@ -670,6 +675,12 @@ fn netease(
         ProgressEvent::Started {
             total: tracks.len(),
             label: target.clone(),
+        },
+    );
+    emit(
+        &progress,
+        ProgressEvent::TrackList {
+            labels: tracks.iter().map(|track| track.name.clone()).collect(),
         },
     );
 

@@ -119,6 +119,16 @@ pub enum JobParams {
     },
 }
 
+impl JobParams {
+    pub fn out_dir(&self) -> &str {
+        match self {
+            JobParams::Apple { out_dir, .. }
+            | JobParams::Qobuz { out_dir, .. }
+            | JobParams::Netease { out_dir, .. } => out_dir,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ItemStatus {
     Running,
@@ -730,7 +740,7 @@ impl RepriseApp {
             error: None,
             out_paths: Vec::new(),
             cover_url: hit.cover_url.clone(),
-            expanded: false,
+            expanded: true,
             album: hit.kind.is_album(),
             track_total: 0,
             tracks: BTreeMap::new(),
@@ -821,6 +831,22 @@ impl RepriseApp {
                 match event {
                     ProgressEvent::Started { total, .. } if item.album => {
                         item.track_total = total;
+                    }
+                    ProgressEvent::TrackList { labels } => {
+                        item.track_total = labels.len();
+                        item.tracks = labels
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, label)| {
+                                (
+                                    index,
+                                    TrackProgress {
+                                        label,
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .collect();
                     }
                     ProgressEvent::TrackStarted { index, total, label } => {
                         if item.album {

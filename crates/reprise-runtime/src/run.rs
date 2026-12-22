@@ -95,6 +95,8 @@ impl Drop for SemaphoreGuard<'_> {
 /// 上层（orchestrate）映射为 UI 进度事件。
 #[derive(Debug, Clone)]
 pub enum TrackProgress {
+    /// 曲目清单（下载开始前一次性发出）：GUI 预先渲染全部曲目行。
+    List { labels: Vec<String> },
     /// 曲目开始：`index` 从 0 起，`total` 为曲目总数，`label` 为曲目名。
     Started {
         index: usize,
@@ -1214,6 +1216,21 @@ impl Runtime {
             collection.tracks.len(),
             collection.source,
         ));
+
+        // 下载前一次性发出全部曲目名，GUI 据此预置对齐的曲目行。
+        if let Some(cb) = options.track_progress.as_ref() {
+            let labels = selected
+                .iter()
+                .map(|track| {
+                    if track.title.is_empty() {
+                        track.adam_id.clone()
+                    } else {
+                        track.title.clone()
+                    }
+                })
+                .collect();
+            (cb)(TrackProgress::List { labels });
+        }
 
         let mut succeeded: Vec<Value> = Vec::new();
         let mut failed: Vec<Value> = Vec::new();

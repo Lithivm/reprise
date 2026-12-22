@@ -169,31 +169,30 @@ impl RepriseApp {
             if item.status == ItemStatus::Running && item.last_activity.elapsed().as_secs() >= 30 {
                 self.t("queue_waiting").to_owned()
             } else if item.status == ItemStatus::Running {
-                let percentage = fraction.map(|value| format!("{}%", (value * 100.0) as u32));
-                let speed = if item.tracks.is_empty() {
-                    fmt_speed(item.speed_bps)
-                } else {
-                    fmt_speed(
-                        item.tracks
-                            .values()
-                            .filter(|track| {
-                                track.result.is_none()
-                                    && track
-                                        .sample
-                                        .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
-                            })
-                            .map(|track| track.speed)
-                            .sum(),
-                    )
-                };
-                percentage
-                    .into_iter()
-                    .chain((!speed.is_empty()).then_some(speed))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
+                fraction
+                    .map(|value| format!("{}%", (value * 100.0) as u32))
+                    .unwrap_or_default()
             } else {
                 String::new()
             };
+        let total_speed = if item.status != ItemStatus::Running {
+            String::new()
+        } else if item.tracks.is_empty() {
+            fmt_speed(item.speed_bps)
+        } else {
+            fmt_speed(
+                item.tracks
+                    .values()
+                    .filter(|track| {
+                        track.result.is_none()
+                            && track
+                                .sample
+                                .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
+                    })
+                    .map(|track| track.speed)
+                    .sum(),
+            )
+        };
         let progress = div()
             .flex()
             .flex_col()
@@ -228,11 +227,11 @@ impl RepriseApp {
                     ),
             );
         let error_text = if failed { item.error.clone() } else { None };
-        let out_path_text = if failed {
-            None
-        } else {
-            item.out_paths.first().cloned()
-        };
+        let out_path_text = item
+            .out_paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| item.params.out_dir().to_owned());
         let mut panel = widgets::panel(pal)
             .when(failed, |el| {
                 el.bg(rgb(pal.danger_bg)).border_color(rgb(pal.danger))
@@ -262,42 +261,39 @@ impl RepriseApp {
                     } else {
                         progress_fraction(track.done, track.total)
                     };
-                    let status = match track.result {
-                        Some(true) => self.t("done").to_owned(),
-                        Some(false) => self.t("failed").to_owned(),
-                        None => {
-                            let speed = if track
-                                .sample
-                                .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
-                            {
-                                fmt_speed(track.speed)
-                            } else {
-                                String::new()
-                            };
-                            let percent =
-                                fraction.map(|value| format!("{}%", (value * 100.0) as u32));
-                            percent
-                                .into_iter()
-                                .chain((!speed.is_empty()).then_some(speed))
-                                .collect::<Vec<_>>()
-                                .join(" · ")
-                        }
+                    let (status, color) = match track.result {
+                        Some(true) => (self.t("done").to_owned(), pal.ok),
+                        Some(false) => (self.t("failed").to_owned(), pal.danger),
+                        None => (
+                            format!(
+                                "{}%",
+                                (fraction.unwrap_or_default() * 100.0) as u32
+                            ),
+                            pal.bar,
+                        ),
                     };
                     rows = rows.child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().truncate().child(track.label.clone()))
+                            .child(div().flex_1().min_w_0().truncate().child(track.label.clone()))
                             .child(
-                                div().w(px(72.0)).h(px(4.0)).bg(rgb(pal.card_hover)).child(
+                                div().w(px(120.0)).h(px(4.0)).bg(rgb(pal.card_hover)).child(
                                     div()
                                         .h_full()
                                         .w(relative(fraction.unwrap_or_default()))
-                                        .bg(rgb(pal.bar)),
+                                        .bg(rgb(color)),
                                 ),
                             )
-                            .child(div().text_color(rgb(pal.muted)).child(status)),
+                            .child(
+                                div()
+                                    .w(px(56.0))
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(rgb(pal.muted))
+                                    .child(status),
+                            ),
                     );
                 }
                 panel.child(rows)
@@ -341,15 +337,29 @@ impl RepriseApp {
                     )
                     .child(copy),
             );
-        } else if let Some(text) = out_path_text {
-            panel = panel.child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(rgb(pal.muted))
-                    .child(text),
-            );
         }
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .whitespace_normal()
+                        .text_color(rgb(pal.muted))
+                        .child(out_path_text),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(total_speed),
+                ),
+        );
         panel
     }
 }
