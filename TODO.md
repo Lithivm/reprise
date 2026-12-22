@@ -203,6 +203,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] 网易云免登录取流源（GD Studio API）：`sources/netease/gd.rs`（`types=url&source=netease`，`br` 128/192/320/740/999 映射、串行双窗口限流（10s≤5、60s≤10）+ 最小间隔 + 429/503 按 Retry-After 退避 + 360s 直链缓存、第三方 size 不作分块/校验依据）；`ResolveSource`（official/gd/auto：未登录默认 gd）；GUI 网易云卡片互斥打勾复选框（扫码登录 / GD Studio API，含 CC BY-NC 4.0 署名与非商用标注）+ 设置页质量偏好中的取流源下拉（auto/official/gd，共用 `[gui] netease_source`）；CLI `netease --source auto|official|gd`；mock 单测 + GD 下载集成测试
 
 ## 后续可选（不进当前排期）
+- [ ] **Apple Music 正式目录 API 搜索（远期）**：把 Apple 搜索主路径从 iTunes Search API 迁到 `amp-api.music.apple.com/v1/catalog/{storefront}/search`（MusicKit/Apple Music API，需 developer token，可选 media-user-token），补齐 storefront/语言、token 刷新与匿名 fallback，评估替换现有 iTunes `entity=song` 反推专辑补丁。
 - [ ] radio 功能：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、
       `runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。
       不阻塞 CLI 主路径；CLI 的 `radio` 子命令可后补。

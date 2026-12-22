@@ -7,6 +7,7 @@
 //! Apple 走 iTunes 公共搜索 API 且**不带 `country` 参数**（缺省全球目录，避免
 //!  storefront 限制漏结果）；该端点公开、无需认证。
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -453,21 +454,36 @@ fn search_apple(
     let source = Source::Apple;
     let mut hits = Vec::new();
     let mut error = None;
-    if include_tracks {
+    // 单曲结果同时用于两个用途：include_tracks 时映射为曲目；
+    // include_albums 时反推专辑（iTunes entity=album 会漏 explicit 专辑）。
+    let song_items = if include_tracks || include_albums {
         match fetch_itunes_results(http, &itunes_search_url(query, limit)) {
-            Ok(items) => hits.extend(items.iter().filter_map(apple_hit)),
-            Err(e) => error = Some(e),
+            Ok(items) => Some(items),
+            Err(e) => {
+                error = Some(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if include_tracks {
+        if let Some(items) = &song_items {
+            hits.extend(items.iter().filter_map(apple_hit));
         }
     }
     if include_albums {
-        match fetch_itunes_results(http, &itunes_album_url(query, limit)) {
-            Ok(items) => hits.extend(items.iter().filter_map(apple_album_hit)),
+        let direct = match fetch_itunes_results(http, &itunes_album_url(query, limit)) {
+            Ok(items) => items,
             Err(e) => {
                 if error.is_none() {
                     error = Some(e);
                 }
+                Vec::new()
             }
-        }
+        };
+        let songs = song_items.as_deref().unwrap_or(&[]);
+        hits.extend(merge_apple_album_hits(query, &direct, songs, limit));
     }
     if include_artists {
         match fetch_itunes_results(http, &itunes_artist_url(query, limit)) {
@@ -547,6 +563,134 @@ fn apple_album_hit(item: &Value) -> Option<SearchHit> {
             .and_then(Value::as_str)
             .map(str::to_owned),
     })
+}
+
+/// 从 `entity=song` 的条目反推其所属专辑（只接受单曲条目）。
+fn apple_album_from_song(item: &Value) -> Option<SearchHit> {
+    item.get("trackId")?;
+    let source_id = item.get("collectionId")?.to_string();
+    let name = item
+        .get("collectionName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let url = item
+        .get("collectionViewUrl")
+        .and_then(Value::as_str)
+        .map(|url| url.split('?').next().unwrap_or(url).to_owned());
+    Some(SearchHit {
+        source: Source::Apple,
+        kind: SearchKind::Album,
+        source_id,
+        title: name.clone(),
+        artist: item
+            .get("artistName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        album: name,
+        duration_ms: None,
+        url,
+        cover_url: item
+            .get("artworkUrl100")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+fn normalize_match(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 标题与查询词的相关度：完全匹配 > 前缀 > 包含 > 分词命中。
+fn album_match_score(query: &str, title: &str) -> u32 {
+    let q = normalize_match(query);
+    let t = normalize_match(title);
+    if q.is_empty() || t.is_empty() {
+        return 0;
+    }
+    if t == q {
+        return 100;
+    }
+    if t.starts_with(&q) {
+        return 80;
+    }
+    if t.contains(&q) {
+        return 60;
+    }
+    let matched = query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(normalize_match)
+        .filter(|token| !token.is_empty() && t.contains(token))
+        .count();
+    (matched as u32) * 10
+}
+
+/// 合并 iTunes `entity=album` 结果与 `entity=song` 反推的专辑，按 collectionId 去重并排序。
+fn merge_apple_album_hits(
+    query: &str,
+    direct: &[Value],
+    songs: &[Value],
+    limit: u32,
+) -> Vec<SearchHit> {
+    let mut derived: BTreeMap<String, SearchHit> = BTreeMap::new();
+    let mut song_counts: BTreeMap<String, u32> = BTreeMap::new();
+    for item in songs {
+        let Some(hit) = apple_album_from_song(item) else {
+            continue;
+        };
+        *song_counts.entry(hit.source_id.clone()).or_insert(0) += 1;
+        if album_match_score(query, &hit.title) == 0 {
+            continue;
+        }
+        derived.entry(hit.source_id.clone()).or_insert(hit);
+    }
+
+    let mut candidates: BTreeMap<String, (SearchHit, u32, u32, usize)> = BTreeMap::new();
+    let mut order = 0usize;
+    for item in direct {
+        let Some(mut hit) = apple_album_hit(item) else {
+            continue;
+        };
+        let count = song_counts.get(&hit.source_id).copied().unwrap_or(0);
+        if let Some(song_hit) = derived.get(&hit.source_id) {
+            if hit.cover_url.as_deref().is_none_or(str::is_empty) {
+                hit.cover_url = song_hit.cover_url.clone();
+            }
+            if hit.url.as_deref().is_none_or(str::is_empty) {
+                hit.url = song_hit.url.clone();
+            }
+        }
+        let score = album_match_score(query, &hit.title);
+        candidates
+            .entry(hit.source_id.clone())
+            .or_insert((hit, score, count, order));
+        order += 1;
+    }
+    for (id, hit) in derived {
+        if candidates.contains_key(&id) {
+            continue;
+        }
+        let count = song_counts.get(&id).copied().unwrap_or(0);
+        let score = album_match_score(query, &hit.title);
+        candidates.insert(id, (hit, score, count, order));
+        order += 1;
+    }
+
+    let mut ranked: Vec<_> = candidates.into_values().collect();
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    ranked
+        .into_iter()
+        .take(limit as usize)
+        .map(|(hit, _, _, _)| hit)
+        .collect()
 }
 
 fn apple_artist_hit(item: &Value) -> Option<SearchHit> {
@@ -768,6 +912,71 @@ mod tests {
         }
     }
 
+    /// 按 `entity=` 区分 song / album 请求并记录所有 URL。
+    struct ItunesRoutes {
+        song: Vec<u8>,
+        album: Vec<u8>,
+        urls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ItunesRoutes {
+        fn new(song: Value, album: Value) -> Arc<Self> {
+            Arc::new(Self {
+                song: song.to_string().into_bytes(),
+                album: album.to_string().into_bytes(),
+                urls: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.urls.lock().unwrap().clone()
+        }
+    }
+
+    impl HttpGet for ItunesRoutes {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &BTreeMap<String, String>,
+            _range: Option<(u64, u64)>,
+        ) -> Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError> {
+            self.urls.lock().unwrap().push(url.to_owned());
+            let body = if url.contains("entity=album") {
+                self.album.clone()
+            } else if url.contains("entity=song") {
+                self.song.clone()
+            } else {
+                b"{\"results\":[]}".to_vec()
+            };
+            Ok(reprise_net::http::HttpResponse {
+                status: 200,
+                body,
+                headers: Vec::new(),
+            })
+        }
+    }
+    impl reprise_net::http::HttpPost for ItunesRoutes {
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &BTreeMap<String, String>,
+            _body: &[u8],
+        ) -> Result<reprise_net::http::HttpResponse, reprise_net::http::HttpError> {
+            Err(reprise_net::http::HttpError::new("not expected"))
+        }
+    }
+    impl reprise_net::http::HttpStream for ItunesRoutes {
+        fn stream_from(
+            &self,
+            _url: &str,
+            _headers: &BTreeMap<String, String>,
+            _start: u64,
+            _writer: &mut dyn Write,
+        ) -> Result<u64, reprise_net::http::HttpError> {
+            Err(reprise_net::http::HttpError::new("not expected"))
+        }
+    }
+
     #[test]
     fn itunes_url_has_no_country_and_encodes_query() {
         let url = itunes_search_url("AC/DC", 5);
@@ -899,6 +1108,190 @@ mod tests {
                 .as_deref()
                 .is_some_and(|url| url.contains("entity=album"))
         );
+    }
+
+    #[test]
+    fn apple_album_from_song_maps_collection_and_strips_track_param() {
+        let item = serde_json::json!({
+            "trackId": 1,
+            "collectionId": 456,
+            "trackName": "Song",
+            "collectionName": "Album",
+            "artistName": "Artist",
+            "collectionViewUrl": "https://music.apple.com/us/album/song/456?i=1&uo=4",
+            "artworkUrl100": "https://img.example/cover.jpg",
+        });
+        let hit = apple_album_from_song(&item).unwrap();
+        assert_eq!(hit.kind, SearchKind::Album);
+        assert_eq!(hit.source_id, "456");
+        assert_eq!(hit.title, "Album");
+        assert_eq!(hit.url.as_deref(), Some("https://music.apple.com/us/album/song/456"));
+        assert!(apple_album_from_song(&serde_json::json!({
+            "collectionId": 456,
+            "collectionName": "Album",
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn apple_album_search_merges_explicit_albums_from_songs() {
+        let songs = serde_json::json!({
+            "results": [
+                {
+                    "trackId": 1,
+                    "collectionId": 1440896026,
+                    "trackName": "November Rain",
+                    "collectionName": "Use Your Illusion I",
+                    "artistName": "Guns N' Roses",
+                    "collectionViewUrl": "https://music.apple.com/us/album/november-rain/1440896026?i=1&uo=4",
+                    "artworkUrl100": "https://img.example/song.jpg",
+                },
+                {
+                    "trackId": 2,
+                    "collectionId": 1440896026,
+                    "trackName": "Live and Let Die",
+                    "collectionName": "Use Your Illusion I",
+                    "artistName": "Guns N' Roses",
+                },
+                {
+                    "trackId": 3,
+                    "collectionId": 1389971138,
+                    "trackName": "Knockin' On Heaven's Door",
+                    "collectionName": "Use Your Illusion II",
+                    "artistName": "Guns N' Roses",
+                    "collectionViewUrl": "https://music.apple.com/us/album/knockin/1389971138?i=3&uo=4",
+                },
+                {
+                    "trackId": 4,
+                    "collectionId": 1642621842,
+                    "trackName": "Estranged",
+                    "collectionName": "Use Your Illusion (Super Deluxe)",
+                    "artistName": "Guns N' Roses",
+                },
+                {
+                    "trackId": 5,
+                    "collectionId": 1642621842,
+                    "trackName": "November Rain",
+                    "collectionName": "Use Your Illusion (Super Deluxe)",
+                    "artistName": "Guns N' Roses",
+                },
+                {
+                    "trackId": 6,
+                    "collectionId": 1642621842,
+                    "trackName": "Civil War",
+                    "collectionName": "Use Your Illusion (Super Deluxe)",
+                    "artistName": "Guns N' Roses",
+                },
+                {
+                    "trackId": 7,
+                    "collectionId": 999,
+                    "trackName": "Use Your Illusion",
+                    "collectionName": "Prologue",
+                    "artistName": "Michael Oakley",
+                },
+            ],
+        });
+        let albums = serde_json::json!({
+            "results": [
+                {
+                    "collectionId": 66965468,
+                    "collectionName": "Use Your Illusion III",
+                    "artistName": "Treephort",
+                    "collectionViewUrl": "https://music.apple.com/us/album/use-your-illusion-iii/66965468",
+                    "artworkUrl100": "https://img.example/treephort.jpg",
+                },
+                {
+                    "collectionId": 1440896026,
+                    "collectionName": "Use Your Illusion I",
+                    "artistName": "Guns N' Roses",
+                    "collectionViewUrl": "https://music.apple.com/us/album/use-your-illusion-i/1440896026",
+                    "artworkUrl100": "https://img.example/direct.jpg",
+                },
+            ],
+        });
+        let mock = ItunesRoutes::new(songs, albums);
+        let http: Arc<dyn HttpAll> = mock.clone();
+        let results = unified_search(
+            http,
+            "use your illusion",
+            None,
+            None,
+            &SearchOptions {
+                limit: 10,
+                sources: vec![Source::Apple],
+                include_tracks: false,
+                include_albums: true,
+                include_artists: false,
+            },
+        );
+        let hits = &results[0].hits;
+        assert!(hits.iter().all(|hit| hit.kind == SearchKind::Album));
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.source_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "1642621842",
+                "1440896026",
+                "1389971138",
+                "66965468"
+            ],
+            "explicit GNR albums should be merged, deduped, filtered and ranked ahead of junk"
+        );
+        let first = &hits[1];
+        assert_eq!(first.artist, "Guns N' Roses");
+        assert_eq!(first.url.as_deref(), Some("https://music.apple.com/us/album/use-your-illusion-i/1440896026"));
+        assert_eq!(first.cover_url.as_deref(), Some("https://img.example/direct.jpg"));
+        let second = &hits[2];
+        assert_eq!(second.title, "Use Your Illusion II");
+        assert_eq!(
+            second.url.as_deref(),
+            Some("https://music.apple.com/us/album/knockin/1389971138")
+        );
+        assert!(!ids.contains(&"999"), "unrelated album must be filtered out");
+
+        let urls = mock.urls();
+        assert_eq!(urls.len(), 2);
+        assert!(urls[0].contains("entity=song"), "{urls:?}");
+        assert!(urls[1].contains("entity=album"), "{urls:?}");
+    }
+
+    #[test]
+    fn apple_all_filter_reuses_single_song_request() {
+        let songs = serde_json::json!({
+            "results": [{
+                "trackId": 1,
+                "collectionId": 456,
+                "trackName": "Song",
+                "collectionName": "Album",
+                "artistName": "Artist",
+            }],
+        });
+        let albums = serde_json::json!({
+            "results": [{
+                "collectionId": 789,
+                "collectionName": "Other Album",
+                "artistName": "Artist",
+            }],
+        });
+        let mock = ItunesRoutes::new(songs, albums);
+        let http: Arc<dyn HttpAll> = mock.clone();
+        let results = unified_search(
+            http,
+            "song",
+            None,
+            None,
+            &SearchOptions {
+                limit: 5,
+                sources: vec![Source::Apple],
+                include_tracks: true,
+                include_albums: true,
+                include_artists: false,
+            },
+        );
+        assert_eq!(results[0].hits.len(), 2);
+        let urls = mock.urls();
+        assert_eq!(urls.iter().filter(|u| u.contains("entity=song")).count(), 1);
+        assert_eq!(urls.iter().filter(|u| u.contains("entity=album")).count(), 1);
     }
 
     #[test]
