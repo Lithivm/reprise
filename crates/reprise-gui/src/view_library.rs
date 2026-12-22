@@ -610,7 +610,7 @@ impl RepriseApp {
             self.t("lib_subtitle"),
         ));
 
-        // 工具栏：搜索 + 排序 + 扫描状态 + 操作。
+        // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
         let sort_label = match self.library.sort {
             AlbumSort::TitleAsc => self.t("lib_sort_asc"),
@@ -631,7 +631,6 @@ impl RepriseApp {
         };
         let mut toolbar = div()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap_2()
             .flex_shrink_0()
@@ -640,12 +639,28 @@ impl RepriseApp {
                     .w(px(260.0))
                     .flex_shrink_0()
                     .child(self.library.query.clone()),
-            )
-            .child(widgets::chip(
+            );
+        if !scan_text.is_empty() {
+            let color = if self.library.scanning {
+                pal.muted
+            } else {
+                pal.danger
+            };
+            toolbar = toolbar.child(div().text_sm().text_color(rgb(color)).child(scan_text));
+        }
+        toolbar = toolbar
+            .child(div().flex_1())
+            .child(widgets::icon_button(
                 ("lib-sort", 0u32),
+                if self.library.sort == AlbumSort::TitleAsc {
+                    "bars-arrow-up"
+                } else {
+                    "bars-arrow-down"
+                },
                 sort_label,
-                false,
                 pal,
+                false,
+                false,
                 cx,
                 |this, _, cx| {
                     this.library.sort = match this.library.sort {
@@ -655,39 +670,26 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(widgets::text_button(
+            .child(widgets::icon_button(
                 ("lib-rescan", 0u32),
-                Some("arrow-path"),
+                "arrow-path",
                 self.t("lib_rescan"),
                 pal,
-                widgets::ButtonKind::Secondary,
+                false,
                 self.library.scanning,
                 cx,
                 |this, _, cx| this.library_start_scan(cx),
             ))
-            .child(widgets::text_button(
+            .child(widgets::icon_button(
                 ("lib-add-root", 0u32),
-                Some("plus"),
+                "plus",
                 self.t("lib_add_root"),
                 pal,
-                widgets::ButtonKind::Secondary,
+                true,
                 self.library.picking_root,
                 cx,
                 |this, _, cx| this.library_pick_root(cx),
             ));
-        if !scan_text.is_empty() {
-            let color = if self.library.scanning {
-                pal.muted
-            } else {
-                pal.danger
-            };
-            toolbar = toolbar.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(color))
-                    .child(scan_text),
-            );
-        }
         page = page.child(toolbar);
 
         // 根目录列表（含离线标记与移除）。
@@ -737,22 +739,6 @@ impl RepriseApp {
             page = page.child(roots_row);
         }
 
-        // 统计行（专辑数/曲目数/总时长）。
-        page = page.child(
-            div()
-                .text_sm()
-                .text_color(rgb(pal.muted))
-                .flex_shrink_0()
-                .child(format!(
-                    "{} {} · {} {} · {}",
-                    self.library.stats.albums,
-                    self.t("lib_album_unit"),
-                    self.library.stats.tracks,
-                    self.t("lib_track_unit"),
-                    fmt_total_duration(self.library.stats.duration_ms)
-                )),
-        );
-
         if let Some(error) = self.library.scan_error.clone() {
             page = page.child(
                 div()
@@ -792,20 +778,36 @@ impl RepriseApp {
             albums.reverse();
         }
 
-        if albums.is_empty() {
+        let content = if albums.is_empty() {
             let (title, hint) = if !self.library.albums.is_empty() && !needle.is_empty() {
                 (self.t("lib_no_match"), self.t("lib_no_match_hint"))
             } else {
                 (self.t("lib_empty_title"), self.t("lib_empty_hint"))
             };
-            return page.child(widgets::empty(pal, "musical-note", title, hint));
-        }
-
-        let mut grid = div().flex().flex_wrap().gap_4().content_start();
-        for (index, album) in albums.into_iter().enumerate() {
-            grid = grid.child(self.render_album_card(index, album, cx));
-        }
-        page.child(widgets::scroll("library-scroll").child(grid))
+            widgets::empty(pal, "musical-note", title, hint).into_any_element()
+        } else {
+            let mut grid = div().flex().flex_wrap().gap_4().content_start();
+            for (index, album) in albums.into_iter().enumerate() {
+                grid = grid.child(self.render_album_card(index, album, cx));
+            }
+            widgets::scroll("library-scroll").child(grid).into_any_element()
+        };
+        page.child(content).child(
+            div()
+                .flex()
+                .justify_center()
+                .flex_shrink_0()
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(format!(
+                    "{} {} · {} {} · {}",
+                    self.library.stats.albums,
+                    self.t("lib_album_unit"),
+                    self.library.stats.tracks,
+                    self.t("lib_track_unit"),
+                    fmt_total_duration(self.library.stats.duration_ms)
+                )),
+        )
     }
 
     fn render_album_card(&mut self, index: usize, album: AlbumSummary, cx: &mut Context<Self>) -> Div {
