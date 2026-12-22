@@ -52,6 +52,7 @@ impl RepriseApp {
                             "catppuccin",
                             "nord",
                             "gruvbox",
+                            "nethub",
                         ],
                         &family,
                     ))
@@ -388,6 +389,7 @@ impl RepriseApp {
             ("set_theme_family", "catppuccin") => "Catppuccin",
             ("set_theme_family", "nord") => "Nord",
             ("set_theme_family", "gruvbox") => "Gruvbox",
+            ("set_theme_family", "nethub") => "NetHub",
             ("set_lang", "zh") => "简体中文",
             ("set_lang", "en") => "English",
             ("set_qobuz_quality", value) => quality_label(value),

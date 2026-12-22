@@ -93,6 +93,15 @@ impl Palette {
                 [0xfbf1c7, 0xf2e5bc, 0xfffbdd, 0xebdbb2, 0xd5c4a1],
                 [0x3c3836, 0x665c54, 0xaf3a03, 0xffffff, 0xf3dbb8, 0x8f3200],
             ),
+            // NetHub：映射自 NetHub DESIGN.md / style.css 的浅/深 token。
+            ("nethub", false, _) => (
+                [0xffffff, 0xf4f4f5, 0xffffff, 0xececee, 0xdcdde1],
+                [0x2a2a2a, 0x686869, 0x1e3a8a, 0xffffff, 0xeef2fb, 0x1e3a8a],
+            ),
+            ("nethub", true, _) => (
+                [0x131313, 0x1b1b1b, 0x222222, 0x2b2b2b, 0x383838],
+                [0xeaeaea, 0xb2b2b2, 0x3b82f6, 0xffffff, 0x1c2a41, 0x60a5fa],
+            ),
             _ => return palette,
         };
         [
@@ -120,6 +129,8 @@ impl Palette {
             ("nord", false) => (0x497432, 0x8a6100, 0xb0424d, 0xf6e1e5),
             ("gruvbox", true) => (0xbdc035, 0xfabd2f, 0xfda196, 0x462a28),
             ("gruvbox", false) => (0x68630c, 0x86570f, 0x9d0006, 0xf9dcd9),
+            ("nethub", true) => (0x5abe74, 0xd4a42a, 0xe86b6b, 0x2e1c1c),
+            ("nethub", false) => (0x2b733f, 0x8a6208, 0xb83838, 0xfbeded),
             _ => (palette.ok, palette.warn, palette.danger, palette.danger_bg),
         };
         [palette.ok, palette.warn, palette.danger, palette.danger_bg] =
@@ -358,6 +369,8 @@ mod tests {
             ("nord", "dark"),
             ("gruvbox", "light"),
             ("gruvbox", "dark"),
+            ("nethub", "light"),
+            ("nethub", "dark"),
         ] {
             list.push((
                 format!("{family}/{mode}"),
@@ -447,6 +460,7 @@ mod tests {
             "catppuccin",
             "nord",
             "gruvbox",
+            "nethub",
         ] {
             let light = Palette::preset(family, "light", WindowAppearance::Dark);
             let dark = Palette::preset(family, "dark", WindowAppearance::Light);
