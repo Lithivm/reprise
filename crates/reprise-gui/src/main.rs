@@ -491,9 +491,13 @@ impl RepriseApp {
         let normal = pal.input_style(false);
         let masked = pal.input_style(true);
         let placeholder = self.t("search_ph").to_owned();
+        // 下载页搜索框是仅次于页面标题的视觉焦点：字号/行高介于标题（30）与正文（14）之间。
+        let mut search_style = normal;
+        search_style.font_size = 18.0;
+        search_style.line_height = 26.0;
         let input = self.input.clone();
         input.update(cx, |t, _| {
-            t.set_style(normal);
+            t.set_style(search_style);
             t.set_placeholder(&placeholder);
         });
         let log_placeholder = self.t("log_search");

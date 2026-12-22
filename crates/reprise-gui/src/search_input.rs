@@ -709,6 +709,11 @@ impl Render for TextInput {
         } else {
             style.border
         };
+        let (pad_x, pad_y) = if style.font_size > 16.0 {
+            (12.0, 7.0)
+        } else {
+            (8.0, 6.0)
+        };
         div()
             .flex()
             .key_context("TextInput")
@@ -731,8 +736,8 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .px(px(8.0))
-            .py(px(6.0))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .overflow_hidden()
             .rounded_md()
             .border_1()
