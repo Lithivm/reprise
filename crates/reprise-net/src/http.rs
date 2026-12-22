@@ -68,6 +68,21 @@ pub trait HttpStream: Send + Sync {
         start: u64,
         writer: &mut dyn Write,
     ) -> std::result::Result<u64, HttpError>;
+
+    /// 同 [`HttpStream::stream_from`]，但逐块回调 `(已下载绝对字节, 预期总字节)`。
+    /// 默认实现无法获知总长/块进度，只在完成后回调一次。
+    fn stream_from_with_progress(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> std::result::Result<u64, HttpError> {
+        let written = self.stream_from(url, headers, start, writer)?;
+        progress(start + written, None);
+        Ok(written)
+    }
 }
 
 /// Convenience super-trait bundling GET/POST/stream so a client can be held as
@@ -129,6 +144,17 @@ impl<T: HttpStream + ?Sized> HttpStream for std::sync::Arc<T> {
         writer: &mut dyn Write,
     ) -> std::result::Result<u64, HttpError> {
         T::stream_from(&**self, url, headers, start, writer)
+    }
+
+    fn stream_from_with_progress(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> std::result::Result<u64, HttpError> {
+        T::stream_from_with_progress(&**self, url, headers, start, writer, progress)
     }
 }
 
@@ -270,6 +296,17 @@ impl HttpStream for UreqClient {
         start: u64,
         writer: &mut dyn Write,
     ) -> std::result::Result<u64, HttpError> {
+        self.stream_from_with_progress(url, headers, start, writer, &mut |_, _| {})
+    }
+
+    fn stream_from_with_progress(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> std::result::Result<u64, HttpError> {
         let mut request = self.agent.get(url);
         let mut has_accept_encoding = false;
         for (name, value) in headers {
@@ -297,6 +334,12 @@ impl HttpStream for UreqClient {
         if status != 200 && status != 206 {
             return Err(HttpError::new(format!("stream HTTP {status}")));
         }
+        let total = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(|len| start.saturating_add(len));
         let mut reader = response.body_mut().as_reader();
         let mut buffer = vec![0u8; STREAM_CHUNK_BYTES];
         let mut written = 0u64;
@@ -310,6 +353,7 @@ impl HttpStream for UreqClient {
                 .write_all(&buffer[..count])
                 .map_err(|e| HttpError::new(format!("stream write failure: {e}")))?;
             written += count as u64;
+            progress(start + written, total);
         }
         Ok(written)
     }

@@ -364,7 +364,7 @@ fn download_resumes_from_existing_file() {
     let client = mk_client(mock.clone());
 
     let result = client
-        .download_track(&track_hit(), 6, &out, false)
+        .download_track(&track_hit(), 6, &out, false, None)
         .unwrap();
     assert_eq!(result.format_id, 6);
     assert_eq!(result.bytes, 4);
@@ -394,7 +394,7 @@ fn download_falls_back_to_fresh_when_resume_unsupported() {
     let client = mk_client(mock.clone());
 
     let result = client
-        .download_track(&track_hit(), 6, &out, false)
+        .download_track(&track_hit(), 6, &out, false, None)
         .unwrap();
     assert_eq!(result.bytes, 8);
     assert!(!result.resumed); // 全新重下
@@ -418,7 +418,7 @@ fn download_416_means_already_complete() {
     let client = mk_client(mock);
 
     let result = client
-        .download_track(&track_hit(), 6, &out, false)
+        .download_track(&track_hit(), 6, &out, false, None)
         .unwrap();
     assert_eq!(result.bytes, 0);
     assert!(result.resumed);
@@ -446,7 +446,7 @@ fn quality_fallback_chain_picks_lower_format() {
     let client = mk_client(mock);
 
     let result = client
-        .download_track_with_fallback(&track_hit(), "best", &stem, false)
+        .download_track_with_fallback(&track_hit(), "best", &stem, false, None)
         .unwrap();
     assert_eq!(result.format_id, 6); // 回退到 FLAC 16/44
     assert_eq!(result.path.extension().unwrap(), "flac");
@@ -470,7 +470,7 @@ fn quality_chain_mp3_produces_mp3_extension() {
     let client = mk_client(mock);
 
     let result = client
-        .download_track_with_fallback(&track_hit(), "mp3", &stem, false)
+        .download_track_with_fallback(&track_hit(), "mp3", &stem, false, None)
         .unwrap();
     assert_eq!(result.format_id, 5);
     assert_eq!(result.path.extension().unwrap(), "mp3");

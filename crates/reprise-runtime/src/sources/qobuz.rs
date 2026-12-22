@@ -438,6 +438,7 @@ impl QobuzClient {
         format_id: i64,
         out_path: &Path,
         overwrite: bool,
+        progress: Option<&(dyn Fn(u64, Option<u64>) + Send + Sync)>,
     ) -> Result<Downloaded> {
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -460,7 +461,15 @@ impl QobuzClient {
             .open(out_path)
             .map_err(|e| Error::new(format!("open output failed: {e}")))?;
 
-        match self.http.stream_from(&url, &headers, start, &mut file) {
+        let mut on_bytes = |done: u64, total: Option<u64>| {
+            if let Some(cb) = progress {
+                cb(done, total);
+            }
+        };
+        match self
+            .http
+            .stream_from_with_progress(&url, &headers, start, &mut file, &mut on_bytes)
+        {
             Ok(written) => Ok(Downloaded {
                 path: out_path.to_path_buf(),
                 format_id,
@@ -479,7 +488,7 @@ impl QobuzClient {
                     .map_err(|e| Error::new(format!("open output failed: {e}")))?;
                 let written = self
                     .http
-                    .stream_from(&url, &headers, 0, &mut fresh)
+                    .stream_from_with_progress(&url, &headers, 0, &mut fresh, &mut on_bytes)
                     .map_err(http_error)?;
                 Ok(Downloaded {
                     path: out_path.to_path_buf(),
@@ -504,12 +513,13 @@ impl QobuzClient {
         quality: &str,
         stem: &Path,
         overwrite: bool,
+        progress: Option<&(dyn Fn(u64, Option<u64>) + Send + Sync)>,
     ) -> Result<Downloaded> {
         let chain = quality_chain(quality)?;
         let mut last_error = None;
         for format_id in chain {
             let path = stem.with_extension(format::extension(format_id));
-            match self.download_track(track, format_id, &path, overwrite) {
+            match self.download_track(track, format_id, &path, overwrite, progress) {
                 Ok(downloaded) => return Ok(downloaded),
                 Err(e) => last_error = Some(e),
             }
@@ -527,6 +537,7 @@ impl QobuzClient {
         cover: bool,
         naming: &NamingTemplates,
         concurrency: u32,
+        track_progress: Option<std::sync::Arc<dyn Fn(crate::run::TrackProgress) + Send + Sync>>,
     ) -> Result<AlbumDownloadReport> {
         quality_chain(quality)?; // 先校验音质名，避免白跑 API
         let detail = self.get_album(album_id)?;
@@ -569,10 +580,42 @@ impl QobuzClient {
             };
             stems.push(dir.join(stem));
         }
-        let run_track = |track: &TrackHit, stem: &Path| -> std::result::Result<Downloaded, String> {
-            let downloaded_track = self
-                .download_track_with_fallback(track, quality, stem, overwrite)
-                .map_err(|e| e.to_string())?;
+        let track_total = detail.tracks.len();
+        if let Some(cb) = track_progress.as_ref() {
+            cb(crate::run::TrackProgress::List {
+                labels: detail.tracks.iter().map(|t| t.title.clone()).collect(),
+            });
+        }
+        let run_track = |index: usize,
+                         track: &TrackHit,
+                         stem: &Path|
+         -> std::result::Result<Downloaded, String> {
+            if let Some(cb) = track_progress.as_ref() {
+                cb(crate::run::TrackProgress::Started {
+                    index,
+                    total: track_total,
+                    label: track.title.clone(),
+                });
+            }
+            let bytes_cb = |done: u64, total: Option<u64>| {
+                if let Some(cb) = track_progress.as_ref() {
+                    cb(crate::run::TrackProgress::Bytes {
+                        index,
+                        done,
+                        total: total.unwrap_or(0),
+                    });
+                }
+            };
+            let result = self
+                .download_track_with_fallback(track, quality, stem, overwrite, Some(&bytes_cb))
+                .map_err(|e| e.to_string());
+            if let Some(cb) = track_progress.as_ref() {
+                cb(crate::run::TrackProgress::Finished {
+                    index,
+                    ok: result.is_ok(),
+                });
+            }
+            let downloaded_track = result?;
             // 标签失败不阻断（音频已落盘），告警继续。
             let tags = track.to_tags();
             if let Err(e) = tag_audio_file(
@@ -591,7 +634,8 @@ impl QobuzClient {
                 .tracks
                 .iter()
                 .zip(stems.iter())
-                .map(|(track, stem)| run_track(track, stem))
+                .enumerate()
+                .map(|(index, (track, stem))| run_track(index, track, stem))
                 .collect()
         } else {
             let slots: std::sync::Mutex<Vec<Option<std::result::Result<Downloaded, String>>>> =
@@ -605,7 +649,7 @@ impl QobuzClient {
                         if i >= detail.tracks.len() {
                             break;
                         }
-                        let out = run_track(&detail.tracks[i], &stems[i]);
+                        let out = run_track(i, &detail.tracks[i], &stems[i]);
                         slots.lock().unwrap()[i] = Some(out);
                     });
                 }
@@ -656,7 +700,8 @@ impl QobuzClient {
             None => track_output_stem(&track),
         };
         let stem = dir.join(stem);
-        let downloaded = self.download_track_with_fallback(&track, quality, &stem, overwrite)?;
+        let downloaded = self
+            .download_track_with_fallback(&track, quality, &stem, overwrite, None)?;
 
         if cover {
             let cover_bytes = track

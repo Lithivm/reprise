@@ -1653,6 +1653,24 @@ impl HttpStream for BudgetHttp {
         }
         self.inner.stream_from(url, headers, start, writer)
     }
+
+    fn stream_from_with_progress(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> std::result::Result<u64, HttpError> {
+        if !self.try_take() {
+            return Err(HttpError::new(format!(
+                "session check exceeded request budget ({})",
+                self.max_requests
+            )));
+        }
+        self.inner
+            .stream_from_with_progress(url, headers, start, writer, progress)
+    }
 }
 
 /// 将商店探测响应解码为 JSON 或 XML plist（hiro `_decode_probe_body`）。

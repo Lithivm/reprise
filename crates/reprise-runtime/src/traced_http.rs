@@ -184,6 +184,29 @@ impl HttpStream for TracedHttp {
             }
         }
     }
+
+    fn stream_from_with_progress(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        start: u64,
+        writer: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<u64, HttpError> {
+        match self
+            .inner
+            .stream_from_with_progress(url, headers, start, writer, progress)
+        {
+            Ok(bytes) => {
+                self.lock().media_request_count += 1;
+                Ok(bytes)
+            }
+            Err(error) => {
+                self.on_error();
+                Err(error)
+            }
+        }
+    }
 }
 
 /// Store/auth hosts safe for OTP clock sync (hiro `_CLOCK_AUTH_HOSTS`).

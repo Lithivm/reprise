@@ -310,6 +310,24 @@ fn emit(progress: &Option<ProgressFn>, event: ProgressEvent) {
     }
 }
 
+fn track_progress_mapper(progress: ProgressFn) -> Arc<dyn Fn(TrackProgress) + Send + Sync> {
+    Arc::new(move |event: TrackProgress| {
+        let mapped = match event {
+            TrackProgress::List { labels } => ProgressEvent::TrackList { labels },
+            TrackProgress::Started { index, total, label } => {
+                ProgressEvent::TrackStarted { index, total, label }
+            }
+            TrackProgress::Bytes { index, done, total } => {
+                ProgressEvent::TrackBytes { index, done, total }
+            }
+            TrackProgress::Finished { index, ok } => {
+                ProgressEvent::TrackFinished { index, ok }
+            }
+        };
+        progress(mapped);
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Apple 适配
 // ---------------------------------------------------------------------------
@@ -345,21 +363,7 @@ fn apple(job: AppleJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
     }
     // 逐曲进度：runtime 在曲目边界/曲内发射 → 映射为 UI 逐曲事件。
     if let Some(progress) = progress.clone() {
-        options.track_progress = Some(Arc::new(move |event: TrackProgress| {
-            let mapped = match event {
-                TrackProgress::List { labels } => ProgressEvent::TrackList { labels },
-                TrackProgress::Started { index, total, label } => {
-                    ProgressEvent::TrackStarted { index, total, label }
-                }
-                TrackProgress::Bytes { index, done, total } => {
-                    ProgressEvent::TrackBytes { index, done, total }
-                }
-                TrackProgress::Finished { index, ok } => {
-                    ProgressEvent::TrackFinished { index, ok }
-                }
-            };
-            progress(mapped);
-        }) as Arc<dyn Fn(TrackProgress) + Send + Sync>);
+        options.track_progress = Some(track_progress_mapper(progress));
     }
 
     let native = if urls.len() == 1 {
@@ -504,6 +508,9 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
                     embed_cover,
                     &naming,
                     concurrency,
+                    progress
+                        .as_ref()
+                        .map(|p| track_progress_mapper(p.clone())),
                 )
                 .map_err(|e| OrchestrateError::Source {
                     source: Source::Qobuz,
