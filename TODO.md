@@ -178,8 +178,8 @@ CLI 设计原则（先定接口再实现）：
 **L1 拆分**：
 - [x] **L1a 配置与数据层**：`[library] roots` 读取/保存（含默认下载目录自动纳入/可移除；CLI 跳过该段、GUI 保存保留）；`rusqlite`(bundled) 接入、`state/library.db` schema（library_roots/albums/tracks、user_version 重建）、删库重建、根目录同步与孤儿专辑清理；8 单测
 - [x] **L1b 元数据读取与专辑归并**：`lofty` 读取字段（title/artist/albumartist/album/disc/track/year/genre/duration/sample_rate/bits/bitrate/内嵌封面有无/MB Release+ReleaseGroup ID）+ 专辑键回退（MBID > RG > 规范化 albumartist/artist+album > 非根父目录名 > unknown）+ 规范化/排序键；9 单测（含最小 WAV 读取与坏文件）；显式分组键暂缓（lofty 0.26 不暴露未映射自由格式标签）
-- [ ] **L1c 扫描器**：递归遍历、白名单、增量跳过、缺失标记、根离线、进度/取消、只读保证；单测
-- [ ] **L1d 封面与歌词**：外置封面候选识别（cover/folder/front/album 等）、内嵌提取+cache、优先级、`.lrc` 路径识别；单测
+- [x] **L1c 扫描器**：递归遍历（任意深度、忽略隐藏/系统目录）、白名单、增量跳过（path+size+mtime，侧车变更也会刷新）、缺失标记、根离线（曲目保留不标缺失、专辑缓存隐藏）、进度/取消、只读保证、单文件错误隔离；6 单测
+- [x] **L1d 封面与歌词**：外置封面候选识别（cover/folder/front/album/front cover + jpg/jpeg/png/webp/bmp）、外置优先内嵌提取到 `state/library_cache/covers/<sha256>.<ext>` 去重、`.lrc` 同名/`曲名 - 艺人`/`艺人 - 曲名` 识别+mtime；4 单测+扫描集成测试
 - [ ] **L1e 查询 API**：专辑列表（首字排序正/反序）、专辑详情/曲目列表、搜索、统计；单测
 - [ ] **L1f GUI 资料库页**：Tab 首位且默认首页、根目录管理（添加/移除）、专辑墙、搜索、排序、扫描进度/错误/空状态、专辑详情/曲目列表（`view_library.rs`）
 - [ ] **L1g 集成验收**：真实下载目录扫描验证、重启增量、删 DB 重建、扫描不修改音乐文件；更新 TODO/DESIGN

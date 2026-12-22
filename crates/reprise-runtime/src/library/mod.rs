@@ -4,9 +4,12 @@
 //! - [`db`]：`state/library.db` 的 schema、重建与根目录同步
 
 pub mod config;
+pub mod cover;
 pub mod db;
 pub mod metadata;
+pub mod scan;
 
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
 pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};
+pub use scan::{scan, ScanError, ScanOptions, ScanProgress, ScanReport};

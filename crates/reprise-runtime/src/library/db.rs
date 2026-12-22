@@ -11,7 +11,7 @@ use rusqlite::{params, Connection};
 use super::config::same_path;
 
 pub const DB_FILENAME: &str = "library.db";
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// `state_dir` 下的索引文件路径。
 pub fn db_path(state_dir: &Path) -> PathBuf {
@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     bits_per_sample INTEGER,
     bitrate INTEGER,
     has_embedded_cover INTEGER NOT NULL DEFAULT 0,
-    external_cover TEXT,
+    cover_path TEXT,
+    cover_source TEXT,
     lyrics_path TEXT,
     lyrics_mtime_ns INTEGER,
     missing_since INTEGER,
@@ -87,6 +88,7 @@ fn now_unix() -> i64 {
 
 pub struct LibraryDb {
     conn: Connection,
+    path: PathBuf,
 }
 
 impl LibraryDb {
@@ -101,7 +103,10 @@ impl LibraryDb {
         }
         let conn = Connection::open(path)
             .map_err(|e| sql_err(&format!("open {}", path.display()), e))?;
-        let db = Self { conn };
+        let db = Self {
+            conn,
+            path: path.to_path_buf(),
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -210,6 +215,81 @@ impl LibraryDb {
             out.push(row.map_err(|e| sql_err("query roots", e))?);
         }
         Ok(out)
+    }
+
+    /// 全量重建可物化的 `albums` 缓存（只统计可见曲目：未缺失且所在根在线）。
+    pub fn refresh_albums(&mut self) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| sql_err("begin refresh albums", e))?;
+        tx.execute("DELETE FROM albums", [])
+            .map_err(|e| sql_err("clear albums", e))?;
+        let rows: Vec<(String, String, String, Option<i64>, i64, i64, Option<String>)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT t.album_key, COALESCE(MAX(t.album), ''), COALESCE(MAX(t.album_artist), ''),
+                            MAX(t.year), COUNT(*), COALESCE(SUM(t.duration_ms), 0), MAX(t.cover_path)
+                     FROM tracks t
+                     LEFT JOIN library_roots r ON r.path = t.root
+                     WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0
+                     GROUP BY t.album_key",
+                )
+                .map_err(|e| sql_err("prepare refresh albums", e))?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })
+                .map_err(|e| sql_err("query refresh albums", e))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row.map_err(|e| sql_err("read refresh albums", e))?);
+            }
+            out
+        };
+        let now = now_unix();
+        for (key, title, artist, year, count, duration_ms, cover_path) in rows {
+            let sort_title = super::metadata::sort_key(&title);
+            let sort_artist = super::metadata::sort_key(&artist);
+            tx.execute(
+                "INSERT INTO albums (album_key, title, album_artist, year, cover_path, track_count,
+                                     duration_ms, sort_title, sort_artist, built_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    key,
+                    title,
+                    artist,
+                    year,
+                    cover_path,
+                    count,
+                    duration_ms,
+                    sort_title,
+                    sort_artist,
+                    now
+                ],
+            )
+            .map_err(|e| sql_err("insert album cache", e))?;
+        }
+        tx.commit()
+            .map_err(|e| sql_err("commit refresh albums", e))?;
+        Ok(())
+    }
+
+    /// 封面缓存目录：`<state>/library_cache/covers`（与 `state/library.db` 同级）。
+    pub fn covers_dir(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("library_cache")
+            .join("covers")
     }
 
     pub(crate) fn conn(&self) -> &Connection {
