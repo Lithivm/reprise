@@ -1628,6 +1628,13 @@ impl Render for RepriseApp {
             .flex()
             .bg(rgb(pal.bg))
             .text_color(rgb(pal.fg))
+            .font(gpui::Font {
+                family: "Inter".into(),
+                fallbacks: Some(gpui::FontFallbacks::from_fonts(
+                    UI_FONT_FALLBACKS.iter().map(|name| (*name).to_owned()).collect(),
+                )),
+                ..Default::default()
+            })
             .child(tab_bar)
             .child(content_col);
         if self.modal.is_some() {
@@ -1652,8 +1659,23 @@ impl Render for RepriseApp {
     }
 }
 
+/// UI 字体：内置 Inter（OFL-1.1，仅拉丁/数字），中文回退 Windows 系统雅黑。
+/// 等宽场景（日志/版本号/错误详情）仍用系统 Consolas。
+const UI_FONT_FALLBACKS: &[&str] = &["Microsoft YaHei UI", "Microsoft YaHei"];
+
 fn main() {
     application().run(|cx: &mut App| {
+        let fonts = [
+            include_bytes!("../../../assets/fonts/Inter-Regular.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/Inter-Bold.ttf").as_slice(),
+        ]
+        .into_iter()
+        .map(std::borrow::Cow::Borrowed)
+        .collect();
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            eprintln!("failed to register bundled fonts: {error}");
+        }
         search_input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
         cx.open_window(
