@@ -689,9 +689,10 @@ impl QobuzClient {
     ) -> Result<Downloaded> {
         quality_chain(quality)?;
         let track = self.get_track(track_id)?;
+        // 单曲默认平铺在输出目录；显式 dir_template 时才建子目录。
         let dir = match naming.dir_template.as_deref() {
             Some(tmpl) => out_dir.join(render_dir(&track_template_fields(&track), tmpl)?),
-            None => out_dir.join(sanitize_dir_name(&track.album)),
+            None => out_dir.to_path_buf(),
         };
         fs::create_dir_all(&dir)
             .map_err(|e| Error::new(format!("create output dir failed: {e}")))?;

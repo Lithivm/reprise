@@ -1409,6 +1409,8 @@ impl Engine {
         // 目录与文件名：显式模板 → 复用 urls.rs 渲染；缺省 → M4 硬编码命名。
         let fields = template_fields(track);
         let album_dir = match opts.dir_template.as_deref() {
+            // 空模板：单曲任务平铺在输出目录。
+            Some("") => opts.out_dir.clone(),
             Some(tmpl) => match crate::sources::naming::render_dir(&fields, tmpl) {
                 Ok(rel) if !rel.is_empty() => opts.out_dir.join(rel),
                 _ => opts.out_dir.join(sanitize_filename(&track.album.name, 150)),

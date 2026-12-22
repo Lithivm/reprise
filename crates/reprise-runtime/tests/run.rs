@@ -96,8 +96,13 @@ fn effective_dir_template_cases() {
         effective_dir_template("playlist", true, None, None, Some("Mix")),
         Some(DEFAULT_PLAYLIST_DIR_TEMPLATE.to_owned())
     );
-    // 显式模式且无模板 → None。
-    assert_eq!(effective_dir_template("album", false, None, None, None), None);
+    // 显式输出目录 + 无模板 → 专辑仍按默认模板建专辑子目录。
+    assert_eq!(
+        effective_dir_template("album", false, None, None, None),
+        Some(DEFAULT_DIR_TEMPLATE.to_owned())
+    );
+    // 单曲无模板 → 平铺。
+    assert_eq!(effective_dir_template("song", false, None, None, None), None);
     // 默认 music-video → None。
     assert_eq!(
         effective_dir_template("music-video", true, None, None, None),
@@ -140,7 +145,7 @@ fn track_output_dir_default_album_layout() {
         },
     )
     .unwrap();
-    assert_eq!(out, dir.join("Album Artist").join("Album"));
+    assert_eq!(out, dir.join("Album"));
 }
 
 #[test]
@@ -166,7 +171,7 @@ fn track_output_dir_explicit_no_templates_is_base() {
         },
     )
     .unwrap();
-    assert_eq!(out, dir);
+    assert_eq!(out, dir.join("Album"));
 }
 
 // ---- unique_batch_target ----

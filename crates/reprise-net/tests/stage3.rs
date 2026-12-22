@@ -377,7 +377,7 @@ fn urls_template_rendering() {
     assert_eq!(format_track_filename(&track, &options).unwrap(), "Artist - Some_ Title.mp4");
 
     let dir = format_dir_name(&track, DEFAULT_DIR_TEMPLATE, &dir_render_options()).unwrap();
-    assert_eq!(dir, "Album Artist/Album");
+    assert_eq!(dir, "Album");
     let playlist_dir = format_dir_name(
         &track,
         "playlists/{playlist}",

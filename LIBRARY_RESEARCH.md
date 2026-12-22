@@ -130,18 +130,18 @@
 
 样本：GUI/CLI 默认下载目录下的 Radiohead《The Bends》（12 首 ALAC/M4A，共 355 MB）。
 
-- **布局**：曲目直接位于下载根目录（`1-01 Planet Telex.m4a` …），无专辑子目录；同目录有外置 `cover.jpg`；无 `.lrc`。
+- **布局**：采样时曲目直接位于下载根目录（`1-01 Planet Telex.m4a` …），无专辑子目录；同目录有外置 `cover.jpg`；无 `.lrc`。（采样后已改默认布局：单曲平铺、专辑 `<下载目录>/<专辑名>/`；旧扁平目录仍需兼容。）
 - **标签**：`TrackTitle/TrackArtist/AlbumTitle/AlbumArtist/RecordingDate/Genre/Composer/TrackNumber/TrackTotal/DiscNumber/DiscTotal/Isrc/Label` 及各类 `*SortOrder` 齐全；无 MusicBrainz ID、无自定义分组键。
 - **音频属性**：44.1 kHz / 16 bit，比特率 ~0.9–1.1 Mbps；lofty 可直接读取。
 - **封面**：每曲内嵌 1.45 MB JPEG，`PictureType::Other`（非 FrontCover）；外置 `cover.jpg` 与内嵌一致。
 
 结论与设计修正：
 
-1. **扁平根目录不能做专辑兜底**：默认下载布局把多张专辑的曲目平铺在同一目录，目录名兜底仅对非根目录子目录生效；根目录直属文件缺 album 标签时归「未知专辑」。
+1. **扁平根目录不能做专辑兜底**：旧默认下载布局把多张专辑的曲目平铺在同一目录，目录名兜底仅对非根目录子目录生效；根目录直属文件缺 album 标签时归「未知专辑」。（新默认布局为专辑建 `<专辑名>/` 子目录，但旧库/扁平目录仍可能存在。）
 2. **内嵌封面提取不限定 FrontCover**：`PictureType=Other` 常见，取第一张图片即可（有 FrontCover 时优先）；按内容 hash 去重（同一专辑 12 首内嵌同一封面）。
 3. **封面直显原图**：外置存在直接用外置路径；仅内嵌时提取原始字节到 `state/library_cache/covers/<hash>.<ext>`。不生成缩略图、不引入图片缩放库。
 4. **标签归并实测命中**：`Radiohead + The Bends` 将散落在根目录的 12 曲聚合为一张专辑。无 MBID，显式分组键/MBID/目录兜底分支用 fixture 测试覆盖。
-5. **首字排序**：名称首字正/反序（拼音首字母排序键，引入 `pinyin` 前核对许可证）；手工排序作为后续第三种状态。
+5. **首字排序**：名称首字正/反序，排序键用规范化小写名称（Unicode 字典序），**不引入额外依赖**；手工排序作为后续第三种状态。
 
 ## 仍待真实验证的问题
 

@@ -312,13 +312,13 @@ pub fn effective_dir_template(
     playlist_dir_template: Option<&str>,
     playlist_name: Option<&str>,
 ) -> Option<String> {
-    if !is_default && dir_template.is_none() && playlist_dir_template.is_none() {
-        return None;
-    }
     if is_default && matches!(collection_kind, "music-video" | "music-videos") {
         return None;
     }
     if collection_kind == "playlist" {
+        if !is_default && dir_template.is_none() && playlist_dir_template.is_none() {
+            return None;
+        }
         if let Some(template) = playlist_dir_template {
             return Some(template.to_owned());
         }
@@ -335,6 +335,8 @@ pub fn effective_dir_template(
         return None;
     }
     if matches!(collection_kind, "album" | "artist") {
+        // 专辑/艺人集合默认总是建 `<输出目录>/<专辑名>/`，不受是否显式指定
+        // 输出目录影响（单曲不建子目录，保持平铺）。
         return Some(
             dir_template
                 .unwrap_or(reprise_net::urls::DEFAULT_DIR_TEMPLATE)
@@ -386,19 +388,6 @@ pub fn track_output_dir(
     collection_kind: &str,
     options: &TrackDirOptions<'_>,
 ) -> Result<PathBuf> {
-    if !options.is_default
-        && options.dir_template.is_none()
-        && options.playlist_dir_template.is_none()
-    {
-        if matches!(collection_kind, "album" | "artist")
-            && options
-                .disc_dir_template
-                .is_some_and(|template| !template.is_empty())
-        {
-            return append_disc_subdir(base, track, options.disc_dir_template);
-        }
-        return Ok(base.to_path_buf());
-    }
     if options.is_default && matches!(collection_kind, "music-video" | "music-videos") {
         return Ok(base.join("music-videos"));
     }

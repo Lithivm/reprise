@@ -30,7 +30,7 @@ use crate::sources::netease::ResolveSource;
 use crate::sources::netease::client::NeteaseClient;
 use crate::sources::netease::engine::{Engine, EngineOptions, TrackError};
 use crate::sources::netease::link::ResourceKind;
-use crate::sources::netease::models::Level;
+use crate::sources::netease::models::{CollectionKind, Level};
 use crate::sources::qobuz::{format, QobuzClient};
 use crate::sources::Source;
 
@@ -693,6 +693,12 @@ fn netease(
 
     let engine = Engine::new(client, http);
     engine.start_controller();
+    // 单曲任务默认平铺；专辑/歌单仍按专辑目录归档。
+    let dir_template = if collection.kind == CollectionKind::Song {
+        Some(String::new())
+    } else {
+        dir_template
+    };
     let opts = EngineOptions {
         level,
         out_dir,
