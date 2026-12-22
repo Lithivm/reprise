@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{Context, Div, Entity, FontWeight, Image, ObjectFit, div, img, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, Entity, FontWeight, Image, ObjectFit, StatefulInteractiveElement, div, img,
+    prelude::*, px, rgb,
+};
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumSort, AlbumSummary, LibraryConfig, LibraryDb, LibraryStats, RootInfo,
     ScanError, ScanProgress,
@@ -29,6 +32,8 @@ pub struct LibraryUiState {
     pub picking_root: bool,
     pub cover_cache: HashMap<String, Arc<Image>>,
     pub cover_failed: HashSet<String>,
+    pub expanded_track: Option<i64>,
+    pub expanded_lyrics: Option<String>,
 }
 
 impl LibraryUiState {
@@ -48,6 +53,8 @@ impl LibraryUiState {
             picking_root: false,
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
+            expanded_track: None,
+            expanded_lyrics: None,
         }
     }
 }
@@ -65,6 +72,27 @@ fn fmt_duration(ms: i64) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+fn fmt_size(bytes: i64) -> String {
+    let bytes = bytes.max(0) as f64;
+    if bytes >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", bytes / (1024.0 * 1024.0))
+    } else if bytes >= 1024.0 {
+        format!("{:.0} KB", bytes / 1024.0)
+    } else {
+        format!("{bytes:.0} B")
+    }
+}
+
+fn fmt_sample_rate(rate: u32) -> String {
+    if rate % 1000 == 0 {
+        format!("{} kHz", rate / 1000)
+    } else {
+        format!("{:.1} kHz", rate as f64 / 1000.0)
     }
 }
 
@@ -170,6 +198,8 @@ impl RepriseApp {
         if let Ok(Some(detail)) = library::album_detail(&db, key) {
             self.library.selected_album = Some(key.to_owned());
             self.library.detail = Some(detail);
+            self.library.expanded_track = None;
+            self.library.expanded_lyrics = None;
         }
         cx.notify();
     }
@@ -511,6 +541,8 @@ impl RepriseApp {
             |this, _, cx| {
                 this.library.selected_album = None;
                 this.library.detail = None;
+                this.library.expanded_track = None;
+                this.library.expanded_lyrics = None;
                 cx.notify();
             },
         );
@@ -543,17 +575,30 @@ impl RepriseApp {
                 .track_no
                 .map(|n| format!("{n:02}"))
                 .unwrap_or_else(|| "—".to_owned());
+            let expanded = self.library.expanded_track == Some(track.id);
             let row = div()
+                .id(("lib-track", track.id as u64))
                 .flex()
                 .items_center()
                 .gap_3()
                 .px(px(8.0))
                 .py(px(7.0))
+                .cursor_pointer()
                 .border_b_1()
                 .border_color(rgb(pal.border))
+                .when(expanded, |el| el.bg(rgb(pal.card_hover)))
+                .child(crate::icons::icon(
+                    if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    pal.muted,
+                    13.0,
+                ))
                 .child(
                     div()
-                        .w(px(30.0))
+                        .w(px(26.0))
                         .flex_shrink_0()
                         .text_color(rgb(pal.muted))
                         .child(number),
@@ -575,7 +620,14 @@ impl RepriseApp {
                         .text_color(rgb(pal.muted))
                         .child(fmt_duration(track.duration_ms.unwrap_or(0))),
                 );
-            rows = rows.child(row);
+            let track_id = track.id;
+            let lyrics_path = track.lyrics_path.clone();
+            rows = rows.child(widgets::click(row, cx, move |this, _, cx| {
+                this.toggle_track_expand(track_id, lyrics_path.clone(), cx);
+            }));
+            if expanded {
+                rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref()));
+            }
         }
 
         div()
@@ -588,5 +640,150 @@ impl RepriseApp {
             .p(px(24.0))
             .child(header)
             .child(widgets::scroll("library-detail-scroll").child(rows))
+    }
+
+    fn toggle_track_expand(
+        &mut self,
+        track_id: i64,
+        lyrics_path: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.expanded_track == Some(track_id) {
+            self.library.expanded_track = None;
+            self.library.expanded_lyrics = None;
+        } else {
+            self.library.expanded_track = Some(track_id);
+            self.library.expanded_lyrics = lyrics_path.and_then(|path| {
+                let bytes = std::fs::read(path).ok()?;
+                let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                let text = String::from_utf8_lossy(bytes).into_owned();
+                (!text.trim().is_empty()).then_some(text)
+            });
+        }
+        cx.notify();
+    }
+
+    fn render_track_expand(
+        &mut self,
+        track: &library::TrackRow,
+        album_cover: Option<&str>,
+    ) -> Div {
+        let pal = self.pal();
+        let cover_path = track.cover_path.as_deref().or(album_cover);
+        let cover = match self.library_cover(cover_path) {
+            Some(image) => img(image)
+                .size(px(96.0))
+                .rounded_lg()
+                .object_fit(ObjectFit::Cover)
+                .flex_shrink_0()
+                .into_any_element(),
+            None => widgets::cover(pal, "musical-note", 96.0).into_any_element(),
+        };
+        let meta_row = |label: &'static str, value: String| -> Div {
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .flex_shrink_0()
+                        .text_color(rgb(pal.muted))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(value),
+                )
+        };
+        let mut quality_parts = vec![track.format.to_uppercase()];
+        if let Some(rate) = track.sample_rate {
+            quality_parts.push(fmt_sample_rate(rate));
+        }
+        if let Some(bits) = track.bits_per_sample {
+            quality_parts.push(format!("{bits} bit"));
+        }
+        if let Some(bitrate) = track.bitrate {
+            quality_parts.push(format!("{bitrate} kbps"));
+        }
+        let mut track_pos = String::new();
+        if let Some(disc) = track.disc_no {
+            track_pos.push_str(&format!("{disc} / "));
+        }
+        track_pos.push_str(
+            &track
+                .track_no
+                .map(|n| format!("{n:02}"))
+                .unwrap_or_else(|| "—".to_owned()),
+        );
+        let mut meta = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_sm()
+            .flex_1()
+            .min_w_0()
+            .child(meta_row(self.t("lib_meta_artist"), track.artist.clone()))
+            .child(meta_row(self.t("lib_meta_album"), track.album.clone()));
+        if !track.genre.trim().is_empty() {
+            meta = meta.child(meta_row(self.t("lib_meta_genre"), track.genre.clone()));
+        }
+        if let Some(year) = track.year {
+            meta = meta.child(meta_row(self.t("lib_meta_year"), year.to_string()));
+        }
+        meta = meta
+            .child(meta_row(self.t("lib_meta_track"), track_pos))
+            .child(meta_row(self.t("lib_meta_quality"), quality_parts.join(" · ")))
+            .child(meta_row(
+                self.t("lib_meta_duration"),
+                fmt_duration(track.duration_ms.unwrap_or(0)),
+            ))
+            .child(meta_row(self.t("lib_meta_size"), fmt_size(track.file_size)));
+
+        let (lyrics_text, has_lyrics) = match self.library.expanded_lyrics.clone() {
+            Some(text) => (text, true),
+            None => (self.t("lib_no_lyrics").to_owned(), false),
+        };
+        let mut lyrics = div()
+            .id(("lib-lyrics", track.id as u64))
+            .h(px(200.0))
+            .w(px(340.0))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .text_sm()
+            .whitespace_normal()
+            .child(lyrics_text);
+        if !has_lyrics {
+            lyrics = lyrics.text_color(rgb(pal.muted));
+        }
+        let lyrics_col = div()
+            .flex()
+            .flex_shrink_0()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.t("lib_lyrics")),
+            )
+            .child(lyrics);
+
+        div()
+            .flex()
+            .items_start()
+            .gap_4()
+            .p(px(12.0))
+            .mb(px(4.0))
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(pal.border))
+            .bg(rgb(pal.card))
+            .child(cover)
+            .child(meta)
+            .child(lyrics_col)
     }
 }

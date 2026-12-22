@@ -28,6 +28,8 @@ pub enum AlbumSort {
 pub struct TrackRow {
     pub id: i64,
     pub album_key: String,
+    pub path: String,
+    pub file_size: i64,
     pub title: String,
     pub artist: String,
     pub album_artist: String,
@@ -35,6 +37,7 @@ pub struct TrackRow {
     pub disc_no: Option<u32>,
     pub track_no: Option<u32>,
     pub year: Option<i32>,
+    pub genre: String,
     pub duration_ms: Option<i64>,
     pub format: String,
     pub bitrate: Option<u32>,
@@ -153,28 +156,31 @@ pub fn list_albums(
     Ok(sort_albums(rows, sort))
 }
 
-const TRACK_COLUMNS: &str = "t.id, t.album_key, t.title, t.artist, t.album_artist, t.album, \
-     t.disc_no, t.track_no, t.year, t.duration_ms, t.format, t.bitrate, t.sample_rate, \
-     t.bits_per_sample, t.cover_path, t.lyrics_path";
+const TRACK_COLUMNS: &str = "t.id, t.album_key, t.path, t.file_size, t.title, t.artist, \
+     t.album_artist, t.album, t.disc_no, t.track_no, t.year, t.genre, t.duration_ms, \
+     t.format, t.bitrate, t.sample_rate, t.bits_per_sample, t.cover_path, t.lyrics_path";
 
 fn track_from_row(row: &Row<'_>) -> rusqlite::Result<TrackRow> {
     Ok(TrackRow {
         id: row.get(0)?,
         album_key: row.get(1)?,
-        title: row.get(2)?,
-        artist: row.get(3)?,
-        album_artist: row.get(4)?,
-        album: row.get(5)?,
-        disc_no: row.get(6)?,
-        track_no: row.get(7)?,
-        year: row.get(8)?,
-        duration_ms: row.get(9)?,
-        format: row.get(10)?,
-        bitrate: row.get(11)?,
-        sample_rate: row.get(12)?,
-        bits_per_sample: row.get(13)?,
-        cover_path: row.get(14)?,
-        lyrics_path: row.get(15)?,
+        path: row.get(2)?,
+        file_size: row.get(3)?,
+        title: row.get(4)?,
+        artist: row.get(5)?,
+        album_artist: row.get(6)?,
+        album: row.get(7)?,
+        disc_no: row.get(8)?,
+        track_no: row.get(9)?,
+        year: row.get(10)?,
+        genre: row.get(11)?,
+        duration_ms: row.get(12)?,
+        format: row.get(13)?,
+        bitrate: row.get(14)?,
+        sample_rate: row.get(15)?,
+        bits_per_sample: row.get(16)?,
+        cover_path: row.get(17)?,
+        lyrics_path: row.get(18)?,
     })
 }
 
