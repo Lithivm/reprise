@@ -302,6 +302,14 @@ pub enum UiEvent {
     LibraryEditDone {
         result: Result<(), String>,
     },
+    /// 资料库响度扫描进度（"已处理/总数 曲名"）。
+    LibraryLoudnessProgress(String),
+    /// 资料库响度扫描完成。
+    LibraryLoudnessDone {
+        album_key: String,
+        tracks: Vec<(String, String)>,
+        result: Result<reprise_runtime::library::AlbumLoudness, String>,
+    },
     AppleOtpRequired,
     AppleReauthDone,
     DeviceSlotsLoaded(Result<view_devices::AppleDeviceSlots, String>),
@@ -578,6 +586,7 @@ impl RepriseApp {
             || self.qr_polling
             || self.picking_dir
             || self.library.scanning
+            || self.library.loudness_scanning
             || self.library.picking_root
             || self.devices.loading
             || self.devices.unbinding
@@ -1107,6 +1116,30 @@ impl RepriseApp {
                 self.library.edit_modal = None;
                 self.library.hovered_cover = None;
                 self.library_reload(cx);
+            }
+            UiEvent::LibraryLoudnessProgress(text) => {
+                self.library.loudness_progress = Some(text);
+            }
+            UiEvent::LibraryLoudnessDone {
+                album_key,
+                tracks,
+                result,
+            } => {
+                self.library.loudness_scanning = false;
+                self.library.loudness_progress = None;
+                match result {
+                    Ok(result) if result.cancelled => {}
+                    Ok(result) => {
+                        self.library.loudness_modal = Some(view_library::LoudnessModal {
+                            album_key,
+                            tracks,
+                            result,
+                            reference_lufs: self.settings.replaygain_target_lufs,
+                            oversample: self.settings.replaygain_true_peak_oversample,
+                        });
+                    }
+                    Err(error) => self.toast_error(self.t("loudness_failed"), error),
+                }
             }
             UiEvent::LibraryRootPicked(path) => {
                 self.library.picking_root = false;
@@ -1746,6 +1779,9 @@ impl Render for RepriseApp {
             root = root.child(self.render_modal(cx));
         }
         if let Some(modal) = self.render_library_edit_modal(cx) {
+            root = root.child(modal);
+        }
+        if let Some(modal) = self.render_loudness_modal(cx) {
             root = root.child(modal);
         }
         if self.acct.apple_otp_open {

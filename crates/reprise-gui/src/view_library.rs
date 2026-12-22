@@ -10,8 +10,8 @@ use gpui::{
     relative, rgb, rgba,
 };
 use reprise_runtime::library::{
-    self, AlbumDetail, AlbumSort, AlbumSummary, EditableTags, LibraryConfig, LibraryDb,
-    LibraryStats, RootInfo, ScanError, ScanProgress,
+    self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
+    LibraryDb, LibraryStats, ReplayGainTags, RootInfo, ScanError, ScanProgress,
 };
 
 use crate::search_input::TextInput;
@@ -36,6 +36,18 @@ pub struct LibraryUiState {
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
     pub hovered_cover: Option<String>,
+    pub loudness_scanning: bool,
+    pub loudness_progress: Option<String>,
+    pub loudness_modal: Option<LoudnessModal>,
+}
+
+#[derive(Clone)]
+pub struct LoudnessModal {
+    pub album_key: String,
+    pub tracks: Vec<(String, String)>,
+    pub result: AlbumLoudness,
+    pub reference_lufs: f64,
+    pub oversample: u32,
 }
 
 #[derive(Clone)]
@@ -126,6 +138,9 @@ impl LibraryUiState {
             album_menu_open: false,
             edit_modal: None,
             hovered_cover: None,
+            loudness_scanning: false,
+            loudness_progress: None,
+            loudness_modal: None,
         }
     }
 }
@@ -695,6 +710,381 @@ impl RepriseApp {
         Some(overlay)
     }
 
+    fn start_loudness_scan(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) {
+        let album_key = detail.album.key.clone();
+        let tracks: Vec<(String, String)> = detail
+            .tracks
+            .iter()
+            .map(|t| (t.path.clone(), t.title.clone()))
+            .collect();
+        self.begin_loudness_scan(album_key, tracks, cx);
+    }
+
+    fn begin_loudness_scan(
+        &mut self,
+        album_key: String,
+        tracks: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.loudness_scanning || tracks.is_empty() {
+            return;
+        }
+        self.library.album_menu_open = false;
+        self.library.loudness_modal = None;
+        self.library.loudness_scanning = true;
+        self.library.loudness_progress = Some(format!("0/{}", tracks.len()));
+        let oversample = self.settings.replaygain_true_peak_oversample;
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress = move |index: usize, total: usize, title: &str| {
+                let _ = progress_tx.send(crate::UiEvent::LibraryLoudnessProgress(format!(
+                    "{index}/{total} {title}"
+                )));
+            };
+            let result = library::loudness::measure_album(
+                &tracks,
+                oversample,
+                None,
+                Some(&progress),
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(crate::UiEvent::LibraryLoudnessDone {
+                album_key,
+                tracks,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn select_loudness_reference(&mut self, _id: &str, key: &str) {
+        let Some((_, _, lufs)) = library::loudness::REFERENCE_PRESETS
+            .iter()
+            .find(|(preset, _, _)| *preset == key)
+        else {
+            return;
+        };
+        self.settings.replaygain_target_lufs = *lufs;
+        if let Some(modal) = self.library.loudness_modal.as_mut() {
+            modal.reference_lufs = *lufs;
+        }
+        let _ = self
+            .settings
+            .save(Path::new(crate::settings::CONFIG_PATH));
+    }
+
+    fn apply_loudness_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.library.loudness_modal.clone() else {
+            return;
+        };
+        let Some(album_lufs) = modal.result.integrated_lufs else {
+            self.toast_error(
+                self.t("loudness_failed"),
+                "no measurable tracks".to_owned(),
+            );
+            return;
+        };
+        let reference = modal.reference_lufs;
+        let album_gain = library::gain_db(reference, album_lufs);
+        let album_peak = modal
+            .result
+            .true_peak_dbfs
+            .map(library::loudness::db_to_linear);
+        let mut jobs: Vec<(String, ReplayGainTags)> = Vec::new();
+        for track in &modal.result.tracks {
+            let Some(lufs) = track.integrated_lufs else {
+                continue;
+            };
+            let Some(peak_db) = track.true_peak_dbfs.or(track.sample_peak_dbfs) else {
+                continue;
+            };
+            jobs.push((
+                track.path.clone(),
+                ReplayGainTags {
+                    track_gain_db: library::gain_db(reference, lufs),
+                    track_peak: library::loudness::db_to_linear(peak_db),
+                    album_gain_db: Some(album_gain),
+                    album_peak: album_peak,
+                },
+            ));
+        }
+        if jobs.is_empty() {
+            self.toast_error(
+                self.t("loudness_failed"),
+                "no measurable tracks".to_owned(),
+            );
+            return;
+        }
+        self.library.loudness_modal = None;
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let mut failures: Vec<String> = Vec::new();
+                for (path, tags) in &jobs {
+                    if let Err(error) = library::write_replaygain_tags(Path::new(path), tags) {
+                        failures.push(format!("{path}: {error}"));
+                    }
+                }
+                if let Some(first) = failures.first() {
+                    return Err(if failures.len() > 1 {
+                        format!("{first} (+{})", failures.len() - 1)
+                    } else {
+                        first.clone()
+                    });
+                }
+                rescan_roots()
+            })();
+            let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
+        });
+        cx.notify();
+    }
+
+    pub fn render_loudness_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let pal = self.pal();
+        let modal = self.library.loudness_modal.clone()?;
+        let valid_tracks = modal
+            .result
+            .tracks
+            .iter()
+            .filter(|t| t.integrated_lufs.is_some())
+            .count();
+        let current_preset = library::loudness::REFERENCE_PRESETS
+            .iter()
+            .find(|(_, _, lufs)| (*lufs - modal.reference_lufs).abs() < 0.001)
+            .map(|(key, _, _)| *key)
+            .unwrap_or("replaygain");
+        let options: Vec<(&'static str, String)> = library::loudness::REFERENCE_PRESETS
+            .iter()
+            .map(|(key, label, _)| (*key, (*label).to_owned()))
+            .collect();
+        let reference_drop = widgets::dropdown(
+            cx,
+            pal,
+            "loudness-ref",
+            current_preset,
+            options,
+            Self::select_loudness_reference,
+        );
+        let mut oversample_chips = div().flex().items_center().gap_1();
+        for factor in library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES {
+            let album_key = modal.album_key.clone();
+            let tracks = modal.tracks.clone();
+            oversample_chips = oversample_chips.child(widgets::chip(
+                ("loudness-oversample", *factor as u32),
+                format!("x{factor}"),
+                modal.oversample == *factor,
+                pal,
+                cx,
+                move |this, _, cx| {
+                    this.settings.replaygain_true_peak_oversample = *factor;
+                    let _ = this
+                        .settings
+                        .save(Path::new(crate::settings::CONFIG_PATH));
+                    this.begin_loudness_scan(album_key.clone(), tracks.clone(), cx);
+                },
+            ));
+        }
+        let options_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("loudness_reference")),
+                    )
+                    .child(reference_drop),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("loudness_oversample")),
+                    )
+                    .child(oversample_chips),
+            );
+        let mut summary_parts: Vec<String> = Vec::new();
+        let mut clip_warning = false;
+        if let Some(lufs) = modal.result.integrated_lufs {
+            let gain = library::gain_db(modal.reference_lufs, lufs);
+            summary_parts.push(format!("{} {lufs:.2} LUFS", self.t("loudness_album_summary")));
+            summary_parts.push(format!("{gain:+.2} dB"));
+            if let Some(tp) = modal.result.true_peak_dbfs {
+                summary_parts.push(format!("TP {tp:.2} dBFS"));
+                if library::loudness::db_to_linear(tp) * 10.0f64.powf(gain / 20.0) > 1.0 {
+                    clip_warning = true;
+                }
+            }
+        }
+        let mut summary = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(summary_parts.join(" · "));
+        if clip_warning {
+            summary = summary.child(widgets::badge(
+                pal.danger_bg,
+                pal.danger,
+                self.t("loudness_clip_warning"),
+            ));
+        }
+
+        let header_row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_size(px(12.0))
+            .text_color(rgb(pal.muted))
+            .child(div().flex_1().child(self.t("loudness_track")))
+            .child(div().w(px(110.0)).child(format!("{} (LUFS)", self.t("loudness_lufs"))))
+            .child(div().w(px(90.0)).child(self.t("loudness_gain")))
+            .child(div().w(px(110.0)).child(self.t("loudness_true_peak")));
+        let mut rows = div().flex().flex_col().gap_1();
+        for track in &modal.result.tracks {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_sm()
+                .py(px(3.0))
+                .child(div().flex_1().min_w_0().truncate().child(track.title.clone()));
+            if let Some(error) = &track.error {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(pal.danger))
+                        .child(error.clone()),
+                );
+            } else {
+                let lufs_text = track
+                    .integrated_lufs
+                    .map(|v| format!("{v:.2}"))
+                    .unwrap_or_else(|| "—".to_owned());
+                let gain_text = track
+                    .integrated_lufs
+                    .map(|v| format!("{:+.2} dB", library::gain_db(modal.reference_lufs, v)))
+                    .unwrap_or_else(|| "—".to_owned());
+                let tp_text = track
+                    .true_peak_dbfs
+                    .map(|v| format!("{v:.2} dBFS"))
+                    .unwrap_or_else(|| "—".to_owned());
+                row = row
+                    .child(div().w(px(110.0)).child(lufs_text))
+                    .child(div().w(px(90.0)).child(gain_text))
+                    .child(div().w(px(110.0)).child(tp_text));
+            }
+            rows = rows.child(row);
+        }
+        let body = div()
+            .id("loudness-body")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(summary)
+            .child(header_row)
+            .child(rows);
+        let apply = widgets::text_button(
+            ("loudness-apply", 0u32),
+            Some("check"),
+            self.t("loudness_apply"),
+            pal,
+            widgets::ButtonKind::Primary,
+            valid_tracks == 0,
+            cx,
+            |this, _, cx| this.apply_loudness_modal(cx),
+        );
+        let cancel = widgets::text_button(
+            ("loudness-cancel", 0u32),
+            None,
+            self.t("cancel"),
+            pal,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| {
+                this.library.loudness_modal = None;
+                cx.notify();
+            },
+        );
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(760.0))
+            .max_h(relative(0.85))
+            .min_h_0()
+            .gap_4()
+            .p(px(20.0))
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(pal.border))
+            .bg(rgb(pal.card))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.t("loudness_title")),
+                    ),
+            )
+            .child(options_row)
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(cancel)
+                    .child(apply),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .bg(rgba(pal.overlay))
+                .occlude()
+                .track_focus(&self.modal_focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.library.loudness_modal = None;
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(widgets::swallow(panel)),
+        )
+    }
+
     pub fn view_library(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
@@ -722,6 +1112,12 @@ impl RepriseApp {
                 self.t("lib_scanning"),
                 progress.processed + progress.skipped,
                 progress.discovered
+            )
+        } else if self.library.loudness_scanning {
+            format!(
+                "{} {}",
+                self.t("loudness_scanning"),
+                self.library.loudness_progress.clone().unwrap_or_default()
             )
         } else if !self.library.errors.is_empty() {
             format!("{}: {}", self.t("lib_errors"), self.library.errors.len())
@@ -1185,6 +1581,15 @@ impl RepriseApp {
         let menu = if self.library.album_menu_open {
             let delete_detail = detail.clone();
             let location_path = detail.tracks.first().map(|t| t.path.clone());
+            let loudness_detail = detail.clone();
+            let loudness_item = album_menu_item(
+                ("lib-menu-loudness", 0u32),
+                "signal",
+                self.t("loudness_scan"),
+                pal,
+                cx,
+                move |this, _, cx| this.start_loudness_scan(&loudness_detail, cx),
+            );
             let delete_item = album_menu_item(
                 ("lib-menu-delete", 0u32),
                 "trash",
@@ -1220,6 +1625,7 @@ impl RepriseApp {
                             .p(px(4.0))
                             .gap_1()
                             .min_w(px(190.0))
+                            .child(loudness_item)
                             .child(delete_item)
                             .child(open_item),
                     ),

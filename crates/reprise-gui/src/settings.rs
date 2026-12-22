@@ -19,7 +19,7 @@ pub fn resolve_out_dir(raw: &str) -> String {
     base.join(path).display().to_string()
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct Settings {
     pub theme: String,
     pub theme_family: String,
@@ -43,6 +43,16 @@ pub struct Settings {
     pub search_filter: String,
     /// 网易云取流源：auto（未登录走 GD Studio，已登录走官方）| official | gd。
     pub netease_source: String,
+    /// 响度扫描参考目标（LUFS，默认 ReplayGain 2.0 的 -18）。
+    pub replaygain_target_lufs: f64,
+    /// 响度扫描 True Peak 过采样倍数（1/2/4/8）。
+    pub replaygain_true_peak_oversample: u32,
+    /// 播放时是否应用增益：off | track | album（等播放器接入）。
+    pub replaygain_mode: String,
+    /// 播放增益前级偏移（dB）。
+    pub replaygain_preamp_db: f64,
+    /// 播放时按峰值防削波。
+    pub replaygain_prevent_clipping: bool,
 }
 
 impl Default for Settings {
@@ -66,6 +76,11 @@ impl Default for Settings {
             search_sources: [true; 3],
             search_filter: "all".into(),
             netease_source: "auto".into(),
+            replaygain_target_lufs: -18.0,
+            replaygain_true_peak_oversample: 4,
+            replaygain_mode: "off".into(),
+            replaygain_preamp_db: 0.0,
+            replaygain_prevent_clipping: true,
         }
     }
 }
@@ -80,6 +95,13 @@ fn str_val(table: &toml::Table, key: &str, fallback: &str) -> String {
 
 fn bool_val(table: &toml::Table, key: &str, fallback: bool) -> bool {
     table.get(key).and_then(|v| v.as_bool()).unwrap_or(fallback)
+}
+
+fn float_val(table: &toml::Table, key: &str, fallback: f64) -> f64 {
+    table
+        .get(key)
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .unwrap_or(fallback)
 }
 
 fn num_val(table: &toml::Table, key: &str, fallback: u32) -> u32 {
@@ -152,6 +174,25 @@ impl Settings {
                 "official" | "gd" | "auto" => netease_source,
                 _ => "auto".into(),
             };
+            s.replaygain_target_lufs =
+                float_val(gui, "replaygain_target_lufs", s.replaygain_target_lufs);
+            s.replaygain_true_peak_oversample = num_val(
+                gui,
+                "replaygain_true_peak_oversample",
+                s.replaygain_true_peak_oversample,
+            );
+            let rg_mode = str_val(gui, "replaygain_mode", &s.replaygain_mode);
+            s.replaygain_mode = match rg_mode.as_str() {
+                "off" | "track" | "album" => rg_mode,
+                _ => "off".into(),
+            };
+            s.replaygain_preamp_db =
+                float_val(gui, "replaygain_preamp_db", s.replaygain_preamp_db);
+            s.replaygain_prevent_clipping = bool_val(
+                gui,
+                "replaygain_prevent_clipping",
+                s.replaygain_prevent_clipping,
+            );
         }
         s.out_dir = resolve_out_dir(&s.out_dir);
         s
@@ -247,6 +288,26 @@ impl Settings {
         gui.insert(
             "netease_source".into(),
             toml::Value::String(self.netease_source.clone()),
+        );
+        gui.insert(
+            "replaygain_target_lufs".into(),
+            toml::Value::Float(self.replaygain_target_lufs),
+        );
+        gui.insert(
+            "replaygain_true_peak_oversample".into(),
+            toml::Value::Integer(self.replaygain_true_peak_oversample as i64),
+        );
+        gui.insert(
+            "replaygain_mode".into(),
+            toml::Value::String(self.replaygain_mode.clone()),
+        );
+        gui.insert(
+            "replaygain_preamp_db".into(),
+            toml::Value::Float(self.replaygain_preamp_db),
+        );
+        gui.insert(
+            "replaygain_prevent_clipping".into(),
+            toml::Value::Boolean(self.replaygain_prevent_clipping),
         );
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
         gui.insert(

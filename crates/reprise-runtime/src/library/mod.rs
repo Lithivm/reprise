@@ -7,13 +7,18 @@ pub mod config;
 pub mod cover;
 pub mod db;
 pub mod edit;
+pub mod loudness;
 pub mod metadata;
 pub mod query;
 pub mod scan;
 
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
-pub use edit::{read_editable, write_album_cover, write_track_cover, write_track_tags, EditableTags};
+pub use edit::{
+    read_editable, write_album_cover, write_replaygain_tags, write_track_cover, write_track_tags,
+    EditableTags, ReplayGainTags,
+};
+pub use loudness::{gain_db, measure_album, AlbumLoudness, TrackLoudness};
 pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};
 pub use query::{
     album_detail, list_albums, list_roots, search, stats, AlbumDetail, AlbumSort, AlbumSummary,

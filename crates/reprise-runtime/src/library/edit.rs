@@ -144,6 +144,40 @@ pub fn write_track_tags(path: &Path, tags: &EditableTags) -> Result<()> {
     write_tags_atomic(path, tags)
 }
 
+/// 写回 ReplayGain 四件套标签（保留其它标签/封面不变）。
+pub struct ReplayGainTags {
+    pub track_gain_db: f64,
+    pub track_peak: f64,
+    pub album_gain_db: Option<f64>,
+    pub album_peak: Option<f64>,
+}
+
+pub fn write_replaygain_tags(path: &Path, tags: &ReplayGainTags) -> Result<()> {
+    edit_file_atomic(path, |tag| {
+        tag.insert_text(
+            ItemKey::ReplayGainTrackGain,
+            format!("{:+.2} dB", tags.track_gain_db),
+        );
+        tag.insert_text(
+            ItemKey::ReplayGainTrackPeak,
+            format!("{:.6}", tags.track_peak),
+        );
+        match tags.album_gain_db {
+            Some(gain) => {
+                tag.insert_text(ItemKey::ReplayGainAlbumGain, format!("{gain:+.2} dB"));
+            }
+            None => tag.remove_key(ItemKey::ReplayGainAlbumGain),
+        }
+        match tags.album_peak {
+            Some(peak) => {
+                tag.insert_text(ItemKey::ReplayGainAlbumPeak, format!("{peak:.6}"));
+            }
+            None => tag.remove_key(ItemKey::ReplayGainAlbumPeak),
+        }
+        Ok(())
+    })
+}
+
 fn picture_mime(ext: &str) -> lofty::picture::MimeType {
     use lofty::picture::MimeType;
     match ext {
@@ -309,6 +343,40 @@ mod tests {
         assert!(write_track_cover(&path, b"not an image").is_err());
         let tagged = lofty::read_from_path(&path).unwrap();
         assert_eq!(tagged.primary_tag().unwrap().pictures()[0].data(), jpg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replaygain_tags_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "reprise-library-rg-tags-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("track.wav");
+        write_wav(&path);
+        let tags = ReplayGainTags {
+            track_gain_db: -7.25,
+            track_peak: 0.987654,
+            album_gain_db: Some(-7.76),
+            album_peak: Some(1.000000),
+        };
+        write_replaygain_tags(&path, &tags).unwrap();
+        let tagged = lofty::read_from_path(&path).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(
+            tag.get_string(ItemKey::ReplayGainTrackGain),
+            Some("-7.25 dB")
+        );
+        assert_eq!(
+            tag.get_string(ItemKey::ReplayGainTrackPeak),
+            Some("0.987654")
+        );
+        assert_eq!(
+            tag.get_string(ItemKey::ReplayGainAlbumGain),
+            Some("-7.76 dB")
+        );
+        assert_eq!(tag.get_string(ItemKey::ReplayGainAlbumPeak), Some("1.000000"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -189,8 +189,13 @@ CLI 设计原则（先定接口再实现）：
 - [x] **L2 元数据/封面编辑**（部分收尾）
   - 已做：单曲元数据双列编辑弹窗（内嵌写回、原子替换、失败不变原文件）；封面悬浮编辑（单曲/专辑，内嵌+外置替换）；专辑菜单（删除=移入回收站并清理封面/歌词侧车/空目录、打开文件位置）；后台增量重扫刷新索引；曲目展开元数据展示
   - 滞后：冲突检测、备份、局部刷新（用户确认当前全局重扫足够）；歌词编辑/展示暂不做；专辑级元数据编辑已移除
-- [ ] **L3 响度测量与写入**（评估完成，见 `LOUDNESS_RESEARCH.md`，待确认决策）
-  - 推荐选型：`symphonia`（按需 feature）+ `ebur128`（纯 Rust/MIT）；ReplayGain 四件套写标签（-18 LUFS 参考）+ 可选 R128；track + album 两套值、true peak、削波提示；DB 缓存测量值；播放端设置（off/track/album + preamp + 防削波，先落设置待播放器接入）；进度/取消/单文件失败隔离；EBU 向量离线 fixture 对照
+- [x] **L3 响度测量与写入**（主体完成，见 `LOUDNESS_RESEARCH.md`）
+  - 选型：`symphonia`（all features，纯 Rust/MPL-2.0）+ `ebur128`（MIT）+ 自研多相插值 True Peak（倍数 1/2/4/8 可编辑，48-tap 窗 sinc）；真实 M4A/ALAC 专辑验证可解码测量（12 首 ≈45s @x4 release）
+  - 测量：每曲 EBU R128 集成响度 + LRA + True Peak；专辑用多实例门限聚合（`loudness_global_multiple`）与最大峰值
+  - 写入：ReplayGain 四件套（`REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK`，原子替换、失败隔离）；参考响度预设（ReplayGain -18 / EBU -23 / Streaming -14 / Apple -16，可切换并持久化 `[gui].replaygain_target_lufs`）；`replaygain_true_peak_oversample` 可编辑并持久化
+  - GUI：专辑菜单「增益扫描」→ 后台测量（工具栏进度）→ 结果弹窗（左曲名右 LUFS/增益/True Peak + 专辑汇总 + 削波提示）→ 应用/取消；参考响度与过采样在弹窗内调整
+  - 播放端配置已落 `[gui]`：`replaygain_mode`(off/track/album)、`replaygain_preamp_db`、`replaygain_prevent_clipping`（待播放器接入；设置页 UI 后续随播放器补）
+  - 未做/后续：R128 标签可选写入、设置页可视化、扫描性能优化、`replaygain_reference_loudness` 标签
 - [ ] **L4 后续**（不进首期）：文件监听、重命名/移动识别、重复检测、全文检索、批量编辑、播放归一化
 
 **待调研**：
