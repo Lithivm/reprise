@@ -1,0 +1,467 @@
+//! 资料库查询 API（L1e）：专辑墙列表与排序、专辑详情、搜索、统计、根状态。
+//!
+//! 只返回可见曲目/专辑：`missing_since IS NULL` 且所在根目录在线。
+
+use reprise_net::error::{Error, Result};
+use rusqlite::{params, Row};
+
+use super::db::LibraryDb;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSummary {
+    pub key: String,
+    pub title: String,
+    pub album_artist: String,
+    pub year: Option<i32>,
+    pub cover_path: Option<String>,
+    pub track_count: u32,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumSort {
+    TitleAsc,
+    TitleDesc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackRow {
+    pub id: i64,
+    pub album_key: String,
+    pub title: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub disc_no: Option<u32>,
+    pub track_no: Option<u32>,
+    pub year: Option<i32>,
+    pub duration_ms: Option<i64>,
+    pub format: String,
+    pub bitrate: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub bits_per_sample: Option<u32>,
+    pub cover_path: Option<String>,
+    pub lyrics_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumDetail {
+    pub album: AlbumSummary,
+    pub tracks: Vec<TrackRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    pub albums: Vec<AlbumSummary>,
+    pub tracks: Vec<TrackRow>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LibraryStats {
+    pub albums: u32,
+    pub tracks: u32,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootInfo {
+    pub path: String,
+    pub offline: bool,
+    pub last_scan_at: Option<i64>,
+}
+
+fn sql_err(context: &str, error: rusqlite::Error) -> Error {
+    Error::new(format!("library query {context}: {error}"))
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn album_from_row(row: &Row<'_>) -> rusqlite::Result<(AlbumSummary, String, String)> {
+    let album = AlbumSummary {
+        key: row.get(0)?,
+        title: row.get(1)?,
+        album_artist: row.get(2)?,
+        year: row.get(3)?,
+        cover_path: row.get(4)?,
+        track_count: row.get(5)?,
+        duration_ms: row.get(6)?,
+    };
+    let sort_title: String = row.get(7)?;
+    let sort_artist: String = row.get(8)?;
+    Ok((album, sort_title, sort_artist))
+}
+
+const ALBUM_COLUMNS: &str =
+    "album_key, title, album_artist, year, cover_path, track_count, duration_ms, sort_title, sort_artist";
+
+fn sort_albums(
+    mut rows: Vec<(AlbumSummary, String, String)>,
+    sort: AlbumSort,
+) -> Vec<AlbumSummary> {
+    rows.sort_by(|(a, a_title, a_artist), (b, b_title, b_artist)| {
+        let ord = (a_title.as_str(), a_artist.as_str(), a.key.as_str()).cmp(&(
+            b_title.as_str(),
+            b_artist.as_str(),
+            b.key.as_str(),
+        ));
+        match sort {
+            AlbumSort::TitleAsc => ord,
+            AlbumSort::TitleDesc => ord.reverse(),
+        }
+    });
+    rows.into_iter().map(|(album, _, _)| album).collect()
+}
+
+fn matches_ci(haystack: &str, needle_lower: &str) -> bool {
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+/// 专辑墙列表：可按标题/艺人子串过滤，首字正/反序。
+pub fn list_albums(
+    db: &LibraryDb,
+    sort: AlbumSort,
+    query: Option<&str>,
+) -> Result<Vec<AlbumSummary>> {
+    let mut rows = {
+        let sql = format!("SELECT {ALBUM_COLUMNS} FROM albums");
+        let mut stmt = db
+            .conn()
+            .prepare(&sql)
+            .map_err(|e| sql_err("prepare albums", e))?;
+        let mapped = stmt
+            .query_map([], album_from_row)
+            .map_err(|e| sql_err("query albums", e))?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row.map_err(|e| sql_err("read album", e))?);
+        }
+        out
+    };
+    if let Some(query) = query {
+        let needle = query.trim().to_lowercase();
+        if !needle.is_empty() {
+            rows.retain(|(album, _, _)| {
+                matches_ci(&album.title, &needle) || matches_ci(&album.album_artist, &needle)
+            });
+        }
+    }
+    Ok(sort_albums(rows, sort))
+}
+
+const TRACK_COLUMNS: &str = "t.id, t.album_key, t.title, t.artist, t.album_artist, t.album, \
+     t.disc_no, t.track_no, t.year, t.duration_ms, t.format, t.bitrate, t.sample_rate, \
+     t.bits_per_sample, t.cover_path, t.lyrics_path";
+
+fn track_from_row(row: &Row<'_>) -> rusqlite::Result<TrackRow> {
+    Ok(TrackRow {
+        id: row.get(0)?,
+        album_key: row.get(1)?,
+        title: row.get(2)?,
+        artist: row.get(3)?,
+        album_artist: row.get(4)?,
+        album: row.get(5)?,
+        disc_no: row.get(6)?,
+        track_no: row.get(7)?,
+        year: row.get(8)?,
+        duration_ms: row.get(9)?,
+        format: row.get(10)?,
+        bitrate: row.get(11)?,
+        sample_rate: row.get(12)?,
+        bits_per_sample: row.get(13)?,
+        cover_path: row.get(14)?,
+        lyrics_path: row.get(15)?,
+    })
+}
+
+/// 专辑详情与可见曲目（按碟号、曲目号、标题排序）。
+pub fn album_detail(db: &LibraryDb, album_key: &str) -> Result<Option<AlbumDetail>> {
+    let album = {
+        let sql = format!("SELECT {ALBUM_COLUMNS} FROM albums WHERE album_key = ?1");
+        let mut stmt = db
+            .conn()
+            .prepare(&sql)
+            .map_err(|e| sql_err("prepare album detail", e))?;
+        let mut mapped = stmt
+            .query_map(params![album_key], album_from_row)
+            .map_err(|e| sql_err("query album detail", e))?;
+        match mapped.next() {
+            Some(row) => Some(row.map_err(|e| sql_err("read album detail", e))?.0),
+            None => None,
+        }
+    };
+    let Some(album) = album else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT {TRACK_COLUMNS}
+         FROM tracks t
+         LEFT JOIN library_roots r ON r.path = t.root
+         WHERE t.album_key = ?1 AND t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0
+         ORDER BY COALESCE(t.disc_no, 1),
+                  CASE WHEN t.track_no IS NULL THEN 1 ELSE 0 END,
+                  COALESCE(t.track_no, 0),
+                  t.title COLLATE NOCASE"
+    );
+    let mut stmt = db
+        .conn()
+        .prepare(&sql)
+        .map_err(|e| sql_err("prepare album tracks", e))?;
+    let mapped = stmt
+        .query_map(params![album_key], track_from_row)
+        .map_err(|e| sql_err("query album tracks", e))?;
+    let mut tracks = Vec::new();
+    for row in mapped {
+        tracks.push(row.map_err(|e| sql_err("read album track", e))?);
+    }
+    Ok(Some(AlbumDetail { album, tracks }))
+}
+
+/// 跨专辑搜索（标题/艺人/专辑子串，ASCII 大小写不敏感）。
+pub fn search(db: &LibraryDb, query: &str) -> Result<SearchResults> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Ok(SearchResults::default());
+    }
+    let pattern = format!("%{}%", escape_like(needle));
+
+    let albums = {
+        let sql = format!(
+            "SELECT {ALBUM_COLUMNS} FROM albums
+             WHERE title LIKE ?1 ESCAPE '\\' OR album_artist LIKE ?1 ESCAPE '\\'"
+        );
+        let mut stmt = db
+            .conn()
+            .prepare(&sql)
+            .map_err(|e| sql_err("prepare album search", e))?;
+        let mapped = stmt
+            .query_map(params![pattern], album_from_row)
+            .map_err(|e| sql_err("query album search", e))?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            rows.push(row.map_err(|e| sql_err("read album search", e))?);
+        }
+        sort_albums(rows, AlbumSort::TitleAsc)
+    };
+
+    let tracks = {
+        let sql = format!(
+            "SELECT {TRACK_COLUMNS}
+             FROM tracks t
+             LEFT JOIN library_roots r ON r.path = t.root
+             WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0
+               AND (t.title LIKE ?1 ESCAPE '\\'
+                    OR t.artist LIKE ?1 ESCAPE '\\'
+                    OR t.album LIKE ?1 ESCAPE '\\')
+             ORDER BY t.title COLLATE NOCASE
+             LIMIT 200"
+        );
+        let mut stmt = db
+            .conn()
+            .prepare(&sql)
+            .map_err(|e| sql_err("prepare track search", e))?;
+        let mapped = stmt
+            .query_map(params![pattern], track_from_row)
+            .map_err(|e| sql_err("query track search", e))?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row.map_err(|e| sql_err("read track search", e))?);
+        }
+        out
+    };
+
+    Ok(SearchResults { albums, tracks })
+}
+
+/// 可见曲目/专辑统计。
+pub fn stats(db: &LibraryDb) -> Result<LibraryStats> {
+    let albums: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))
+        .map_err(|e| sql_err("count albums", e))?;
+    let (tracks, duration_ms): (i64, i64) = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(t.duration_ms), 0)
+             FROM tracks t
+             LEFT JOIN library_roots r ON r.path = t.root
+             WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| sql_err("count tracks", e))?;
+    Ok(LibraryStats {
+        albums: albums as u32,
+        tracks: tracks as u32,
+        duration_ms,
+    })
+}
+
+/// 根目录状态列表（按路径排序）。
+pub fn list_roots(db: &LibraryDb) -> Result<Vec<RootInfo>> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT path, offline, last_scan_at FROM library_roots ORDER BY path")
+        .map_err(|e| sql_err("prepare roots", e))?;
+    let mapped = stmt
+        .query_map([], |row| {
+            Ok(RootInfo {
+                path: row.get(0)?,
+                offline: row.get::<_, i64>(1)? != 0,
+                last_scan_at: row.get(2)?,
+            })
+        })
+        .map_err(|e| sql_err("query roots", e))?;
+    let mut out = Vec::new();
+    for row in mapped {
+        out.push(row.map_err(|e| sql_err("read root", e))?);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::scan::{scan, ScanOptions};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "reprise-library-query-{}-{}-{name}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_wav(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let sample_rate: u32 = 8_000;
+        let data_len: u32 = 800;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(bytes.len() + data_len as usize, 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn setup(name: &str) -> (PathBuf, LibraryDb, PathBuf) {
+        let root = temp_dir(name);
+        write_wav(&root.join("Alpha").join("b.wav"));
+        write_wav(&root.join("Alpha").join("a.wav"));
+        write_wav(&root.join("beta").join("c.wav"));
+        let state = temp_dir(&format!("{name}-state"));
+        let mut db = LibraryDb::open(&state.join("library.db")).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        (root, db, state)
+    }
+
+    #[test]
+    fn list_albums_sorts_and_marks_dir_titles() {
+        let (root, db, _state) = setup("sort");
+        let asc = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
+        let titles: Vec<&str> = asc.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, vec!["Alpha", "beta"]);
+        let desc = list_albums(&db, AlbumSort::TitleDesc, None).unwrap();
+        let titles: Vec<&str> = desc.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, vec!["beta", "Alpha"]);
+        assert_eq!(asc[0].track_count, 2);
+
+        let filtered = list_albums(&db, AlbumSort::TitleAsc, Some("alp")).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].title, "Alpha");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn album_detail_orders_tracks_and_hides_missing() {
+        let (root, mut db, _state) = setup("detail");
+        let key = list_albums(&db, AlbumSort::TitleAsc, None).unwrap()[0].key.clone();
+        let mut detail = album_detail(&db, &key).unwrap().unwrap();
+        // 无 tags 时曲名来自文件名（a.wav / b.wav），按标题排序。
+        let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["a", "b"]);
+
+        // 人为设置碟号/曲号验证排序。
+        let b_id = detail.tracks[1].id;
+        let a_id = detail.tracks[0].id;
+        db.conn()
+            .execute("UPDATE tracks SET track_no = 2, disc_no = 1 WHERE id = ?1", params![a_id])
+            .unwrap();
+        db.conn()
+            .execute("UPDATE tracks SET track_no = 1, disc_no = 1 WHERE id = ?1", params![b_id])
+            .unwrap();
+        detail = album_detail(&db, &key).unwrap().unwrap();
+        let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["b", "a"]);
+
+        // 删除一首 → 详情隐藏该曲、专辑曲目数减少。
+        std::fs::remove_file(root.join("Alpha").join("a.wav")).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        let detail = album_detail(&db, &key).unwrap().unwrap();
+        assert_eq!(detail.tracks.len(), 1);
+        assert_eq!(detail.album.track_count, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_matches_albums_tracks_and_escapes_wildcards() {
+        let (root, db, _state) = setup("search");
+        let results = search(&db, "alp").unwrap();
+        assert_eq!(results.albums.len(), 1);
+        assert_eq!(results.tracks.len(), 2);
+        let results = search(&db, "beta").unwrap();
+        assert_eq!(results.albums.len(), 1);
+        assert_eq!(results.tracks.len(), 1);
+        assert!(search(&db, "%").unwrap().albums.is_empty());
+        assert!(search(&db, "  ").unwrap().albums.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stats_and_roots_reflect_visibility() {
+        let (root, mut db, _state) = setup("stats");
+        let s = stats(&db).unwrap();
+        assert_eq!(s.albums, 2);
+        assert_eq!(s.tracks, 3);
+        assert!(s.duration_ms > 0);
+        let roots = list_roots(&db).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!(!roots[0].offline);
+        assert!(roots[0].last_scan_at.is_some());
+
+        // 根离线：统计只算可见。
+        let offline_root = root.with_file_name(format!(
+            "{}-moved",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::rename(&root, &offline_root).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        let s = stats(&db).unwrap();
+        assert_eq!((s.albums, s.tracks), (0, 0));
+        let roots = list_roots(&db).unwrap();
+        assert!(roots[0].offline);
+        let _ = std::fs::remove_dir_all(&offline_root);
+    }
+}
