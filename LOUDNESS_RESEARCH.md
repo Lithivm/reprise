@@ -76,7 +76,7 @@ foobar2000 是闭源软件，仅做行为对照，不复制代码。
 - `replaygain_scan_mode`: `ebu_r128`（默认）| `classic`? 首期仅 EBU R128，classic 可后置。
 - `replaygain_true_peak`: 开关 + `replaygain_true_peak_oversample`（若 ebur128 crate 不支持可变倍数，则固定 4x 并在 UI 标注；foobar 可编辑倍数，我们评估后定）。
 - `replaygain_reference_lufs`: 默认 `-18.0`（可编辑，写标签时按此计算 gain）。
-- 写回格式：`replaygain_write_r128`（可选，默认关）。
+- 写回格式：`replaygain_write_r128`（可选，默认关；已实现，仅 FLAC/Ogg/Opus 写 Q7.8 整数）。
 
 播放端（未来播放器接入；先落设置项/暂不生效）：
 - `replaygain_mode`: `off` | `track` | `album`（默认 `off`，避免无意改变 bit-perfect 输出）。

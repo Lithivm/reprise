@@ -15,8 +15,8 @@ pub mod scan;
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
 pub use edit::{
-    read_editable, write_album_cover, write_replaygain_tags, write_track_cover, write_track_tags,
-    EditableTags, ReplayGainTags,
+    r128_q7_8, read_editable, write_album_cover, write_replaygain_tags, write_track_cover,
+    write_track_tags, EditableTags, ReplayGainTags,
 };
 pub use loudness::{gain_db, measure_album, AlbumLoudness, TrackLoudness};
 pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};

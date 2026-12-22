@@ -53,6 +53,8 @@ pub struct Settings {
     pub replaygain_preamp_db: f64,
     /// 播放时按峰值防削波。
     pub replaygain_prevent_clipping: bool,
+    /// 是否同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）。
+    pub replaygain_write_r128: bool,
 }
 
 impl Default for Settings {
@@ -81,6 +83,7 @@ impl Default for Settings {
             replaygain_mode: "off".into(),
             replaygain_preamp_db: 0.0,
             replaygain_prevent_clipping: true,
+            replaygain_write_r128: false,
         }
     }
 }
@@ -193,6 +196,8 @@ impl Settings {
                 "replaygain_prevent_clipping",
                 s.replaygain_prevent_clipping,
             );
+            s.replaygain_write_r128 =
+                bool_val(gui, "replaygain_write_r128", s.replaygain_write_r128);
         }
         s.out_dir = resolve_out_dir(&s.out_dir);
         s
@@ -308,6 +313,10 @@ impl Settings {
         gui.insert(
             "replaygain_prevent_clipping".into(),
             toml::Value::Boolean(self.replaygain_prevent_clipping),
+        );
+        gui.insert(
+            "replaygain_write_r128".into(),
+            toml::Value::Boolean(self.replaygain_write_r128),
         );
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
         gui.insert(

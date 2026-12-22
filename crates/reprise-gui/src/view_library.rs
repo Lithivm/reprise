@@ -786,6 +786,7 @@ impl RepriseApp {
             return;
         };
         let reference = modal.reference_lufs;
+        let write_r128 = self.settings.replaygain_write_r128;
         let album_gain = library::gain_db(reference, album_lufs);
         let album_peak = modal
             .result
@@ -805,7 +806,9 @@ impl RepriseApp {
                     track_gain_db: library::gain_db(reference, lufs),
                     track_peak: library::loudness::db_to_linear(peak_db),
                     album_gain_db: Some(album_gain),
-                    album_peak: album_peak,
+                    album_peak,
+                    r128_track_gain_db: write_r128.then(|| -23.0 - lufs),
+                    r128_album_gain_db: write_r128.then(|| -23.0 - album_lufs),
                 },
             ));
         }
@@ -915,7 +918,21 @@ impl RepriseApp {
                             .child(self.t("loudness_oversample")),
                     )
                     .child(oversample_chips),
-            );
+            )
+            .child(widgets::chip(
+                ("loudness-r128", 0u32),
+                self.t("loudness_write_r128"),
+                self.settings.replaygain_write_r128,
+                pal,
+                cx,
+                |this, _, cx| {
+                    this.settings.replaygain_write_r128 = !this.settings.replaygain_write_r128;
+                    let _ = this
+                        .settings
+                        .save(Path::new(crate::settings::CONFIG_PATH));
+                    cx.notify();
+                },
+            ));
         let mut summary_parts: Vec<String> = Vec::new();
         let mut clip_warning = false;
         if let Some(lufs) = modal.result.integrated_lufs {

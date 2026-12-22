@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::tag::{Accessor, ItemKey, Tag};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use reprise_net::error::{Error, Result};
 
 /// 可编辑的曲目元数据字段。
@@ -150,6 +150,14 @@ pub struct ReplayGainTags {
     pub track_peak: f64,
     pub album_gain_db: Option<f64>,
     pub album_peak: Option<f64>,
+    /// 相对 -23 LUFS 的增益（dB）；仅 VorbisComments 容器（FLAC/Ogg/Opus）写入。
+    pub r128_track_gain_db: Option<f64>,
+    pub r128_album_gain_db: Option<f64>,
+}
+
+/// dB → R128 Q7.8 定点整数（1/256 dB）。
+pub fn r128_q7_8(gain_db: f64) -> i64 {
+    (gain_db * 256.0).round() as i64
 }
 
 pub fn write_replaygain_tags(path: &Path, tags: &ReplayGainTags) -> Result<()> {
@@ -173,6 +181,22 @@ pub fn write_replaygain_tags(path: &Path, tags: &ReplayGainTags) -> Result<()> {
                 tag.insert_text(ItemKey::ReplayGainAlbumPeak, format!("{peak:.6}"));
             }
             None => tag.remove_key(ItemKey::ReplayGainAlbumPeak),
+        }
+        // R128 标签只对 VorbisComments（FLAC/Ogg/Opus）有意义；lofty 也只在该
+        // tag 类型映射了 ItemKey::R128TrackGain/R128AlbumGain。
+        if tag.tag_type() == TagType::VorbisComments {
+            match tags.r128_track_gain_db {
+                Some(gain) => {
+                    tag.insert_text(ItemKey::R128TrackGain, r128_q7_8(gain).to_string());
+                }
+                None => tag.remove_key(ItemKey::R128TrackGain),
+            }
+            match tags.r128_album_gain_db {
+                Some(gain) => {
+                    tag.insert_text(ItemKey::R128AlbumGain, r128_q7_8(gain).to_string());
+                }
+                None => tag.remove_key(ItemKey::R128AlbumGain),
+            }
         }
         Ok(())
     })
@@ -360,6 +384,8 @@ mod tests {
             track_peak: 0.987654,
             album_gain_db: Some(-7.76),
             album_peak: Some(1.000000),
+            r128_track_gain_db: Some(-12.75),
+            r128_album_gain_db: Some(-13.26),
         };
         write_replaygain_tags(&path, &tags).unwrap();
         let tagged = lofty::read_from_path(&path).unwrap();
@@ -377,6 +403,10 @@ mod tests {
             Some("-7.76 dB")
         );
         assert_eq!(tag.get_string(ItemKey::ReplayGainAlbumPeak), Some("1.000000"));
+        // WAV 不是 VorbisComments，R128 标签不会写入。
+        assert_eq!(tag.get_string(ItemKey::R128TrackGain), None);
+        assert_eq!(r128_q7_8(-2.0), -512);
+        assert_eq!(r128_q7_8(1.5), 384);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
