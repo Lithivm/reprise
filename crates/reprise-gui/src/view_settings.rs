@@ -43,7 +43,16 @@ impl RepriseApp {
                         cx,
                         "set_theme_family",
                         self.t("theme_family"),
-                        &["jetbrains", "jetbrains-islands", "one", "ayu"],
+                        &[
+                            "jetbrains",
+                            "jetbrains-islands",
+                            "one",
+                            "ayu",
+                            "tokyo-night",
+                            "catppuccin",
+                            "nord",
+                            "gruvbox",
+                        ],
                         &family,
                     ))
                     .child(self.dropdown(cx, "set_theme", self.t("theme"), modes, &theme))
@@ -375,6 +384,10 @@ impl RepriseApp {
             ("set_theme_family", "jetbrains-islands") => "JetBrains Islands",
             ("set_theme_family", "one") => "One",
             ("set_theme_family", "ayu") => "Ayu",
+            ("set_theme_family", "tokyo-night") => "Tokyo Night",
+            ("set_theme_family", "catppuccin") => "Catppuccin",
+            ("set_theme_family", "nord") => "Nord",
+            ("set_theme_family", "gruvbox") => "Gruvbox",
             ("set_lang", "zh") => "简体中文",
             ("set_lang", "en") => "English",
             ("set_qobuz_quality", value) => quality_label(value),

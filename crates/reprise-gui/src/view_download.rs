@@ -127,8 +127,15 @@ impl RepriseApp {
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
                     .child(search),
             )
-            .child(sources)
-            .child(kinds)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(sources)
+                    .child(kinds),
+            )
             .when(!can_search, |el| {
                 el.child(
                     div()

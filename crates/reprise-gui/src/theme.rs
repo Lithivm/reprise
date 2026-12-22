@@ -61,6 +61,38 @@ impl Palette {
                 [0x0d1017, 0x0b0e14, 0x151a23, 0x1d2430, 0x343d4c],
                 [0xbfbdb6, 0x9da7b6, 0xe6b450, 0x211d15, 0x382d1c, 0xf0c773],
             ),
+            ("tokyo-night", true, _) => (
+                [0x1a1b26, 0x16161e, 0x24283b, 0x2f3549, 0x414868],
+                [0xc0caf5, 0x9aa5ce, 0x7aa2f7, 0x16161e, 0x283457, 0x9ab8ff],
+            ),
+            ("tokyo-night", false, _) => (
+                [0xf2f3f7, 0xe4e7f0, 0xffffff, 0xedeff5, 0xc7ccd9],
+                [0x343b58, 0x5a6285, 0x2e7de9, 0xffffff, 0xdbe7fb, 0x1f5fbf],
+            ),
+            ("catppuccin", true, _) => (
+                [0x1e1e2e, 0x181825, 0x252637, 0x313244, 0x45475a],
+                [0xcdd6f4, 0xa6adc8, 0x89b4fa, 0x11111b, 0x2c3550, 0xb4c8ff],
+            ),
+            ("catppuccin", false, _) => (
+                [0xeff1f5, 0xe6e9ef, 0xffffff, 0xe9ebf2, 0xccd0da],
+                [0x4c4f69, 0x5c5f76, 0x1e66f5, 0xffffff, 0xdce6fb, 0x1e5bd6],
+            ),
+            ("nord", true, _) => (
+                [0x2e3440, 0x272c36, 0x3b4252, 0x434c5e, 0x4c566a],
+                [0xeceff4, 0xd8dee9, 0x88c0d0, 0x2e3440, 0x3f4a5c, 0xb8e0ea],
+            ),
+            ("nord", false, _) => (
+                [0xeceff4, 0xe5e9f0, 0xffffff, 0xe5e9f0, 0xd8dee9],
+                [0x2e3440, 0x4c566a, 0x5e81ac, 0xffffff, 0xdbe5f0, 0x2e5f86],
+            ),
+            ("gruvbox", true, _) => (
+                [0x282828, 0x1d2021, 0x3c3836, 0x504945, 0x665c54],
+                [0xebdbb2, 0xc5b8a0, 0xfabd2f, 0x282828, 0x4d4030, 0xf7d488],
+            ),
+            ("gruvbox", false, _) => (
+                [0xfbf1c7, 0xf2e5bc, 0xfffbdd, 0xebdbb2, 0xd5c4a1],
+                [0x3c3836, 0x665c54, 0xaf3a03, 0xffffff, 0xf3dbb8, 0x8f3200],
+            ),
             _ => return palette,
         };
         [
@@ -79,6 +111,19 @@ impl Palette {
             palette.accent_text,
         ] = colors;
         palette.bar = palette.accent;
+        let status = match (family, dark) {
+            ("tokyo-night", true) => (0x9ece6a, 0xe0af68, 0xf7768e, 0x3a2630),
+            ("tokyo-night", false) => (0x1a7c45, 0x8c6200, 0xbb384f, 0xf9e3e7),
+            ("catppuccin", true) => (0xa6e3a1, 0xf9e2af, 0xf38ba8, 0x3a2530),
+            ("catppuccin", false) => (0x317921, 0x945e13, 0xd20f39, 0xfbe7ea),
+            ("nord", true) => (0xabc395, 0xebcb8b, 0xdfb0b4, 0x3b2b32),
+            ("nord", false) => (0x497432, 0x8a6100, 0xb0424d, 0xf6e1e5),
+            ("gruvbox", true) => (0xbdc035, 0xfabd2f, 0xfda196, 0x462a28),
+            ("gruvbox", false) => (0x68630c, 0x86570f, 0x9d0006, 0xf9dcd9),
+            _ => (palette.ok, palette.warn, palette.danger, palette.danger_bg),
+        };
+        [palette.ok, palette.warn, palette.danger, palette.danger_bg] =
+            [status.0, status.1, status.2, status.3];
         palette
     }
 
@@ -305,6 +350,14 @@ mod tests {
             ("ayu", "light"),
             ("ayu", "mirage"),
             ("ayu", "dark"),
+            ("tokyo-night", "light"),
+            ("tokyo-night", "dark"),
+            ("catppuccin", "light"),
+            ("catppuccin", "dark"),
+            ("nord", "light"),
+            ("nord", "dark"),
+            ("gruvbox", "light"),
+            ("gruvbox", "dark"),
         ] {
             list.push((
                 format!("{family}/{mode}"),
@@ -385,7 +438,16 @@ mod tests {
 
     #[test]
     fn theme_families_support_both_modes_and_ayu_mirage() {
-        for family in ["jetbrains", "jetbrains-islands", "one", "ayu"] {
+        for family in [
+            "jetbrains",
+            "jetbrains-islands",
+            "one",
+            "ayu",
+            "tokyo-night",
+            "catppuccin",
+            "nord",
+            "gruvbox",
+        ] {
             let light = Palette::preset(family, "light", WindowAppearance::Dark);
             let dark = Palette::preset(family, "dark", WindowAppearance::Light);
             assert_ne!(light.bg, dark.bg);
