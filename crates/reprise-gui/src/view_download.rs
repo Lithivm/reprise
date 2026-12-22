@@ -104,11 +104,13 @@ impl RepriseApp {
                 },
             ));
         }
-        let controls = widgets::panel(pal)
+        let controls = div()
             .flex()
             .flex_col()
             .gap_3()
-            .p(px(16.0))
+            .pb(px(12.0))
+            .border_b_1()
+            .border_color(rgb(pal.border))
             .flex_shrink_0()
             .child(
                 div()

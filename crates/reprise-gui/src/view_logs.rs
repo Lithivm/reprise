@@ -123,10 +123,12 @@ impl RepriseApp {
                 self.t("logs_subtitle"),
             ))
             .child(
-                widgets::panel(pal)
+                div()
                     .flex()
                     .gap_3()
-                    .p(px(12.0))
+                    .pb(px(10.0))
+                    .border_b_1()
+                    .border_color(rgb(pal.border))
                     .items_center()
                     .child(controls)
                     .child(widgets::badge(
@@ -152,7 +154,7 @@ impl RepriseApp {
             if near_bottom {
                 self.log_scroll.scroll_to_bottom();
             }
-            let lines = widgets::panel(pal).flex().flex_col().children(
+            let lines = div().flex().flex_col().children(
                 self.visible_logs(&query)
                     .enumerate()
                     .map(|(index, record)| {
@@ -173,8 +175,8 @@ impl RepriseApp {
                             .flex()
                             .items_start()
                             .gap_2()
-                            .px(px(12.0))
-                            .py(px(5.0))
+                            .px(px(4.0))
+                            .py(px(6.0))
                             .font_family("Consolas")
                             .text_size(px(12.0))
                             .line_height(relative(1.4))
