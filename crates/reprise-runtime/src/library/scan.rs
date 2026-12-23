@@ -819,6 +819,7 @@ mod tests {
         let root = temp_dir("sidecars");
         let wav = root.join("Album").join("01.wav");
         write_wav(&wav);
+        write_wav(&root.join("Album").join("02.wav"));
         let db_path = temp_dir("sidecars-state").join("library.db");
         let mut db = LibraryDb::open(&db_path).unwrap();
 
@@ -839,7 +840,7 @@ mod tests {
         let lrc_file = root.join("Album").join("01.lrc");
         std::fs::write(&lrc_file, b"[00:00.00]hello").unwrap();
         let report = scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
-        assert_eq!(report.processed, 1);
+        assert_eq!(report.processed, 2);
         assert_eq!(report.skipped, 0);
         let (cover, source, lyrics, lyrics_mtime): (
             Option<String>,
@@ -849,8 +850,9 @@ mod tests {
         ) = db
             .conn()
             .query_row(
-                "SELECT cover_path, cover_source, lyrics_path, lyrics_mtime_ns FROM tracks",
-                [],
+                "SELECT cover_path, cover_source, lyrics_path, lyrics_mtime_ns FROM tracks
+                 WHERE path = ?1",
+                params![path_string(&wav)],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
@@ -867,7 +869,7 @@ mod tests {
         // 再次扫描：侧车未变 → 跳过。
         let report = scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
         assert_eq!(report.processed, 0);
-        assert_eq!(report.skipped, 1);
+        assert_eq!(report.skipped, 2);
     }
 
     #[test]

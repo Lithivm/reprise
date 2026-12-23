@@ -219,6 +219,10 @@ impl LibraryDb {
     }
 
     /// 全量重建可物化的 `albums` 缓存（只统计可见曲目：未缺失且所在根在线）。
+    ///
+    /// 卡片归属是展示层规则：`unknown` 组以及可见曲目数恰好为 1 的组统一汇聚到
+    /// 「未知专辑」卡（`album_key = "unknown"`），其余组各自成卡；`tracks.album_key`
+    /// 保持真实身份不变，曲目新增/缺失恢复后重建即可自动拆分。
     pub fn refresh_albums(&mut self) -> Result<()> {
         let tx = self
             .conn
@@ -257,8 +261,15 @@ impl LibraryDb {
             }
             out
         };
+        let mut unknown_count: i64 = 0;
+        let mut unknown_duration: i64 = 0;
         let now = now_unix();
         for (key, title, artist, year, count, duration_ms, cover_path) in rows {
+            if key == "unknown" || count == 1 {
+                unknown_count += count;
+                unknown_duration += duration_ms;
+                continue;
+            }
             let sort_title = super::metadata::sort_key(&title);
             let sort_artist = super::metadata::sort_key(&artist);
             tx.execute(
@@ -279,6 +290,15 @@ impl LibraryDb {
                 ],
             )
             .map_err(|e| sql_err("insert album cache", e))?;
+        }
+        if unknown_count > 0 {
+            tx.execute(
+                "INSERT INTO albums (album_key, title, album_artist, year, cover_path, track_count,
+                                     duration_ms, sort_title, sort_artist, built_at)
+                 VALUES ('unknown', '', '', NULL, NULL, ?1, ?2, '', '', ?3)",
+                params![unknown_count, unknown_duration, now],
+            )
+            .map_err(|e| sql_err("insert unknown album cache", e))?;
         }
         tx.commit()
             .map_err(|e| sql_err("commit refresh albums", e))?;

@@ -184,7 +184,10 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<TrackRow> {
     })
 }
 
-/// 专辑详情与可见曲目（按碟号、曲目号、标题排序）。
+/// 专辑详情与可见曲目。
+///
+/// 普通专辑按碟号、曲目号、标题排序；「未知专辑」汇聚 `unknown` 组与所有可见曲目数为 1
+/// 的组，按艺人、标题排序。
 pub fn album_detail(db: &LibraryDb, album_key: &str) -> Result<Option<AlbumDetail>> {
     let album = {
         let sql = format!("SELECT {ALBUM_COLUMNS} FROM albums WHERE album_key = ?1");
@@ -203,15 +206,30 @@ pub fn album_detail(db: &LibraryDb, album_key: &str) -> Result<Option<AlbumDetai
     let Some(album) = album else {
         return Ok(None);
     };
+    let order = if album.key == "unknown" {
+        "t.artist COLLATE NOCASE, t.title COLLATE NOCASE, t.id"
+    } else {
+        "COALESCE(t.disc_no, 1),
+         CASE WHEN t.track_no IS NULL THEN 1 ELSE 0 END,
+         COALESCE(t.track_no, 0),
+         t.title COLLATE NOCASE"
+    };
     let sql = format!(
         "SELECT {TRACK_COLUMNS}
          FROM tracks t
          LEFT JOIN library_roots r ON r.path = t.root
-         WHERE t.album_key = ?1 AND t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0
-         ORDER BY COALESCE(t.disc_no, 1),
-                  CASE WHEN t.track_no IS NULL THEN 1 ELSE 0 END,
-                  COALESCE(t.track_no, 0),
-                  t.title COLLATE NOCASE"
+         WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0
+           AND (t.album_key = ?1
+                OR (?1 = 'unknown' AND t.album_key IN (
+                    SELECT t2.album_key
+                    FROM tracks t2
+                    LEFT JOIN library_roots r2 ON r2.path = t2.root
+                    WHERE t2.missing_since IS NULL AND COALESCE(r2.offline, 0) = 0
+                      AND t2.album_key <> 'unknown'
+                    GROUP BY t2.album_key
+                    HAVING COUNT(*) = 1
+                )))
+         ORDER BY {order}"
     );
     let mut stmt = db
         .conn()
@@ -384,15 +402,18 @@ mod tests {
     }
 
     #[test]
-    fn list_albums_sorts_and_marks_dir_titles() {
+    fn list_albums_sorts_and_gathers_singleton_into_unknown() {
         let (root, db, _state) = setup("sort");
+        // beta 只有一首可见曲目 → 汇聚进「未知专辑」（title 为空，排最前）。
         let asc = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
         let titles: Vec<&str> = asc.iter().map(|a| a.title.as_str()).collect();
-        assert_eq!(titles, vec!["Alpha", "beta"]);
+        assert_eq!(titles, vec!["", "Alpha"]);
+        assert_eq!(asc[0].key, "unknown");
+        assert_eq!(asc[0].track_count, 1);
+        assert_eq!(asc[1].track_count, 2);
         let desc = list_albums(&db, AlbumSort::TitleDesc, None).unwrap();
         let titles: Vec<&str> = desc.iter().map(|a| a.title.as_str()).collect();
-        assert_eq!(titles, vec!["beta", "Alpha"]);
-        assert_eq!(asc[0].track_count, 2);
+        assert_eq!(titles, vec!["Alpha", ""]);
 
         let filtered = list_albums(&db, AlbumSort::TitleAsc, Some("alp")).unwrap();
         assert_eq!(filtered.len(), 1);
@@ -401,9 +422,52 @@ mod tests {
     }
 
     #[test]
+    fn unknown_album_gathers_untagged_and_singletons_and_splits_when_second_arrives() {
+        let root = temp_dir("unknown-gather");
+        write_wav(&root.join("orphan.wav"));
+        write_wav(&root.join("Solo").join("only.wav"));
+        let state = temp_dir("unknown-gather-state");
+        let mut db = LibraryDb::open(&state.join("library.db")).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+
+        let albums = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].key, "unknown");
+        assert_eq!(albums[0].track_count, 2);
+        assert_eq!(albums[0].cover_path, None);
+        let detail = album_detail(&db, "unknown").unwrap().unwrap();
+        let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["only", "orphan"]);
+
+        // 第二首落进 Solo 目录 → 该组变两首，自动拆回独立卡片。
+        write_wav(&root.join("Solo").join("second.wav"));
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        let albums = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
+        let titles: Vec<&str> = albums.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, vec!["", "Solo"]);
+        let solo = albums.iter().find(|a| a.title == "Solo").unwrap();
+        assert_eq!(solo.track_count, 2);
+        assert_eq!(
+            list_albums(&db, AlbumSort::TitleAsc, None)
+                .unwrap()
+                .iter()
+                .find(|a| a.key == "unknown")
+                .unwrap()
+                .track_count,
+            1
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn album_detail_orders_tracks_and_hides_missing() {
         let (root, mut db, _state) = setup("detail");
-        let key = list_albums(&db, AlbumSort::TitleAsc, None).unwrap()[0].key.clone();
+        let key = list_albums(&db, AlbumSort::TitleAsc, None)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.title == "Alpha")
+            .unwrap()
+            .key;
         let mut detail = album_detail(&db, &key).unwrap().unwrap();
         // 无 tags 时曲名来自文件名（a.wav / b.wav），按标题排序。
         let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
@@ -422,12 +486,13 @@ mod tests {
         let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["b", "a"]);
 
-        // 删除一首 → 详情隐藏该曲、专辑曲目数减少。
+        // 删除一首 → Alpha 只剩 1 首可见，折进未知专辑；被删曲目隐藏。
         std::fs::remove_file(root.join("Alpha").join("a.wav")).unwrap();
         scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
-        let detail = album_detail(&db, &key).unwrap().unwrap();
-        assert_eq!(detail.tracks.len(), 1);
-        assert_eq!(detail.album.track_count, 1);
+        assert!(album_detail(&db, &key).unwrap().is_none());
+        let unknown = album_detail(&db, "unknown").unwrap().unwrap();
+        let titles: Vec<&str> = unknown.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["b", "c"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -437,8 +502,9 @@ mod tests {
         let results = search(&db, "alp").unwrap();
         assert_eq!(results.albums.len(), 1);
         assert_eq!(results.tracks.len(), 2);
+        // beta 是单曲，已折进未知专辑卡片；曲目本身仍可搜到。
         let results = search(&db, "beta").unwrap();
-        assert_eq!(results.albums.len(), 1);
+        assert_eq!(results.albums.len(), 0);
         assert_eq!(results.tracks.len(), 1);
         assert!(search(&db, "%").unwrap().albums.is_empty());
         assert!(search(&db, "  ").unwrap().albums.is_empty());
