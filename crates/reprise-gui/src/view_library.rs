@@ -36,6 +36,8 @@ pub struct LibraryUiState {
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
+    pub batch_edit_modal: Option<BatchEditModalState>,
+    pub selected_tracks: HashSet<i64>,
     pub hovered_cover: Option<String>,
     pub loudness_scanning: bool,
     pub loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -129,6 +131,32 @@ pub struct EditModalState {
     pub inputs: Vec<(EditField, Entity<TextInput>)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BatchField {
+    Artist,
+    AlbumArtist,
+    Album,
+    Year,
+    Genre,
+}
+
+impl BatchField {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Artist => "lib_meta_artist",
+            Self::AlbumArtist => "lib_meta_album_artist",
+            Self::Album => "lib_meta_album",
+            Self::Year => "lib_meta_year",
+            Self::Genre => "lib_meta_genre",
+        }
+    }
+}
+
+pub struct BatchEditModalState {
+    pub paths: Vec<String>,
+    pub entries: Vec<(BatchField, bool, Entity<TextInput>)>,
+}
+
 fn parse_opt_i32(raw: &str) -> Result<Option<i32>, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -179,6 +207,8 @@ impl LibraryUiState {
             expanded_track: None,
             album_menu_open: false,
             edit_modal: None,
+            batch_edit_modal: None,
+            selected_tracks: HashSet::new(),
             hovered_cover: None,
             loudness_scanning: false,
             loudness_cancel: None,
@@ -368,6 +398,12 @@ impl RepriseApp {
                 }
             }
         }
+        self.library.selected_tracks.retain(|id| {
+            self.library
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.tracks.iter().any(|t| t.id == *id))
+        });
     }
 
     /// 启动/手动触发后台增量扫描。
@@ -442,6 +478,7 @@ impl RepriseApp {
             self.library.selected_album = Some(key.to_owned());
             self.library.detail = Some(detail);
             self.library.expanded_track = None;
+            self.library.selected_tracks.clear();
         }
         cx.notify();
     }
@@ -575,6 +612,121 @@ impl RepriseApp {
                 library::write_track_tags(Path::new(&path), &tags)
                     .map_err(|e| e.to_string())?;
                 rescan_roots()
+            })();
+            let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
+        });
+        cx.notify();
+    }
+
+    fn open_batch_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.library.detail.as_ref() else {
+            return;
+        };
+        let paths: Vec<String> = detail
+            .tracks
+            .iter()
+            .filter(|t| self.library.selected_tracks.contains(&t.id))
+            .map(|t| t.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let entries = [
+            BatchField::Artist,
+            BatchField::AlbumArtist,
+            BatchField::Album,
+            BatchField::Year,
+            BatchField::Genre,
+        ]
+        .into_iter()
+        .map(|field| (field, false, self.edit_input("", cx)))
+        .collect();
+        self.library.batch_edit_modal = Some(BatchEditModalState { paths, entries });
+        cx.notify();
+    }
+
+    fn close_batch_edit(&mut self, cx: &mut Context<Self>) {
+        self.library.batch_edit_modal = None;
+        cx.notify();
+    }
+
+    fn submit_batch_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.library.batch_edit_modal.as_ref() else {
+            return;
+        };
+        let mut patch = library::TagPatch::default();
+        for (field, enabled, input) in &modal.entries {
+            if !*enabled {
+                continue;
+            }
+            let value = input.read(cx).content().trim().to_owned();
+            match field {
+                BatchField::Year => {
+                    patch.year = if value.is_empty() {
+                        library::FieldPatch::Clear
+                    } else {
+                        match value.parse::<i32>() {
+                            Ok(year) => library::FieldPatch::Set(year),
+                            Err(_) => {
+                                self.toast_error(
+                                    self.t("edit_invalid"),
+                                    format!("invalid number: {value}"),
+                                );
+                                return;
+                            }
+                        }
+                    };
+                }
+                _ => {
+                    let field_patch = if value.is_empty() {
+                        library::FieldPatch::Clear
+                    } else {
+                        library::FieldPatch::Set(value)
+                    };
+                    match field {
+                        BatchField::Artist => patch.artist = field_patch,
+                        BatchField::AlbumArtist => patch.album_artist = field_patch,
+                        BatchField::Album => patch.album = field_patch,
+                        BatchField::Genre => patch.genre = field_patch,
+                        BatchField::Year => unreachable!(),
+                    }
+                }
+            }
+        }
+        if patch.is_empty() {
+            self.toast_error(self.t("edit_invalid"), self.t("lib_batch_edit_none"));
+            return;
+        }
+        let paths = modal.paths.clone();
+        self.library.batch_edit_modal = None;
+        self.library.selected_tracks.clear();
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let report =
+                    library::edit_tracks(&paths, &patch, &library::BatchEditOptions::default());
+                let rescan = rescan_roots();
+                if !report.failures.is_empty() {
+                    let detail = report
+                        .failures
+                        .iter()
+                        .take(3)
+                        .map(|(path, error)| {
+                            let name = Path::new(path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.clone());
+                            format!("{name}: {error}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return Err(format!(
+                        "{} updated, {} failed: {detail}",
+                        report.updated,
+                        report.failures.len()
+                    ));
+                }
+                rescan
             })();
             let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
         });
@@ -758,6 +910,149 @@ impl RepriseApp {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_edit_modal(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(widgets::swallow(panel));
+        Some(overlay)
+    }
+
+    pub fn render_library_batch_edit_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let pal = self.pal();
+        let entries = self.library.batch_edit_modal.as_ref()?.entries.clone();
+        let count = self.library.batch_edit_modal.as_ref().map_or(0, |m| m.paths.len());
+        let title = self.t("lib_batch_edit_title");
+        let hint = self.t("lib_batch_edit_hint");
+        let mut fields = div().flex().flex_col().gap_3();
+        for (index, (field, enabled, input)) in entries.into_iter().enumerate() {
+            let toggle = widgets::checkbox(
+                ("lib-batch-check", index as u32),
+                enabled,
+                pal,
+                cx,
+                move |this, _, cx| {
+                    if let Some(modal) = this.library.batch_edit_modal.as_mut() {
+                        if let Some((_, enabled, _)) = modal.entries.get_mut(index) {
+                            *enabled = !*enabled;
+                        }
+                    }
+                    cx.notify();
+                },
+            );
+            fields = fields.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(toggle)
+                    .child(
+                        div()
+                            .w(px(88.0))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t(field.label_key())),
+                    )
+                    .child(div().flex_1().min_w_0().child(input)),
+            );
+        }
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(560.0))
+            .max_h(relative(0.82))
+            .min_h_0()
+            .gap_4()
+            .p(px(20.0))
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(pal.border))
+            .bg(rgb(pal.card))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(pal.muted))
+                                    .child(format!("{count} {}", self.t("lib_track_unit"))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(hint),
+                    ),
+            )
+            .child(
+                div()
+                    .id("lib-batch-edit-body")
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(fields),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(div().flex_1())
+                    .child(widgets::text_button(
+                        ("lib-batch-cancel", 0u32),
+                        None,
+                        self.t("cancel"),
+                        pal,
+                        widgets::ButtonKind::Secondary,
+                        false,
+                        cx,
+                        |this, _, cx| this.close_batch_edit(cx),
+                    ))
+                    .child(widgets::text_button(
+                        ("lib-batch-save", 0u32),
+                        Some("check"),
+                        self.t("save"),
+                        pal,
+                        widgets::ButtonKind::Primary,
+                        false,
+                        cx,
+                        |this, _, cx| this.submit_batch_edit(cx),
+                    )),
+            );
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .bg(rgba(pal.overlay))
+            .occlude()
+            .track_focus(&self.modal_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_batch_edit(cx);
                     cx.stop_propagation();
                 }
             }))
@@ -2490,6 +2785,7 @@ impl RepriseApp {
                 this.library.detail = None;
                 this.library.expanded_track = None;
                 this.library.album_menu_open = false;
+                this.library.selected_tracks.clear();
                 cx.notify();
             },
         );
@@ -2596,6 +2892,56 @@ impl RepriseApp {
             )
             .child(actions);
 
+        let all_ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
+        let selected_count = all_ids
+            .iter()
+            .filter(|id| self.library.selected_tracks.contains(id))
+            .count();
+        let all_selected = !all_ids.is_empty() && selected_count == all_ids.len();
+        let select_all = widgets::checkbox(
+            ("lib-select-all", 0u32),
+            all_selected,
+            pal,
+            cx,
+            move |this, _, cx| {
+                if all_selected {
+                    for id in &all_ids {
+                        this.library.selected_tracks.remove(id);
+                    }
+                } else {
+                    for id in &all_ids {
+                        this.library.selected_tracks.insert(*id);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        let select_all_label = self.t("lib_select_all");
+        let mut toolbar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(select_all)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(select_all_label),
+            );
+        if selected_count > 0 {
+            toolbar = toolbar.child(div().flex_1()).child(widgets::text_button(
+                ("lib-batch-edit", 0u32),
+                Some("pencil-square"),
+                format!("{} ({selected_count})", self.t("lib_batch_edit")),
+                pal,
+                widgets::ButtonKind::Primary,
+                false,
+                cx,
+                |this, _, cx| this.open_batch_edit(cx),
+            ));
+        }
+
         let mut rows = div().flex().flex_col().text_sm();
         for track in &detail.tracks {
             let number = track
@@ -2604,6 +2950,19 @@ impl RepriseApp {
                 .unwrap_or_else(|| "—".to_owned());
             let expanded = self.library.expanded_track == Some(track.id);
             let track_id = track.id;
+            let selected = self.library.selected_tracks.contains(&track_id);
+            let check = widgets::checkbox(
+                ("lib-track-check", track_id as u64),
+                selected,
+                pal,
+                cx,
+                move |this, _, cx| {
+                    if !this.library.selected_tracks.remove(&track_id) {
+                        this.library.selected_tracks.insert(track_id);
+                    }
+                    cx.notify();
+                },
+            );
             let toggle = widgets::click(
                 div()
                     .id(("lib-track-toggle", track_id as u64))
@@ -2637,6 +2996,7 @@ impl RepriseApp {
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .when(expanded, |el| el.bg(rgb(pal.card_hover)))
+                .child(check)
                 .child(
                     div()
                         .w(px(26.0))
@@ -2685,6 +3045,7 @@ impl RepriseApp {
                     .w_full()
                     .p(px(24.0))
                     .child(header)
+                    .child(toolbar)
                     .child(widgets::scroll("library-detail-scroll").child(rows)),
             )
             .when_some(menu, |el, menu| el.child(menu))

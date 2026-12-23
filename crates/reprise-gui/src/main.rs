@@ -1130,6 +1130,8 @@ impl RepriseApp {
                     Err(error) => self.toast_error(self.t("edit_failed"), error),
                 }
                 self.library.edit_modal = None;
+                self.library.batch_edit_modal = None;
+                self.library.selected_tracks.clear();
                 self.library.hovered_cover = None;
                 self.library_reload(cx);
             }
@@ -1832,6 +1834,9 @@ impl Render for RepriseApp {
             root = root.child(self.render_modal(cx));
         }
         if let Some(modal) = self.render_library_edit_modal(cx) {
+            root = root.child(modal);
+        }
+        if let Some(modal) = self.render_library_batch_edit_modal(cx) {
             root = root.child(modal);
         }
         if let Some(modal) = self.render_mb_modal(cx) {
