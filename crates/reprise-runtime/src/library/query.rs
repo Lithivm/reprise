@@ -245,7 +245,7 @@ pub fn album_detail(db: &LibraryDb, album_key: &str) -> Result<Option<AlbumDetai
     Ok(Some(AlbumDetail { album, tracks }))
 }
 
-/// 跨专辑搜索（标题/艺人/专辑子串，ASCII 大小写不敏感）。
+/// 跨专辑元数据搜索（专辑：标题/专辑艺人；曲目：标题/艺人/专辑艺人/专辑/流派，ASCII 大小写不敏感）。
 pub fn search(db: &LibraryDb, query: &str) -> Result<SearchResults> {
     let needle = query.trim();
     if needle.is_empty() {
@@ -280,7 +280,9 @@ pub fn search(db: &LibraryDb, query: &str) -> Result<SearchResults> {
              WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0
                AND (t.title LIKE ?1 ESCAPE '\\'
                     OR t.artist LIKE ?1 ESCAPE '\\'
-                    OR t.album LIKE ?1 ESCAPE '\\')
+                    OR t.album_artist LIKE ?1 ESCAPE '\\'
+                    OR t.album LIKE ?1 ESCAPE '\\'
+                    OR t.genre LIKE ?1 ESCAPE '\\')
              ORDER BY t.title COLLATE NOCASE
              LIMIT 200"
         );
@@ -538,8 +540,25 @@ mod tests {
         let results = search(&db, "beta").unwrap();
         assert_eq!(results.albums.len(), 0);
         assert_eq!(results.tracks.len(), 1);
-        assert!(search(&db, "%").unwrap().albums.is_empty());
-        assert!(search(&db, "  ").unwrap().albums.is_empty());
+        let wildcard = search(&db, "%").unwrap();
+        assert!(wildcard.albums.is_empty() && wildcard.tracks.is_empty());
+        let blank = search(&db, "  ").unwrap();
+        assert!(blank.albums.is_empty() && blank.tracks.is_empty());
+
+        // 专辑艺人与流派也参与曲目元数据检索。
+        db.conn()
+            .execute(
+                "UPDATE tracks SET album_artist = 'Various Artists', genre = 'Jazz'
+                 WHERE path LIKE '%a.wav'",
+                [],
+            )
+            .unwrap();
+        let by_album_artist = search(&db, "various").unwrap();
+        assert_eq!(by_album_artist.tracks.len(), 1);
+        assert_eq!(by_album_artist.tracks[0].album_artist, "Various Artists");
+        let by_genre = search(&db, "jazz").unwrap();
+        assert_eq!(by_genre.tracks.len(), 1);
+        assert_eq!(by_genre.tracks[0].genre, "Jazz");
         let _ = std::fs::remove_dir_all(&root);
     }
 

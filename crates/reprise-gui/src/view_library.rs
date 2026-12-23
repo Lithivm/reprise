@@ -2436,19 +2436,28 @@ impl RepriseApp {
             );
         }
 
-        // 专辑墙（搜索过滤 + 排序在内存中完成）。
+        // 搜索：无关键词展示专辑墙；有关键词走库层元数据检索（专辑 + 曲目）。
         let needle = query_text.trim().to_lowercase();
-        let mut albums: Vec<AlbumSummary> = self
-            .library
-            .albums
-            .iter()
-            .filter(|album| {
-                needle.is_empty()
-                    || album.title.to_lowercase().contains(&needle)
-                    || album.album_artist.to_lowercase().contains(&needle)
-            })
-            .cloned()
-            .collect();
+        let search = if needle.is_empty() {
+            None
+        } else {
+            open_library_db().and_then(|db| library::search(&db, query_text.trim()).ok())
+        };
+        let mut albums: Vec<AlbumSummary> = if needle.is_empty() {
+            self.library.albums.clone()
+        } else if let Some(results) = &search {
+            results.albums.clone()
+        } else {
+            self.library
+                .albums
+                .iter()
+                .filter(|album| {
+                    album.title.to_lowercase().contains(&needle)
+                        || album.album_artist.to_lowercase().contains(&needle)
+                })
+                .cloned()
+                .collect()
+        };
         match self.library.sort {
             LibrarySort::TitleAsc => {}
             LibrarySort::TitleDesc => albums.reverse(),
@@ -2465,20 +2474,150 @@ impl RepriseApp {
                 });
             }
         }
+        let tracks = search
+            .as_ref()
+            .map(|results| results.tracks.clone())
+            .unwrap_or_default();
 
-        let content = if albums.is_empty() {
-            let (title, hint) = if !self.library.albums.is_empty() && !needle.is_empty() {
-                (self.t("lib_no_match"), self.t("lib_no_match_hint"))
+        let content = if needle.is_empty() {
+            if albums.is_empty() {
+                widgets::empty(
+                    pal,
+                    "musical-note",
+                    self.t("lib_empty_title"),
+                    self.t("lib_empty_hint"),
+                )
+                .into_any_element()
             } else {
+                let mut grid = div().flex().flex_wrap().gap_4().content_start();
+                for (index, album) in albums.into_iter().enumerate() {
+                    grid = grid.child(self.render_album_card(index, album, cx));
+                }
+                grid.into_any_element()
+            }
+        } else if albums.is_empty() && tracks.is_empty() {
+            let (title, hint) = if self.library.albums.is_empty() {
                 (self.t("lib_empty_title"), self.t("lib_empty_hint"))
+            } else {
+                (self.t("lib_no_match"), self.t("lib_no_match_hint"))
             };
             widgets::empty(pal, "musical-note", title, hint).into_any_element()
         } else {
-            let mut grid = div().flex().flex_wrap().gap_4().content_start();
-            for (index, album) in albums.into_iter().enumerate() {
-                grid = grid.child(self.render_album_card(index, album, cx));
+            let mut results_stack = div().flex().flex_col().gap_6();
+            if !albums.is_empty() {
+                let label = self.t("lib_search_albums");
+                let mut grid = div().flex().flex_wrap().gap_4().content_start();
+                for (index, album) in albums.into_iter().enumerate() {
+                    grid = grid.child(self.render_album_card(index, album, cx));
+                }
+                results_stack = results_stack.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal.muted))
+                                .child(label),
+                        )
+                        .child(grid),
+                );
             }
-            grid.into_any_element()
+            if !tracks.is_empty() {
+                let label = self.t("lib_search_tracks");
+                let unknown_label = self.t("lib_album_unknown").to_owned();
+                let mut list = div().flex().flex_col().text_sm();
+                for track in tracks {
+                    let track_id = track.id;
+                    let album_key = if self
+                        .library
+                        .albums
+                        .iter()
+                        .any(|album| album.key == track.album_key)
+                    {
+                        track.album_key.clone()
+                    } else {
+                        "unknown".to_owned()
+                    };
+                    let artist = if track.artist.trim().is_empty() {
+                        "—".to_owned()
+                    } else {
+                        track.artist.clone()
+                    };
+                    let album = if track.album.trim().is_empty() {
+                        unknown_label.clone()
+                    } else {
+                        track.album.clone()
+                    };
+                    let row = widgets::click(
+                        div()
+                            .id(("lib-search-track", track_id as u64))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px(px(8.0))
+                            .py(px(7.0))
+                            .border_b_1()
+                            .border_color(rgb(pal.border))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(pal.card_hover)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(track.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(180.0))
+                                    .truncate()
+                                    .text_color(rgb(pal.muted))
+                                    .child(artist),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(180.0))
+                                    .truncate()
+                                    .text_color(rgb(pal.muted))
+                                    .child(album),
+                            )
+                            .child(
+                                div()
+                                    .w(px(56.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(rgb(pal.muted))
+                                    .child(fmt_duration(track.duration_ms.unwrap_or(0))),
+                            ),
+                        cx,
+                        move |this, _, cx| {
+                            this.library_open_album(&album_key, cx);
+                            this.library.expanded_track = Some(track_id);
+                            cx.notify();
+                        },
+                    );
+                    list = list.child(row);
+                }
+                results_stack = results_stack.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal.muted))
+                                .child(label),
+                        )
+                        .child(list),
+                );
+            }
+            results_stack.into_any_element()
         };
         // 统计行跟随专辑墙内容滚动：专辑多到一页放不下时需滚到底才可见。
         let stats = div()
