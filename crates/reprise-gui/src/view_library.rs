@@ -1536,11 +1536,31 @@ impl RepriseApp {
                 );
             }
             if let Some(error) = &track.error {
+                let retry = widgets::icon_button(
+                    ("mb-retry", track_index as u32),
+                    "arrow-path",
+                    self.t("retry"),
+                    pal,
+                    false,
+                    false,
+                    cx,
+                    move |this, _, cx| this.retry_mb_track(track_index, cx),
+                );
                 body = body.child(
                     div()
-                        .text_sm()
-                        .text_color(rgb(pal.danger))
-                        .child(format!("{}: {error}", self.t("mb_error"))),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .whitespace_normal()
+                                .text_color(rgb(pal.danger))
+                                .child(format!("{}: {error}", self.t("mb_error"))),
+                        )
+                        .child(retry),
                 );
                 continue;
             }
@@ -1703,6 +1723,34 @@ impl RepriseApp {
                 }))
                 .child(widgets::swallow(panel)),
         )
+    }
+
+    fn retry_mb_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(modal) = self.library.mb_modal.as_mut() else {
+            return;
+        };
+        let Some(track) = modal.tracks.get_mut(index) else {
+            return;
+        };
+        track.searched = false;
+        track.error = None;
+        track.candidates.clear();
+        if let Some(selected) = modal.selected.get_mut(index) {
+            *selected = None;
+        }
+        modal.pending = modal.pending.saturating_add(1);
+        let title = track.title.clone();
+        let tx = self.events_tx.clone();
+        let proxy = self.settings.proxy.clone();
+        std::thread::spawn(move || {
+            // 与批量搜索共用同一限速节奏（MusicBrainz 1 req/s）。
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            let http = crate::build_http_client(&proxy);
+            let result = library::lookup::search_recordings(&http, &title)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(crate::UiEvent::LibraryMbTrack { index, result });
+        });
+        cx.notify();
     }
 
     fn normalize_manual_order(&mut self) {
