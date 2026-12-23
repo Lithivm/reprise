@@ -241,4 +241,4 @@ CLI 设计原则（先定接口再实现）：
 - [ ] radio 功能：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、
       `runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。
       不阻塞 CLI 主路径；CLI 的 `radio` 子命令可后补。
-- [ ] **高性能本地播放器（远期工程；评估见 `PLAYER_RESEARCH.md`）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。范围收窄为最纯粹的高保真播放：不做 DSP/可视化/上采样；内核=解码（symphonia）→ 缓冲/时钟 → 输出（WASAPI 独占优先 + 共享兜底，ASIO 可选后置）+ 播放状态机 + 基础 UI。工作量巨大，仍未排期；待确认决策与 P0–P2 阶段见文档。
+- [ ] **高性能本地播放器（远期工程；评估见 `PLAYER_RESEARCH.md`，规范见 `PLAYER_SPEC.md`）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。范围收窄为最纯粹的高保真播放：不做 DSP/可视化/上采样；内核=解码（symphonia）→ 缓冲/时钟 → 输出（WASAPI 独占优先 + 共享兜底，ASIO 可选后置）+ 播放状态机 + 基础 UI。工作量巨大，仍未排期；规范性要求（决策/引擎不变量/验收矩阵）以 `PLAYER_SPEC.md` 为准。
