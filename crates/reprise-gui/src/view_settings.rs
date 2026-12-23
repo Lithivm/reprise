@@ -229,6 +229,10 @@ impl RepriseApp {
             .flex_shrink_0()
             .child(status_row)
             .child(save);
+        #[cfg(windows)]
+        let playback = Some(self.view_playback_settings(cx));
+        #[cfg(not(windows))]
+        let playback = None::<gpui::Div>;
         widgets::page()
             .child(widgets::page_header(
                 pal,
@@ -247,6 +251,7 @@ impl RepriseApp {
                         .child(transfer)
                         .child(network)
                         .child(quality)
+                        .children(playback)
                         .child(devices)
                         .child(update),
                 ),

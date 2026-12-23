@@ -21,7 +21,10 @@ const ICONS: &[(&str, &str)] = &[
     ("player-shuffle", r"M3 6h2c5 0 7 12 12 12h4m-3-3 3 3-3 3M3 18h2c2 0 3-2 4-4m6-6c1-1 1-2 3-2h3m-3-3 3 3-3 3"),
     ("player-repeat", r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3"),
     ("player-repeat-one", r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3m4-11 2-2v6"),
-    ("player-volume", r"M4 9h4l5-4v14l-5-4H4Zm12 0a4.25 4.25 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10"),
+    ("player-volume-muted", r"M3 9h3l5-4v14l-5-4H3Zm12 0 6 6m0-6-6 6"),
+    ("player-volume-low", r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6"),
+    ("player-volume-medium", r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10"),
+    ("player-volume-high", r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10M19 5a10 10 0 0 1 0 14"),
     (
         "magnifying-glass",
         r"m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z",

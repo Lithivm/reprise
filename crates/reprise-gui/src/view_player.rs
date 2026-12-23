@@ -28,8 +28,8 @@ pub struct PlayerUi {
     scanning: Option<mpsc::Receiver<Endpoints>>,
     error: Option<String>,
     initial_track: Option<(Arc<[QueueTrack]>, usize)>,
-    details_open: bool,
     queue_open: bool,
+    last_audible_volume: Option<u8>,
     volume_drag_start: Option<u8>,
 }
 
@@ -43,7 +43,6 @@ impl RepriseApp {
         self.player.track_info.insert(track.path.clone(), info);
         self.player.player.enqueue(track);
         self.player.queue_open = true;
-        self.player.details_open = false;
         cx.notify();
     }
 
@@ -185,12 +184,9 @@ impl RepriseApp {
         .right_0();
 
         let cover = div()
-            .size(px(30.0))
+            .size(px(crate::TITLEBAR_HEIGHT))
             .flex_shrink_0()
-            .rounded_sm()
             .overflow_hidden()
-            .border_1()
-            .border_color(rgb(palette.control_border()))
             .bg(rgb(palette.card))
             .flex()
             .items_center()
@@ -200,25 +196,23 @@ impl RepriseApp {
             None => cover.child(crate::icons::icon("musical-note", palette.muted, 17.0)),
         };
         let now_playing = div()
-            .relative()
             .flex()
             .items_center()
-            .justify_center()
-            .gap_2()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .bg(rgb(palette.card_hover))
-            .px(px(5.0))
-            .pb(px(3.0))
             .child(cover)
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .justify_center()
+                    .flex_1()
                     .min_w_0()
+                    .h_full()
                     .text_center()
                     .child(
                         div()
@@ -237,9 +231,9 @@ impl RepriseApp {
                                 .text_color(rgb(palette.muted))
                                 .child(subtitle.clone()),
                         )
-                    }),
-            )
-            .child(track_bar);
+                    })
+                    .child(track_bar),
+            );
         let button =
             |id,
              glyph,
@@ -373,7 +367,7 @@ impl RepriseApp {
             palette,
             cx,
             |this, fraction| {
-                this.settings.playback_volume = (fraction * 100.0).round() as u8;
+                this.set_playback_volume((fraction * 100.0).round() as u8);
             },
         )
         .w(px(65.0));
@@ -396,19 +390,30 @@ impl RepriseApp {
             .child(now_playing)
             .child(drag_space())
             .child(button(
-                "player-details",
-                "player-volume",
-                self.t("player_details"),
-                16.0,
-                self.player.details_open,
+                "player-mute",
+                match self.settings.playback_volume {
+                    0 => "player-volume-muted",
+                    1..=33 => "player-volume-low",
+                    34..=65 => "player-volume-medium",
+                    _ => "player-volume-high",
+                },
+                self.t(if self.settings.playback_volume == 0 {
+                    "player_unmute"
+                } else {
+                    "player_mute"
+                }),
+                20.0,
+                false,
                 false,
                 cx,
                 |this, _, cx| {
-                    this.player.details_open = !this.player.details_open;
-                    this.player.queue_open = false;
-                    if this.player.details_open {
-                        this.scan_player_endpoints();
-                    }
+                    let volume = if this.settings.playback_volume == 0 {
+                        this.player.last_audible_volume.unwrap_or(50)
+                    } else {
+                        0
+                    };
+                    this.set_playback_volume(volume);
+                    this.save_playback_settings();
                     cx.notify();
                 },
             ))
@@ -424,7 +429,6 @@ impl RepriseApp {
                 cx,
                 |this, _, cx| {
                     this.player.queue_open = !this.player.queue_open;
-                    this.player.details_open = false;
                     cx.notify();
                 },
             ))
@@ -434,8 +438,6 @@ impl RepriseApp {
     pub fn view_player_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         let panel = if self.player.queue_open {
             self.view_playback_queue(cx)
-        } else if self.player.details_open {
-            self.view_player_details(cx)
         } else {
             return None;
         };
@@ -561,7 +563,7 @@ impl RepriseApp {
         }
     }
 
-    fn view_player_details(&self, cx: &mut Context<Self>) -> Div {
+    pub fn view_playback_settings(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.pal();
         let paused = self.player.player.paused();
         let busy = self.player.player.busy();
@@ -615,7 +617,7 @@ impl RepriseApp {
                     handler,
                 )
             };
-        let mut controls = div()
+        let controls = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -711,52 +713,23 @@ impl RepriseApp {
                 },
             ));
         }
-        controls = controls
-            .child(button(
-                "player-volume-down",
-                "−".into(),
-                self.settings.playback_volume == 0,
-                cx,
-                |this, _, cx| {
-                    this.settings.playback_volume = this.settings.playback_volume.saturating_sub(5);
-                    this.save_playback_settings();
-                    cx.notify();
-                },
-            ))
-            .child(format!("{}%", self.settings.playback_volume))
-            .child(button(
-                "player-volume-up",
-                "+".into(),
-                self.settings.playback_volume == 100,
-                cx,
-                |this, _, cx| {
-                    this.settings.playback_volume = (this.settings.playback_volume + 5).min(100);
-                    this.save_playback_settings();
-                    cx.notify();
-                },
-            ));
-        let mut footer = div()
+        let mut footer = widgets::panel(palette)
             .flex()
             .flex_col()
             .gap_2()
             .flex_shrink_0()
-            .px(px(16.0))
-            .py(px(8.0))
-            .border_t_1()
-            .border_color(rgb(palette.border))
+            .p(px(16.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
-                        div().flex_1().min_w_0().truncate().child(
-                            self.player
-                                .player
-                                .current()
-                                .map_or("", |track| track.title.as_str())
-                                .to_owned(),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("player_details")),
                     )
                     .child(self.settings.playback_endpoint_name.clone()),
             );
@@ -889,8 +862,21 @@ fn player_slider(
 }
 
 impl RepriseApp {
+    fn set_playback_volume(&mut self, volume: u8) {
+        if volume == 0 && self.settings.playback_volume > 0 {
+            self.player.last_audible_volume = Some(self.settings.playback_volume);
+        }
+        self.settings.playback_volume = volume;
+    }
+
     fn finish_volume_drag(&mut self) {
-        if self.player.volume_drag_start.take() != Some(self.settings.playback_volume) {
+        let Some(previous) = self.player.volume_drag_start.take() else {
+            return;
+        };
+        if self.settings.playback_volume == 0 && previous > 0 {
+            self.player.last_audible_volume = Some(previous);
+        }
+        if previous != self.settings.playback_volume {
             self.save_playback_settings();
         }
     }

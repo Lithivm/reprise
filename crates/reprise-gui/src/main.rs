@@ -1644,7 +1644,7 @@ pub fn fmt_speed(bps: f64) -> String {
 }
 
 const WINDOW_BUTTON_HEIGHT: f32 = 38.0;
-const TITLEBAR_HEIGHT: f32 = 76.0;
+const TITLEBAR_HEIGHT: f32 = 57.0;
 
 impl RepriseApp {
     fn window_titlebar(
