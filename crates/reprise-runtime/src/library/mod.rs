@@ -11,6 +11,7 @@ pub mod loudness;
 pub mod lookup;
 pub mod metadata;
 pub mod query;
+pub mod replaygain;
 pub mod scan;
 pub mod watch;
 
@@ -27,6 +28,10 @@ pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};
 pub use query::{
     album_detail, list_albums, list_roots, search, stats, AlbumDetail, AlbumSort, AlbumSummary,
     LibraryStats, RootInfo, SearchResults, TrackRow,
+};
+pub use replaygain::{
+    compute_playback_gain, parse_gain_db, parse_peak, r128_to_replaygain, read_replaygain_tags,
+    PlaybackGain, ReplayGainMode, ReplayGainSettings, ReplayGainSource, ReplayGainTagValues,
 };
 pub use scan::{scan, ScanError, ScanOptions, ScanProgress, ScanReport};
 pub use watch::LibraryWatcher;
