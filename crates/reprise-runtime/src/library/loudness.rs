@@ -167,7 +167,11 @@ struct DecodedMeasure {
 }
 
 /// 解码并测量单个文件；不修改文件。
-fn measure_file(path: &Path, oversample: u32) -> Result<DecodedMeasure> {
+fn measure_file(
+    path: &Path,
+    oversample: u32,
+    cancel: Option<&AtomicBool>,
+) -> Result<DecodedMeasure> {
     let file = File::open(path)
         .map_err(|e| Error::new(format!("open {}: {e}", path.display())))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -192,8 +196,13 @@ fn measure_file(path: &Path, oversample: u32) -> Result<DecodedMeasure> {
     let mut analyzer: Option<EbuR128> = None;
     let mut meter: Option<TruePeakMeter> = None;
     let mut channels = 0usize;
+    let mut packet_count: u32 = 0;
 
     loop {
+        packet_count = packet_count.wrapping_add(1);
+        if packet_count % 16 == 0 && cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(Error::new("cancelled"));
+        }
         let packet = match format.next_packet() {
             Ok(packet) => packet,
             Err(symphonia::core::errors::Error::IoError(err))
@@ -296,7 +305,7 @@ pub fn measure_album(
                     let _guard = progress_lock.lock().unwrap_or_else(|e| e.into_inner());
                     callback(index, tracks.len(), title);
                 }
-                let measured = measure_file(Path::new(path), oversample).map_err(|e| e.to_string());
+                let measured = measure_file(Path::new(path), oversample, cancel).map_err(|e| e.to_string());
                 *slots[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(measured);
             });
         }

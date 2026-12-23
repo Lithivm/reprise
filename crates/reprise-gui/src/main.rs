@@ -302,8 +302,12 @@ pub enum UiEvent {
     LibraryEditDone {
         result: Result<(), String>,
     },
-    /// 资料库响度扫描进度（"已处理/总数 曲名"）。
-    LibraryLoudnessProgress(String),
+    /// 资料库响度扫描进度（当前曲目 index/total 与曲名）。
+    LibraryLoudnessProgress {
+        index: usize,
+        total: usize,
+        title: String,
+    },
     /// 资料库响度扫描完成。
     LibraryLoudnessDone {
         album_key: String,
@@ -1117,8 +1121,23 @@ impl RepriseApp {
                 self.library.hovered_cover = None;
                 self.library_reload(cx);
             }
-            UiEvent::LibraryLoudnessProgress(text) => {
-                self.library.loudness_progress = Some(text);
+            UiEvent::LibraryLoudnessProgress {
+                index,
+                total,
+                title,
+            } => {
+                if let Some(modal) = self.library.loudness_modal.as_mut() {
+                    let processed = if title.is_empty() {
+                        index
+                    } else {
+                        (index + 1).min(total)
+                    };
+                    modal.phase = view_library::LoudnessPhase::Scanning {
+                        processed,
+                        total,
+                        title,
+                    };
+                }
             }
             UiEvent::LibraryLoudnessDone {
                 album_key,
@@ -1126,19 +1145,22 @@ impl RepriseApp {
                 result,
             } => {
                 self.library.loudness_scanning = false;
-                self.library.loudness_progress = None;
+                self.library.loudness_cancel = None;
                 match result {
-                    Ok(result) if result.cancelled => {}
-                    Ok(result) => {
-                        self.library.loudness_modal = Some(view_library::LoudnessModal {
-                            album_key,
-                            tracks,
-                            result,
-                            reference_lufs: self.settings.replaygain_target_lufs,
-                            oversample: self.settings.replaygain_true_peak_oversample,
-                        });
+                    Ok(result) if result.cancelled => {
+                        self.library.loudness_modal = None;
                     }
-                    Err(error) => self.toast_error(self.t("loudness_failed"), error),
+                    Ok(result) => {
+                        if let Some(modal) = self.library.loudness_modal.as_mut() {
+                            if modal.album_key == album_key && modal.tracks == tracks {
+                                modal.phase = view_library::LoudnessPhase::Results(result);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.library.loudness_modal = None;
+                        self.toast_error(self.t("loudness_failed"), error);
+                    }
                 }
             }
             UiEvent::LibraryRootPicked(path) => {
