@@ -68,7 +68,7 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 
 ### 视觉系统
 
-- **全局播放条**：与侧栏品牌区共用 38 个逻辑像素的顶排高度，最小化、最大化和关闭按钮位于右上角。左侧是乱序、曲目切换与循环控件，中间是封面、曲目信息与可定位的底边进度条，右侧是音量滑块和队列。乱序与循环互斥。队列、输出设备与信号路径面板浮在页面上方。空闲时仍保留播放条。
+- **全局播放条**：与侧栏品牌区共用 76 个逻辑像素的顶排高度，最小化、最大化和关闭按钮位于右上角。左侧是乱序、曲目切换与循环控件，中间是封面、曲目信息与可定位的底边进度条，右侧是音量滑块和队列。乱序与循环互斥。队列、输出设备与信号路径面板浮在页面上方。空闲时仍保留播放条。
 
 - **Palette**：内置 Default（内部键 `nethub`，默认系列）、JetBrains、JetBrains Islands、One、Ayu、Tokyo Night、Catppuccin、Nord、Gruvbox。`[gui].theme_family` 选择系列，原有 `[gui].theme` 保留深色、浅色与跟随系统；Ayu 额外支持 Mirage。主题只是 `theme.rs` 里的色值常量（无资源文件，每个系列仅增加几 KB 编译体积），新主题须通过对比度测试。
 - **配色来源署名**：Default 配色映射自 Lithivm/NetHub（MIT）的 `DESIGN.md` / `style.css` 浅深 token；Tokyo Night、Catppuccin、Nord、Gruvbox 分别取自 enkia/tokyo-night-vscode-theme、catppuccin/catppuccin、nordtheme/nord、morhetz/gruvbox 的公开配色。

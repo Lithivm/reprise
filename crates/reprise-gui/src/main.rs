@@ -1644,7 +1644,7 @@ pub fn fmt_speed(bps: f64) -> String {
 }
 
 const WINDOW_BUTTON_HEIGHT: f32 = 38.0;
-const TITLEBAR_HEIGHT: f32 = WINDOW_BUTTON_HEIGHT;
+const TITLEBAR_HEIGHT: f32 = 76.0;
 
 impl RepriseApp {
     fn window_titlebar(
@@ -1764,21 +1764,17 @@ impl Render for RepriseApp {
             .border_color(rgb(pal.border))
             .child(
                 div()
-                    .pb(px(38.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(TITLEBAR_HEIGHT))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(branding::reprise(38.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .h(px(TITLEBAR_HEIGHT))
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(branding::reprise(TITLEBAR_HEIGHT))
-                            .child(
-                                div()
-                                    .text_size(px(20.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Reprise"),
-                            ),
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Reprise"),
                     ),
             );
         let active_jobs = self
