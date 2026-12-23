@@ -184,7 +184,9 @@ impl RepriseApp {
         .right_0();
 
         let cover = div()
-            .size(px(34.0))
+            .w(px(crate::TITLEBAR_HEIGHT))
+            .max_w(relative(0.38))
+            .h_full()
             .flex_shrink_0()
             .bg(rgb(palette.card))
             .flex()
@@ -199,8 +201,7 @@ impl RepriseApp {
             .items_center()
             .flex_1()
             .min_w_0()
-            .h(px(34.0))
-            .rounded_sm()
+            .h_full()
             .overflow_hidden()
             .bg(rgb(palette.card_hover))
             .child(cover)
@@ -219,8 +220,8 @@ impl RepriseApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.0))
-                            .line_height(px(14.0))
+                            .text_size(px(15.0))
+                            .line_height(px(19.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -228,8 +229,8 @@ impl RepriseApp {
                         el.child(
                             div()
                                 .truncate()
-                                .text_size(px(10.0))
-                                .line_height(px(12.0))
+                                .text_size(px(12.0))
+                                .line_height(px(16.0))
                                 .text_color(rgb(palette.muted))
                                 .child(subtitle.clone()),
                         )

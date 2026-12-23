@@ -1643,7 +1643,11 @@ pub fn fmt_speed(bps: f64) -> String {
     }
 }
 
-const TITLEBAR_HEIGHT: f32 = 38.0;
+const WINDOW_BUTTON_HEIGHT: f32 = 38.0;
+#[cfg(windows)]
+const TITLEBAR_HEIGHT: f32 = 70.0;
+#[cfg(not(windows))]
+const TITLEBAR_HEIGHT: f32 = WINDOW_BUTTON_HEIGHT;
 
 impl RepriseApp {
     fn window_titlebar(
@@ -1658,7 +1662,8 @@ impl RepriseApp {
                 .items_center()
                 .justify_center()
                 .w(px(45.0))
-                .h_full()
+                .h(px(WINDOW_BUTTON_HEIGHT))
+                .self_start()
                 .hover(move |s| s.bg(rgb(hover_bg)))
                 .child(crate::icons::icon(name, color, 15.0))
         };
@@ -1675,6 +1680,7 @@ impl RepriseApp {
             .items_center()
             .h(px(TITLEBAR_HEIGHT))
             .flex_shrink_0()
+            .when(cfg!(windows), |el| el.bg(rgb(pal.card)))
             .child(leading)
             // 最小化/关闭用客户区按钮：on_mouse_down + 窗口 API（minimize_window/
             // remove_window），hover 与应用其余控件走同一条重绘路径。
@@ -1695,7 +1701,8 @@ impl RepriseApp {
                     .items_center()
                     .justify_center()
                     .w(px(45.0))
-                    .h_full()
+                    .h(px(WINDOW_BUTTON_HEIGHT))
+                    .self_start()
                     .hover(move |s| s.bg(rgb(pal.card_hover)))
                     .child(crate::icons::icon(
                         if maximized {

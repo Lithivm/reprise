@@ -3235,14 +3235,8 @@ impl RepriseApp {
             .min_h_0()
             .w_full()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .flex_1()
-                    .min_h_0()
+                widgets::page()
                     .w_full()
-                    .p(px(24.0))
                     .child(header)
                     .child(toolbar)
                     .child(widgets::scroll("library-detail-scroll").child(rows)),

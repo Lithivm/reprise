@@ -152,6 +152,7 @@ pub fn page() -> Div {
         .min_h_0()
         .gap_4()
         .p(px(24.0))
+        .when(cfg!(windows), |el| el.pt(px(4.0)))
 }
 
 pub fn page_header(pal: Palette, title: &'static str, subtitle: &'static str) -> Div {
