@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn cover_edit_rewrites_embedded_and_external_cover() {
-        use lofty::file::{AudioFile, TaggedFileExt};
+        use lofty::file::TaggedFileExt;
         let dir = std::env::temp_dir().join(format!(
             "reprise-library-cover-edit-{}",
             std::process::id()

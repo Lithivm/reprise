@@ -63,102 +63,163 @@ pub fn db_to_linear(db: f64) -> f64 {
     10.0f64.powf(db / 20.0)
 }
 
-/// 48 tap / phase-factor Hanning 窗 sinc 多相插值器（与 libebur128 同款数学，
-/// 参考 `ebur128` crate（MIT，Sebastian Dröge / Jan Kokemüller）的插值公式，
-/// 改为运行期可编辑倍数 1/2/4/8）。
-struct TruePeakMeter {
-    factor: usize,
-    active_taps: usize,
-    /// filter[i][p]：第 i 个最近历史样本对第 p 个插值相位的系数。
-    filter: Vec<[f32; 8]>,
-    buffers: Vec<Vec<f32>>,
-    positions: Vec<usize>,
-    peaks: Vec<f64>,
-    sample_peaks: Vec<f64>,
-}
+/// 48 tap Hanning 窗 sinc 多相插值器（与 libebur128 同款数学，参考 `ebur128`
+/// crate（MIT）的插值公式），倍数 1/2/4/8 做编译期特化 + 镜像缓冲（去取模/边界分支）。
+macro_rules! define_interp_meter {
+    ($name:ident, $factor:expr, $taps:expr) => {
+        struct $name {
+            /// filter[i][phase]：第 i 个最近历史样本对第 phase 个插值相位的系数。
+            filter: [[f32; $factor]; $taps],
+            /// 每声道镜像缓冲：长度 2*$taps，读历史为连续切片。
+            buffers: Vec<f32>,
+            positions: Vec<usize>,
+            peaks: Vec<f64>,
+            sample_peaks: Vec<f64>,
+            channels: usize,
+        }
 
-const INTERP_TAPS: usize = 48;
+        impl $name {
+            fn new(channels: usize) -> Self {
+                const ALMOST_ZERO: f64 = 0.000001;
+                let window = INTERP_TAPS as f64;
+                let mut filter = [[0f32; $factor]; $taps];
+                let mut j = 0usize;
+                for row in filter.iter_mut() {
+                    for coeff in row.iter_mut() {
+                        let jf = j as f64;
+                        let w = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * jf / window).cos());
+                        let m = jf - window / 2.0;
+                        let f = $factor as f64;
+                        *coeff = if m.abs() > ALMOST_ZERO {
+                            (w * (m * std::f64::consts::PI / f).sin()
+                                / (m * std::f64::consts::PI / f)) as f32
+                        } else {
+                            w as f32
+                        };
+                        j += 1;
+                    }
+                }
+                Self {
+                    filter,
+                    buffers: vec![0.0f32; channels * 2 * $taps],
+                    positions: vec![0; channels],
+                    peaks: vec![0.0; channels],
+                    sample_peaks: vec![0.0; channels],
+                    channels,
+                }
+            }
 
-impl TruePeakMeter {
-    fn new(channels: usize, factor: u32) -> Self {
-        let factor = match factor {
-            1 | 2 | 4 | 8 => factor as usize,
-            _ => 4,
-        };
-        let active_taps = INTERP_TAPS / factor;
-        let mut filter = vec![[0f32; 8]; active_taps];
-        if factor > 1 {
-            const ALMOST_ZERO: f64 = 0.000001;
-            let window = (INTERP_TAPS + 1 - 1) as f64; // 48
-            let mut j = 0usize;
-            for row in filter.iter_mut() {
-                for coeff in row.iter_mut().take(factor) {
-                    let jf = j as f64;
-                    let w = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * jf / window).cos());
-                    let m = jf - window / 2.0;
-                    let f = factor as f64;
-                    *coeff = if m.abs() > ALMOST_ZERO {
-                        (w * (m * std::f64::consts::PI / f).sin()
-                            / (m * std::f64::consts::PI / f)) as f32
-                    } else {
-                        w as f32
-                    };
-                    j += 1;
+            #[inline(always)]
+            fn push_frame(&mut self, frame: &[f32]) {
+                for channel in 0..self.channels {
+                    let sample = frame[channel];
+                    let abs = (sample as f64).abs();
+                    if abs > self.sample_peaks[channel] {
+                        self.sample_peaks[channel] = abs;
+                    }
+                    let mut pos = self.positions[channel];
+                    pos = if pos == 0 { ($taps - 1) } else { pos - 1 };
+                    self.positions[channel] = pos;
+                    let base = channel * 2 * $taps;
+                    self.buffers[base + pos] = sample;
+                    self.buffers[base + pos + ($taps as usize)] = sample;
+                    let hist = &self.buffers[base + pos..base + pos + $taps];
+                    let mut outputs = [0.0f32; $factor];
+                    for (i, coeffs) in self.filter.iter().enumerate() {
+                        let h = hist[i];
+                        for phase in 0..$factor {
+                            outputs[phase] += h * coeffs[phase];
+                        }
+                    }
+                    let mut peak = self.peaks[channel];
+                    for value in outputs {
+                        let value = (value as f64).abs();
+                        if value > peak {
+                            peak = value;
+                        }
+                    }
+                    self.peaks[channel] = peak;
                 }
             }
         }
+    };
+}
+
+define_interp_meter!(MeterF2, 2, 24);
+define_interp_meter!(MeterF4, 4, 12);
+define_interp_meter!(MeterF8, 8, 6);
+
+struct MeterF1 {
+    sample_peaks: Vec<f64>,
+    channels: usize,
+}
+
+impl MeterF1 {
+    fn new(channels: usize) -> Self {
         Self {
-            factor,
-            active_taps,
-            filter,
-            buffers: vec![vec![0.0f32; active_taps]; channels],
-            positions: vec![0; channels],
-            peaks: vec![0.0; channels],
             sample_peaks: vec![0.0; channels],
+            channels,
         }
     }
 
+    #[inline(always)]
     fn push_frame(&mut self, frame: &[f32]) {
-        for (channel, &sample) in frame.iter().enumerate() {
-            let buf = &mut self.buffers[channel];
-            // 环形缓冲：位置指向最新样本。
-            let pos = &mut self.positions[channel];
-            *pos = (*pos + self.active_taps - 1) % self.active_taps;
-            buf[*pos] = sample;
-            let abs = sample.abs() as f64;
+        for channel in 0..self.channels {
+            let abs = (frame[channel] as f64).abs();
             if abs > self.sample_peaks[channel] {
                 self.sample_peaks[channel] = abs;
             }
-            if self.factor == 1 {
-                if abs > self.peaks[channel] {
-                    self.peaks[channel] = abs;
-                }
-                continue;
-            }
-            let mut outputs = [0.0f32; 8];
-            for (i, coeffs) in self.filter.iter().enumerate() {
-                let history = buf[(self.positions[channel] + i) % self.active_taps];
-                for phase in 0..self.factor {
-                    outputs[phase] += history * coeffs[phase];
-                }
-            }
-            for output in &outputs[..self.factor] {
-                let abs = output.abs() as f64;
-                if abs > self.peaks[channel] {
-                    self.peaks[channel] = abs;
-                }
-            }
+        }
+    }
+}
+
+enum TruePeakMeter {
+    X1(MeterF1),
+    X2(MeterF2),
+    X4(MeterF4),
+    X8(MeterF8),
+}
+
+impl TruePeakMeter {
+    fn new(channels: usize, factor: u32) -> Self {
+        match factor {
+            2 => Self::X2(MeterF2::new(channels)),
+            4 => Self::X4(MeterF4::new(channels)),
+            8 => Self::X8(MeterF8::new(channels)),
+            _ => Self::X1(MeterF1::new(channels)),
+        }
+    }
+
+    #[inline(always)]
+    fn push_frame(&mut self, frame: &[f32]) {
+        match self {
+            Self::X1(meter) => meter.push_frame(frame),
+            Self::X2(meter) => meter.push_frame(frame),
+            Self::X4(meter) => meter.push_frame(frame),
+            Self::X8(meter) => meter.push_frame(frame),
         }
     }
 
     fn max_true_peak(&self) -> f64 {
-        self.peaks.iter().cloned().fold(0.0, f64::max)
+        match self {
+            Self::X1(meter) => meter.sample_peaks.iter().cloned().fold(0.0, f64::max),
+            Self::X2(meter) => meter.peaks.iter().cloned().fold(0.0, f64::max),
+            Self::X4(meter) => meter.peaks.iter().cloned().fold(0.0, f64::max),
+            Self::X8(meter) => meter.peaks.iter().cloned().fold(0.0, f64::max),
+        }
     }
 
     fn max_sample_peak(&self) -> f64 {
-        self.sample_peaks.iter().cloned().fold(0.0, f64::max)
+        match self {
+            Self::X1(meter) => meter.sample_peaks.iter().cloned().fold(0.0, f64::max),
+            Self::X2(meter) => meter.sample_peaks.iter().cloned().fold(0.0, f64::max),
+            Self::X4(meter) => meter.sample_peaks.iter().cloned().fold(0.0, f64::max),
+            Self::X8(meter) => meter.sample_peaks.iter().cloned().fold(0.0, f64::max),
+        }
     }
 }
+
+const INTERP_TAPS: usize = 48;
 
 struct DecodedMeasure {
     analyzer: EbuR128,
