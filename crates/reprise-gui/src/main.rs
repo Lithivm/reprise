@@ -1643,10 +1643,9 @@ pub fn fmt_speed(bps: f64) -> String {
     }
 }
 
+const TITLEBAR_HEIGHT: f32 = 38.0;
+
 impl RepriseApp {
-    /// 无框窗口的自绘标题栏：整条为拖拽区（双击最大化），右侧三个原生窗口控件
-    /// （最小化/最大化-还原/关闭）。配合 `TitlebarOptions::appears_transparent`
-    /// 隐藏系统标题栏；边缘缩放由 gpui 平台层处理。
     fn window_titlebar(
         &self,
         pal: Palette,
@@ -1663,22 +1662,20 @@ impl RepriseApp {
                 .hover(move |s| s.bg(rgb(hover_bg)))
                 .child(crate::icons::icon(name, color, 15.0))
         };
+        #[cfg(windows)]
+        let leading = self.view_player(cx);
+        #[cfg(not(windows))]
+        let leading = div()
+            .window_control_area(WindowControlArea::Drag)
+            .flex_1()
+            .h_full();
         div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(38.0))
+            .h(px(TITLEBAR_HEIGHT))
             .flex_shrink_0()
-            // 拖拽区只覆盖控件左侧的空白。不能整条都设 Drag：gpui 绘制时父 div 的
-            // hitbox 先于子元素插入 window_control_hitboxes，而命中回调按插入顺序取
-            // 首个匹配——整条 Drag 的 hitbox 盖住控件且排在最前，会把 Min/Max/Close
-            // 的点击全抢成拖动，导致三个控件失灵。
-            .child(
-                div()
-                    .window_control_area(WindowControlArea::Drag)
-                    .flex_1()
-                    .h_full(),
-            )
+            .child(leading)
             // 最小化/关闭用客户区按钮：on_mouse_down + 窗口 API（minimize_window/
             // remove_window），hover 与应用其余控件走同一条重绘路径。
             .child(widgets::click(
@@ -1837,19 +1834,20 @@ impl Render for RepriseApp {
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。
         let mut content_col = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .child(self.window_titlebar(pal, window.is_maximized(), cx));
-        #[cfg(windows)]
-        {
-            content_col = content_col.child(self.view_player(cx));
-        }
         if let Some(notice) = self.render_noticebar(cx) {
             content_col = content_col.child(notice);
         }
         content_col = content_col.child(content);
+        #[cfg(windows)]
+        if let Some(panel) = self.view_player_panel(cx) {
+            content_col = content_col.child(panel);
+        }
         let mut root = div()
             .size_full()
             .relative()

@@ -3103,10 +3103,20 @@ impl RepriseApp {
         let mut rows = div().flex().flex_col().text_sm();
         #[cfg(windows)]
         let playback_tracks: std::sync::Arc<[_]> = detail.tracks.iter().map(|track| {
-            reprise_runtime::player::QueueTrack {
-                path: track.path.clone().into(),
-                title: track.title.clone(),
-            }
+            (
+                reprise_runtime::player::QueueTrack {
+                    path: track.path.clone().into(),
+                    title: track.title.clone(),
+                },
+                crate::view_player::PlayerTrackInfo {
+                    subtitle: match (track.artist.is_empty(), track.album.is_empty()) {
+                        (false, false) => format!("{} — {}", track.artist, track.album),
+                        (false, true) => track.artist.clone(),
+                        _ => track.album.clone(),
+                    },
+                    cover: album_cover_image.clone(),
+                },
+            )
         }).collect();
         for (index, track) in detail.tracks.iter().enumerate() {
             let number = track
@@ -3191,7 +3201,6 @@ impl RepriseApp {
             #[cfg(windows)]
             {
                 let queue = playback_tracks.clone();
-                let cover = album_cover_image.clone();
                 row = row.child(widgets::text_button(
                     ("lib-track-play", track_id as u64),
                     None,
@@ -3200,15 +3209,15 @@ impl RepriseApp {
                     widgets::ButtonKind::Secondary,
                     false,
                     cx,
-                    move |this, _, cx| this.play_library_track(queue.clone(), index, cover.clone(), cx),
+                    move |this, _, cx| this.play_library_track(&queue, index, cx),
                 )).child(widgets::icon_button(
                     ("lib-track-enqueue", track_id as u64),
                     "plus",
                     self.t("player_enqueue"),
                     pal, false, false, cx,
                     {
-                        let track = playback_tracks[index].clone();
-                        move |this, _, cx| this.enqueue_library_track(track.clone(), cx)
+                        let (track, info) = playback_tracks[index].clone();
+                        move |this, _, cx| this.enqueue_library_track(track.clone(), info.clone(), cx)
                     },
                 ));
             }

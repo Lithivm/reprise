@@ -1,5 +1,6 @@
 use std::{
-    path::Path,
+    collections::HashMap,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
 };
 
@@ -13,11 +14,16 @@ use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
 
 type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
 
+#[derive(Clone)]
+pub struct PlayerTrackInfo {
+    pub subtitle: String,
+    pub cover: Option<Arc<Image>>,
+}
+
 #[derive(Default)]
 pub struct PlayerUi {
     player: Player,
-    title: String,
-    cover: Option<Arc<Image>>,
+    track_info: HashMap<PathBuf, PlayerTrackInfo>,
     endpoints: Vec<Endpoint>,
     scanning: Option<mpsc::Receiver<Endpoints>>,
     error: Option<String>,
@@ -27,21 +33,30 @@ pub struct PlayerUi {
 }
 
 impl RepriseApp {
-    pub fn enqueue_library_track(&mut self, track: QueueTrack, cx: &mut Context<Self>) {
+    pub fn enqueue_library_track(
+        &mut self,
+        track: QueueTrack,
+        info: PlayerTrackInfo,
+        cx: &mut Context<Self>,
+    ) {
+        self.player.track_info.insert(track.path.clone(), info);
         self.player.player.enqueue(track);
         self.player.queue_open = true;
+        self.player.details_open = false;
         cx.notify();
     }
 
     pub fn play_library_track(
         &mut self,
-        queue: Arc<[QueueTrack]>,
+        tracks: &[(QueueTrack, PlayerTrackInfo)],
         index: usize,
-        cover: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
-        self.player.title = queue[index].title.clone();
-        self.player.cover = cover;
+        self.player.track_info = tracks
+            .iter()
+            .map(|(track, info)| (track.path.clone(), info.clone()))
+            .collect();
+        let queue = tracks.iter().map(|(track, _)| track.clone()).collect();
         self.player.error = None;
         if self.settings.playback_endpoint_id.is_empty() {
             self.player.initial_track = Some((queue, index));
@@ -119,9 +134,6 @@ impl RepriseApp {
             self.settings.playback_shared,
             self.settings.playback_volume,
         );
-        if let Some(track) = self.player.player.current() {
-            self.player.title.clone_from(&track.title);
-        }
         self.player.scanning.is_some() || self.player.player.busy()
     }
 
@@ -131,131 +143,161 @@ impl RepriseApp {
         let snapshot = player.snapshot();
         let paused = player.paused();
         let busy = player.busy();
-        let rate = snapshot
-            .output
+        let current = self
+            .player
+            .initial_track
             .as_ref()
-            .map(|path| path.source.signal.rate)
-            .unwrap_or(0);
-        let title = if self.player.title.is_empty() {
-            self.t("player_idle").to_owned()
-        } else {
-            self.player.title.clone()
-        };
-        let seekable = snapshot
-            .duration
-            .filter(|duration| *duration > 0 && (busy || paused));
-        let progress = snapshot
-            .duration
-            .filter(|duration| *duration > 0)
-            .map_or(0.0, |duration| {
-                (snapshot.position as f32 / duration as f32).min(1.0)
-            });
-        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-        let measure = bounds.clone();
-        let track_bar = div()
-            .id("player-progress")
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h(px(14.0))
-            .flex()
-            .items_center()
-            .when(seekable.is_some(), |el| el.cursor_pointer())
-            .child(
-                div()
-                    .w_full()
-                    .h(px(3.0))
-                    .rounded_full()
-                    .bg(rgb(palette.border))
-                    .child(
-                        div()
-                            .w(relative(progress))
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(palette.focus_accent())),
-                    ),
-            )
-            .child(
-                canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if let Some(duration) = seekable {
-                        let track = bounds.get();
-                        let width = f32::from(track.size.width);
-                        if width > 0.0 {
-                            let fraction = (f32::from(event.position.x - track.origin.x) / width)
-                                .clamp(0.0, 1.0);
-                            this.player
-                                .player
-                                .seek((duration as f64 * f64::from(fraction)).round() as u64);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }
-                }),
-            );
-        let time = |frames| {
-            if rate == 0 {
-                return "–:––".to_owned();
-            }
-            let seconds: u64 = frames / u64::from(rate);
-            format!("{}:{:02}", seconds / 60, seconds % 60)
-        };
+            .map(|(tracks, index)| &tracks[*index])
+            .or_else(|| player.current());
+        let info = current.and_then(|track| self.player.track_info.get(&track.path));
+        let title =
+            current.map_or_else(|| self.t("player_idle").into(), |track| track.title.clone());
+        let subtitle = self
+            .player
+            .error
+            .as_ref()
+            .or(snapshot.error.as_ref())
+            .or_else(|| info.map(|info| &info.subtitle));
+        let duration = snapshot.duration.filter(|duration| *duration > 0);
+        let seekable = duration.filter(|_| busy || paused);
+        let progress = duration.map_or(0.0, |duration| {
+            (snapshot.position as f32 / duration as f32).min(1.0)
+        });
+        let track_bar = player_slider(
+            "player-progress",
+            progress,
+            false,
+            seekable.is_some(),
+            palette,
+            cx,
+            move |this, fraction| {
+                if let Some(duration) = seekable {
+                    this.player
+                        .player
+                        .seek((duration as f64 * f64::from(fraction)).round() as u64);
+                }
+            },
+        )
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0();
+
         let cover = div()
-            .size(px(32.0))
+            .size(px(34.0))
             .flex_shrink_0()
-            .rounded_md()
-            .overflow_hidden()
-            .bg(rgb(palette.card_hover))
+            .bg(rgb(palette.card))
             .flex()
             .items_center()
             .justify_center();
-        let cover = match &self.player.cover {
+        let cover = match info.and_then(|info| info.cover.as_ref()) {
             Some(image) => cover.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)),
             None => cover.child(crate::icons::icon("musical-note", palette.muted, 17.0)),
         };
         let now_playing = div()
             .flex()
             .items_center()
-            .gap_2()
             .flex_1()
             .min_w_0()
-            .rounded_lg()
-            .bg(rgb(palette.card))
-            .px(px(9.0))
-            .py(px(5.0))
+            .h(px(34.0))
+            .rounded_sm()
+            .overflow_hidden()
+            .bg(rgb(palette.card_hover))
             .child(cover)
             .child(
                 div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_sm().child(title))
+                    .h_full()
+                    .px(px(5.0))
+                    .pb(px(3.0))
+                    .text_center()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(rgb(palette.muted))
-                            .child(time(snapshot.position))
-                            .child(track_bar)
-                            .child(snapshot.duration.map_or_else(|| "–:––".to_owned(), time)),
-                    ),
+                            .truncate()
+                            .text_size(px(12.0))
+                            .line_height(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .when_some(subtitle, |el, subtitle| {
+                        el.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.0))
+                                .line_height(px(12.0))
+                                .text_color(rgb(palette.muted))
+                                .child(subtitle.clone()),
+                        )
+                    })
+                    .child(track_bar),
             );
+        let button =
+            |id,
+             glyph,
+             label,
+             size,
+             active,
+             disabled,
+             cx: &mut Context<Self>,
+             handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                let color = if active {
+                    palette.focus_accent()
+                } else if disabled {
+                    palette.muted
+                } else {
+                    palette.fg
+                };
+                let button = div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(26.0))
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .rounded_sm()
+                    .child(crate::icons::icon(glyph, color, size));
+                let button = widgets::attach_tooltip(button, label, palette);
+                if disabled {
+                    button
+                } else {
+                    widgets::click(
+                        button
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(palette.card_hover))),
+                        cx,
+                        handler,
+                    )
+                }
+            };
+        let repeat = player.repeat();
         let transport = div()
             .flex()
             .items_center()
-            .gap_1()
             .flex_shrink_0()
-            .child(widgets::icon_button(
+            .child(button(
+                "player-shuffle",
+                "player-shuffle",
+                self.t("player_shuffle"),
+                15.0,
+                false,
+                player.queue().len() < 2,
+                cx,
+                |this, _, cx| {
+                    this.player.player.shuffle_remaining();
+                    cx.notify();
+                },
+            ))
+            .child(button(
                 "player-prev",
                 "player-previous",
                 self.t("player_previous"),
-                palette,
+                19.0,
                 false,
                 !player.can_step(-1),
                 cx,
@@ -264,7 +306,7 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(widgets::icon_button(
+            .child(button(
                 "player-toggle",
                 if busy { "player-pause" } else { "player-play" },
                 self.t(if busy {
@@ -272,8 +314,8 @@ impl RepriseApp {
                 } else {
                     "player_resume"
                 }),
-                palette,
-                true,
+                24.0,
+                false,
                 !busy && !paused && player.current().is_none(),
                 cx,
                 |this, _, cx| {
@@ -285,11 +327,11 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(widgets::icon_button(
+            .child(button(
                 "player-next",
                 "player-next",
                 self.t("player_next"),
-                palette,
+                19.0,
                 false,
                 !player.can_step(1),
                 cx,
@@ -297,82 +339,122 @@ impl RepriseApp {
                     this.player.player.step(1);
                     cx.notify();
                 },
+            ))
+            .child(button(
+                "player-repeat",
+                if repeat == RepeatMode::One {
+                    "player-repeat-one"
+                } else {
+                    "player-repeat"
+                },
+                self.t(match repeat {
+                    RepeatMode::Off => "player_repeat_off",
+                    RepeatMode::All => "player_repeat_all",
+                    RepeatMode::One => "player_repeat_one",
+                }),
+                15.0,
+                repeat != RepeatMode::Off,
+                false,
+                cx,
+                |this, _, cx| {
+                    this.player.player.cycle_repeat();
+                    cx.notify();
+                },
             ));
-        let details = widgets::icon_button(
-            "player-details",
-            "player-volume",
-            self.t("player_details"),
+        let volume = player_slider(
+            "player-volume-slider",
+            f32::from(self.settings.playback_volume) / 100.0,
+            true,
+            true,
             palette,
-            self.player.details_open,
-            false,
             cx,
-            |this, _, cx| {
-                this.player.details_open = !this.player.details_open;
-                if this.player.details_open {
-                    this.scan_player_endpoints();
+            |this, fraction| {
+                let volume = (fraction * 100.0).round() as u8;
+                if this.settings.playback_volume != volume {
+                    this.settings.playback_volume = volume;
+                    this.save_playback_settings();
                 }
-                cx.notify();
             },
-        );
-        let queue = widgets::icon_button(
-            "player-queue",
-            "queue-list",
-            self.t("player_queue"),
-            palette,
-            self.player.queue_open,
-            false,
-            cx,
-            |this, _, cx| {
-                this.player.queue_open = !this.player.queue_open;
-                cx.notify();
-            },
-        );
-        let mut header = div()
+        )
+        .w(px(65.0));
+        let drag_space = || {
+            div()
+                .w(px(8.0))
+                .h_full()
+                .flex_shrink_0()
+                .window_control_area(WindowControlArea::Drag)
+        };
+        div()
             .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px(px(14.0))
-                    .py(px(6.0))
-                    .child(transport)
-                    .child(now_playing)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.muted))
-                                    .child(format!("{}%", self.settings.playback_volume)),
-                            )
-                            .child(details)
-                            .child(queue),
-                    ),
-            );
-        if self.player.details_open {
-            header = header.child(self.view_player_details(cx));
-        } else if let Some(error) = self.player.error.as_ref().or(snapshot.error.as_ref()) {
-            header = header.child(
-                div()
-                    .px(px(14.0))
-                    .pb(px(5.0))
-                    .text_sm()
-                    .child(error.clone()),
-            );
-        }
-        if self.player.queue_open {
-            header = header.child(self.view_playback_queue(cx));
-        }
-        header
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(drag_space())
+            .child(transport)
+            .child(drag_space())
+            .child(now_playing)
+            .child(drag_space())
+            .child(button(
+                "player-details",
+                "player-volume",
+                self.t("player_details"),
+                16.0,
+                self.player.details_open,
+                false,
+                cx,
+                |this, _, cx| {
+                    this.player.details_open = !this.player.details_open;
+                    this.player.queue_open = false;
+                    if this.player.details_open {
+                        this.scan_player_endpoints();
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(volume)
+            .child(drag_space())
+            .child(button(
+                "player-queue",
+                "queue-list",
+                self.t("player_queue"),
+                17.0,
+                self.player.queue_open,
+                false,
+                cx,
+                |this, _, cx| {
+                    this.player.queue_open = !this.player.queue_open;
+                    this.player.details_open = false;
+                    cx.notify();
+                },
+            ))
+            .child(drag_space())
+    }
+
+    pub fn view_player_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let panel = if self.player.queue_open {
+            self.view_playback_queue(cx)
+        } else if self.player.details_open {
+            self.view_player_details(cx)
+        } else {
+            return None;
+        };
+        let palette = self.pal();
+        Some(
+            div()
+                .absolute()
+                .top(px(crate::TITLEBAR_HEIGHT + 4.0))
+                .right(px(8.0))
+                .w(px(420.0))
+                .max_w(relative(0.95))
+                .occlude()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.card))
+                .shadow_lg()
+                .child(panel),
+        )
     }
 
     fn view_playback_queue(&self, cx: &mut Context<Self>) -> Div {
@@ -458,44 +540,12 @@ impl RepriseApp {
                     .child(remove),
             );
         }
-        let repeat = match self.player.player.repeat() {
-            RepeatMode::Off => "player_repeat_off",
-            RepeatMode::All => "player_repeat_all",
-            RepeatMode::One => "player_repeat_one",
-        };
-        let shuffle = widgets::text_button(
-            "player-shuffle",
-            None,
-            self.t("player_shuffle"),
-            palette,
-            widgets::ButtonKind::Secondary,
-            tracks.len() < 2,
-            cx,
-            |this, _, cx| {
-                this.player.player.shuffle_remaining();
-                cx.notify();
-            },
-        );
-        let repeat = widgets::text_button(
-            "player-repeat",
-            None,
-            self.t(repeat),
-            palette,
-            widgets::ButtonKind::Secondary,
-            false,
-            cx,
-            |this, _, cx| {
-                this.player.player.cycle_repeat();
-                cx.notify();
-            },
-        );
         div()
             .flex()
             .flex_col()
             .gap_2()
             .px(px(14.0))
-            .pb(px(7.0))
-            .child(div().flex().gap_2().child(shuffle).child(repeat))
+            .py(px(7.0))
             .when(tracks.is_empty(), |el| {
                 el.child(div().text_sm().child(self.t("player_queue_empty")))
             })
@@ -700,11 +750,13 @@ impl RepriseApp {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.player.title.clone()),
+                        div().flex_1().min_w_0().truncate().child(
+                            self.player
+                                .player
+                                .current()
+                                .map_or("", |track| track.title.as_str())
+                                .to_owned(),
+                        ),
                     )
                     .child(self.settings.playback_endpoint_name.clone()),
             );
@@ -720,4 +772,67 @@ impl RepriseApp {
         }
         footer.child(controls).child(endpoints)
     }
+}
+
+fn player_slider(
+    id: &'static str,
+    fraction: f32,
+    thumb: bool,
+    enabled: bool,
+    palette: crate::Palette,
+    cx: &mut Context<RepriseApp>,
+    change: impl Fn(&mut RepriseApp, f32) + 'static,
+) -> Stateful<Div> {
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let measure = bounds.clone();
+    div()
+        .id(id)
+        .relative()
+        .h(px(if thumb { 24.0 } else { 7.0 }))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .when(!thumb, |el| el.items_end())
+        .when(enabled, |el| el.cursor_pointer())
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(3.0))
+                .bg(rgb(palette.border))
+                .child(div().w(relative(fraction)).h_full().bg(rgb(palette.muted)))
+                .when(thumb, |el| {
+                    el.rounded_full().child(
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .mt(px(-4.0))
+                            .ml(px(-5.0))
+                            .size(px(11.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(palette.muted))
+                            .bg(rgb(palette.card_hover)),
+                    )
+                }),
+        )
+        .child(
+            canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                let track = bounds.get();
+                let width = f32::from(track.size.width);
+                if enabled && width > 0.0 {
+                    let fraction =
+                        (f32::from(event.position.x - track.origin.x) / width).clamp(0.0, 1.0);
+                    change(this, fraction);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }),
+        )
 }

@@ -16,8 +16,11 @@ const ICONS: &[(&str, &str)] = &[
     ("chevron-up", r"m5 15 7-7 7 7"),
     ("player-play", r"M8 4.5 20 12 8 19.5Z"),
     ("player-pause", r"M8 5v14m8-14v14"),
-    ("player-previous", r"M6 5v14m13-14L8 12l11 7Z"),
-    ("player-next", r"M18 5v14M5 5l11 7-11 7Z"),
+    ("player-previous", r"M12 5 2 12l10 7Zm10 0-10 7 10 7Z"),
+    ("player-next", r"M2 5l10 7-10 7Zm10 0 10 7-10 7Z"),
+    ("player-shuffle", r"M3 6h2c5 0 7 12 12 12h4m-3-3 3 3-3 3M3 18h2c2 0 3-2 4-4m6-6c1-1 1-2 3-2h3m-3-3 3 3-3 3"),
+    ("player-repeat", r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3"),
+    ("player-repeat-one", r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3m4-11 2-2v6"),
     ("player-volume", r"M4 9h4l5-4v14l-5-4H4Zm12 0a4.25 4.25 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10"),
     (
         "magnifying-glass",
@@ -114,8 +117,13 @@ pub fn icon(name: &str, color: u32, size: f32) -> gpui::Svg {
         .filter(|(n, _)| *n == name)
         .map(|(_, d)| format!(r#"<path stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"#))
         .collect();
+    let fill = match name {
+        "player-play" | "player-previous" | "player-next" => "currentColor",
+        _ => "none",
+    };
+    let stroke = if name == "player-pause" { 3.0 } else { 1.5 };
     let doc = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">{body}</svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" fill="{fill}" viewBox="0 0 24 24" stroke-width="{stroke}" stroke="currentColor">{body}</svg>"##
     );
     // gpui Svg 仅当 text_color 存在才绘制（见 svg.rs paint）；currentColor 由该色接管。
     svg()
