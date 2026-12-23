@@ -10,6 +10,7 @@ use reprise_net::error::{Error, Result};
 
 pub const LIBRARY_SECTION: &str = "library";
 pub const ROOTS_KEY: &str = "roots";
+pub const ALBUM_ORDER_KEY: &str = "album_order";
 pub const DEFAULTS_SECTION: &str = "defaults";
 pub const OUT_KEY: &str = "out";
 pub const DEFAULT_OUT: &str = "downloads";
@@ -17,6 +18,8 @@ pub const DEFAULT_OUT: &str = "downloads";
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LibraryConfig {
     pub roots: Vec<PathBuf>,
+    /// 手工排序下的专辑键顺序（用户数据，进配置不依赖索引）。
+    pub album_order: Vec<String>,
 }
 
 /// 相对路径按当前工作目录解析为绝对路径（与 GUI `resolve_out_dir` 一致）。
@@ -66,6 +69,12 @@ impl LibraryConfig {
                         cfg.add_root(absolute_path(raw));
                     }
                 }
+                if let Some(order) = table.get(ALBUM_ORDER_KEY).and_then(toml::Value::as_array) {
+                    cfg.album_order = order
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect();
+                }
                 return cfg;
             }
         }
@@ -95,6 +104,15 @@ impl LibraryConfig {
                 self.roots
                     .iter()
                     .map(|path| toml::Value::String(path.to_string_lossy().into_owned()))
+                    .collect(),
+            ),
+        );
+        library.insert(
+            ALBUM_ORDER_KEY.into(),
+            toml::Value::Array(
+                self.album_order
+                    .iter()
+                    .map(|key| toml::Value::String(key.clone()))
                     .collect(),
             ),
         );
@@ -175,6 +193,7 @@ mod tests {
         )
         .unwrap();
         let mut cfg = LibraryConfig::load(&path);
+        cfg.album_order = vec!["tag:a".into(), "tag:b".into()];
         let extra = std::env::temp_dir().join("music-extra");
         assert!(cfg.add_root(extra.clone()));
         assert!(!cfg.add_root(extra.clone()));
@@ -187,12 +206,14 @@ mod tests {
         let reloaded = LibraryConfig::load(&path);
         assert_eq!(reloaded.roots.len(), 2);
         assert!(reloaded.roots.iter().any(|p| same_path(p, &extra)));
+        assert_eq!(reloaded.album_order, vec!["tag:a", "tag:b"]);
     }
 
     #[test]
     fn remove_root_matches_case_insensitively_on_windows() {
         let mut cfg = LibraryConfig {
             roots: vec![PathBuf::from("C:/Music/Rock")],
+            ..LibraryConfig::default()
         };
         let present = cfg.remove_root(Path::new("C:/Music/Rock"));
         assert!(present);

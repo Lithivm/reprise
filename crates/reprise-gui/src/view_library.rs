@@ -21,7 +21,8 @@ pub struct LibraryUiState {
     pub albums: Vec<AlbumSummary>,
     pub roots: Vec<RootInfo>,
     pub stats: LibraryStats,
-    pub sort: AlbumSort,
+    pub sort: LibrarySort,
+    pub manual_order: Vec<String>,
     pub query: Entity<TextInput>,
     pub selected_album: Option<String>,
     pub detail: Option<AlbumDetail>,
@@ -65,6 +66,13 @@ pub struct LoudnessModal {
 pub enum CoverTarget {
     Album { paths: Vec<String> },
     Track { path: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySort {
+    TitleAsc,
+    TitleDesc,
+    Manual,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,7 +142,8 @@ impl LibraryUiState {
             albums: Vec::new(),
             roots: Vec::new(),
             stats: LibraryStats::default(),
-            sort: AlbumSort::TitleAsc,
+            sort: LibrarySort::TitleAsc,
+            manual_order: Vec::new(),
             query: cx.new(TextInput::new),
             selected_album: None,
             detail: None,
@@ -323,6 +332,8 @@ impl RepriseApp {
             return;
         };
         self.library.albums = library::list_albums(&db, AlbumSort::TitleAsc, None).unwrap_or_default();
+        self.library.manual_order =
+            LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).album_order;
         self.library.roots = library::list_roots(&db).unwrap_or_default();
         self.library.stats = library::stats(&db).unwrap_or_default();
         if let Some(key) = self.library.selected_album.clone() {
@@ -1275,6 +1286,51 @@ impl RepriseApp {
         )
     }
 
+    fn normalize_manual_order(&mut self) {
+        let mut ordered: Vec<String> = Vec::new();
+        for key in &self.library.manual_order {
+            if self.library.albums.iter().any(|a| &a.key == key) && !ordered.contains(key) {
+                ordered.push(key.clone());
+            }
+        }
+        for album in &self.library.albums {
+            if !ordered.contains(&album.key) {
+                ordered.push(album.key.clone());
+            }
+        }
+        self.library.manual_order = ordered;
+    }
+
+    fn save_manual_order(&self) {
+        let path = Path::new(crate::settings::CONFIG_PATH);
+        let mut cfg = LibraryConfig::load(path);
+        cfg.album_order = self.library.manual_order.clone();
+        let _ = cfg.save(path);
+    }
+
+    fn set_library_sort(&mut self, sort: LibrarySort, cx: &mut Context<Self>) {
+        self.library.sort = sort;
+        if sort == LibrarySort::Manual {
+            self.normalize_manual_order();
+            self.save_manual_order();
+        }
+        cx.notify();
+    }
+
+    fn move_album(&mut self, key: &str, delta: i32, cx: &mut Context<Self>) {
+        self.normalize_manual_order();
+        let Some(pos) = self.library.manual_order.iter().position(|k| k == key) else {
+            return;
+        };
+        let target = pos as i32 + delta;
+        if target < 0 || target as usize >= self.library.manual_order.len() {
+            return;
+        }
+        self.library.manual_order.swap(pos, target as usize);
+        self.save_manual_order();
+        cx.notify();
+    }
+
     pub fn view_library(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
@@ -1291,9 +1347,10 @@ impl RepriseApp {
 
         // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
-        let sort_label = match self.library.sort {
-            AlbumSort::TitleAsc => self.t("lib_sort_asc"),
-            AlbumSort::TitleDesc => self.t("lib_sort_desc"),
+        let (sort_icon, sort_label) = match self.library.sort {
+            LibrarySort::TitleAsc => ("bars-arrow-up", self.t("lib_sort_asc")),
+            LibrarySort::TitleDesc => ("bars-arrow-down", self.t("lib_sort_desc")),
+            LibrarySort::Manual => ("arrows-up-down", self.t("lib_sort_manual")),
         };
         let scan_text = if self.library.scanning {
             let progress = self.library.progress.clone().unwrap_or_default();
@@ -1333,22 +1390,19 @@ impl RepriseApp {
             .child(div().flex_1())
             .child(widgets::icon_button(
                 ("lib-sort", 0u32),
-                if self.library.sort == AlbumSort::TitleAsc {
-                    "bars-arrow-up"
-                } else {
-                    "bars-arrow-down"
-                },
+                sort_icon,
                 sort_label,
                 pal,
                 false,
                 false,
                 cx,
                 |this, _, cx| {
-                    this.library.sort = match this.library.sort {
-                        AlbumSort::TitleAsc => AlbumSort::TitleDesc,
-                        AlbumSort::TitleDesc => AlbumSort::TitleAsc,
+                    let next = match this.library.sort {
+                        LibrarySort::TitleAsc => LibrarySort::TitleDesc,
+                        LibrarySort::TitleDesc => LibrarySort::Manual,
+                        LibrarySort::Manual => LibrarySort::TitleAsc,
                     };
-                    cx.notify();
+                    this.set_library_sort(next, cx);
                 },
             ))
             .child(widgets::icon_button(
@@ -1455,8 +1509,21 @@ impl RepriseApp {
             })
             .cloned()
             .collect();
-        if self.library.sort == AlbumSort::TitleDesc {
-            albums.reverse();
+        match self.library.sort {
+            LibrarySort::TitleAsc => {}
+            LibrarySort::TitleDesc => albums.reverse(),
+            LibrarySort::Manual => {
+                let order: HashMap<&str, usize> = self
+                    .library
+                    .manual_order
+                    .iter()
+                    .enumerate()
+                    .map(|(index, key)| (key.as_str(), index))
+                    .collect();
+                albums.sort_by_key(|album| {
+                    order.get(album.key.as_str()).copied().unwrap_or(usize::MAX)
+                });
+            }
         }
 
         let content = if albums.is_empty() {
@@ -1523,8 +1590,10 @@ impl RepriseApp {
                 self.t("lib_track_unit")
             )
         };
-        let card = div()
+        let manual = self.library.sort == LibrarySort::Manual;
+        let mut card = div()
             .id(("lib-album", index))
+            .relative()
             .flex()
             .flex_col()
             .gap_2()
@@ -1545,6 +1614,54 @@ impl RepriseApp {
                     .truncate()
                     .child(meta),
             );
+        if manual {
+            let key_left = album.key.clone();
+            let key_right = album.key.clone();
+            let left = widgets::click(
+                div()
+                    .id(("lib-move-left", index))
+                    .size(px(24.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(pal.border))
+                    .bg(rgb(pal.card))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
+                    .child(crate::icons::icon("chevron-left", pal.fg, 13.0)),
+                cx,
+                move |this, _, cx| this.move_album(&key_left, -1, cx),
+            );
+            let right = widgets::click(
+                div()
+                    .id(("lib-move-right", index))
+                    .size(px(24.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(pal.border))
+                    .bg(rgb(pal.card))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
+                    .child(crate::icons::icon("chevron-right", pal.fg, 13.0)),
+                cx,
+                move |this, _, cx| this.move_album(&key_right, 1, cx),
+            );
+            card = card.child(
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .flex()
+                    .gap_1()
+                    .child(left)
+                    .child(right),
+            );
+        }
         div().child(widgets::click(card, cx, move |this, _, cx| {
             this.library_open_album(&key, cx);
         }))

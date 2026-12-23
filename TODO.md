@@ -198,8 +198,9 @@ CLI 设计原则（先定接口再实现）：
   - 已做：可选 R128 标签开关（结果弹窗 chip，持久化 `[gui].replaygain_write_r128`，仅 FLAC/Ogg/Opus 写 Q7.8 `R128_TRACK/ALBUM_GAIN`）；按曲并行测量（线程数=`available_parallelism()`，本机 4 线程 The Bends x4 45.7s→15.7s）；未做/后续：设置页可视化（播放端三项）、`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 0.26 不暴露未映射自定义标签，需手写容器格式，暂缓）
 **资料库剩余清单**（按优先级）：
 - [ ] 播放器接入时：读取 ReplayGain 标签并应用（`[gui] replaygain_mode/preamp/prevent_clipping` 已在配置层落位；需补设置页 UI 与独占 bit-perfect 取舍）
-- [ ] 大规模/多格式验证：非 M4A 真实文件（FLAC/MP3/AAC/WAV）扫描/编辑/响度写回实测；内嵌封面提取真实样本验证
-- [ ] 可选优化：响度 True Peak 插值性能（4x 特化/镜像缓冲）；GUI 搜索接入曲目搜索（当前仅专辑墙过滤）；手工排序（第三种排序状态，预留字段）
+- [x] 多格式真实样本验证（临时下载 FLAC/MP3/M4A(ALAC+AAC)/WAV 样本）：扫描、元数据编辑往返、封面写回、ReplayGain 四件套写回、R128 仅 FLAC 写入、响度/True Peak 测量全部通过；重扫刷新正常（样本未入库）
+- [x] 手工排序（第三种排序状态，排序按钮三态循环 `bars-arrow-up/bars-arrow-down/arrows-up-down`，卡片悬浮前后移动按钮；顺序存 `[library].album_order`）
+- [ ] 可选优化：响度 True Peak 插值性能（4x 特化/镜像缓冲）；GUI 搜索按设计仅过滤专辑墙（不接 API 曲目搜索）
 - [ ] 暂缓/低价值：`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 不支持自定义键）、显式专辑分组键（同上）、歌词展示/编辑、冲突检测/备份/局部刷新（已确认全局增量重扫足够）
 - [ ] **L4 后续**（不进首期）：文件监听、重命名/移动识别、重复检测、全文检索、批量编辑、播放归一化
 
