@@ -905,13 +905,31 @@ impl RepriseApp {
                     options,
                     Self::select_loudness_reference,
                 );
-                let mut oversample_chips = div().flex().items_center().gap_1();
+                let mut oversample_chips = div().flex().items_center().gap_2();
                 for factor in library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES {
-                    oversample_chips = oversample_chips.child(widgets::chip(
-                        ("loudness-oversample", *factor as u32),
-                        format!("x{factor}"),
-                        modal.oversample == *factor,
-                        pal,
+                    let active = modal.oversample == *factor;
+                    let chip = div()
+                        .id(("loudness-oversample", *factor as u32))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(11.0))
+                        .py(px(5.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(if active {
+                            pal.ok
+                        } else {
+                            pal.control_border()
+                        }))
+                        .bg(rgb(if active { pal.card_hover } else { pal.card }))
+                        .text_sm()
+                        .text_color(rgb(if active { pal.ok } else { pal.muted }))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(pal.card_hover)))
+                        .child(format!("x{factor}"));
+                    oversample_chips = oversample_chips.child(widgets::click(
+                        chip,
                         cx,
                         move |this, _, cx| {
                             if let Some(modal) = this.library.loudness_modal.as_mut() {
@@ -1102,20 +1120,25 @@ impl RepriseApp {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .pb(px(6.0))
+                    .border_b_1()
+                    .border_color(rgb(pal.border))
                     .text_size(px(12.0))
                     .text_color(rgb(pal.muted))
                     .child(div().flex_1().child(self.t("loudness_track")))
                     .child(div().w(px(110.0)).child(format!("{} (LUFS)", self.t("loudness_lufs"))))
                     .child(div().w(px(90.0)).child(self.t("loudness_gain")))
                     .child(div().w(px(110.0)).child(self.t("loudness_true_peak")));
-                let mut rows = div().flex().flex_col().gap_1();
+                let mut rows = div().flex().flex_col();
                 for track in &result.tracks {
                     let mut row = div()
                         .flex()
                         .items_center()
                         .gap_3()
                         .text_sm()
-                        .py(px(3.0))
+                        .py(px(6.0))
+                        .border_b_1()
+                        .border_color(rgb(pal.border))
                         .child(div().flex_1().min_w_0().truncate().child(track.title.clone()));
                     if let Some(error) = &track.error {
                         row = row.child(
@@ -1149,6 +1172,7 @@ impl RepriseApp {
                     rows = rows.child(row);
                 }
                 panel_body.push(summary);
+                panel_body.push(div().h(px(1.0)).w_full().bg(rgb(pal.border)));
                 panel_body.push(header_row);
                 panel_body.push(rows);
                 footer_buttons.push(widgets::text_button(
