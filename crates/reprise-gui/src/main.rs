@@ -296,6 +296,8 @@ pub enum UiEvent {
     LibraryScanDone {
         result: Result<reprise_runtime::library::ScanReport, String>,
     },
+    /// 资料库根目录文件变化（监听去抖后触发增量刷新）。
+    LibraryFsChanged,
     /// 资料库添加根目录选择结果（None=取消）。
     LibraryRootPicked(Option<String>),
     /// 资料库元数据编辑/删除完成（后台写回+增量重扫）。
@@ -396,6 +398,9 @@ pub struct RepriseApp {
     pub open_drop: Option<widgets::Dropdown>,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
+    /// 资料库根目录文件监听句柄（根目录变化时重建）。
+    pub library_watcher: Option<reprise_runtime::library::LibraryWatcher>,
+    pub library_watched_roots: Vec<PathBuf>,
 }
 
 impl RepriseApp {
@@ -505,6 +510,8 @@ impl RepriseApp {
             update: view_update::UpdateState::default(),
             open_drop: None,
             library: view_library::LibraryUiState::new(cx),
+            library_watcher: None,
+            library_watched_roots: Vec::new(),
         };
         app.refresh_input_styles(cx);
         let update_proxy = app.settings.proxy.clone();
@@ -535,6 +542,7 @@ impl RepriseApp {
         })
         .detach();
         app.library_reload(cx);
+        app.library_sync_watcher(cx);
         app.library_start_scan(cx);
         app
     }
@@ -588,6 +596,7 @@ impl RepriseApp {
         }
         if tab == Tab::Library {
             self.library_reload(cx);
+            self.library_sync_watcher(cx);
         }
     }
 
@@ -1123,6 +1132,17 @@ impl RepriseApp {
                         self.toast_error(self.t("lib_scan_failed"), error);
                     }
                 }
+                if self.library.fs_refresh_pending {
+                    self.library.fs_refresh_pending = false;
+                    self.library_start_scan(cx);
+                }
+            }
+            UiEvent::LibraryFsChanged => {
+                if self.library.scanning {
+                    self.library.fs_refresh_pending = true;
+                } else {
+                    self.library_start_scan(cx);
+                }
             }
             UiEvent::LibraryEditDone { result } => {
                 match result {
@@ -1205,6 +1225,7 @@ impl RepriseApp {
                         if let Err(error) = cfg.save(config_path) {
                             self.toast_error(self.t("save_failed"), error.to_string());
                         } else {
+                            self.library_sync_watcher(cx);
                             self.library_start_scan(cx);
                         }
                     }

@@ -27,6 +27,7 @@ pub struct LibraryUiState {
     pub selected_album: Option<String>,
     pub detail: Option<AlbumDetail>,
     pub scanning: bool,
+    pub fs_refresh_pending: bool,
     pub progress: Option<ScanProgress>,
     pub errors: Vec<ScanError>,
     pub scan_error: Option<String>,
@@ -198,6 +199,7 @@ impl LibraryUiState {
             selected_album: None,
             detail: None,
             scanning: false,
+            fs_refresh_pending: false,
             progress: None,
             errors: Vec::new(),
             scan_error: None,
@@ -406,6 +408,22 @@ impl RepriseApp {
         });
     }
 
+    /// 同步根目录监听：根目录列表变化时重建 watcher。
+    pub fn library_sync_watcher(&mut self, _cx: &mut Context<Self>) {
+        let roots = LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).roots;
+        if self.library_watched_roots == roots
+            && (self.library_watcher.is_some() || roots.is_empty())
+        {
+            return;
+        }
+        self.library_watcher = None;
+        self.library_watched_roots = roots.clone();
+        let tx = self.events_tx.clone();
+        self.library_watcher = library::LibraryWatcher::spawn(&roots, move || {
+            let _ = tx.send(crate::UiEvent::LibraryFsChanged);
+        });
+    }
+
     /// 启动/手动触发后台增量扫描。
     pub fn library_start_scan(&mut self, cx: &mut Context<Self>) {
         if self.library.scanning {
@@ -467,6 +485,7 @@ impl RepriseApp {
             return;
         }
         self.library_reload(cx);
+        self.library_sync_watcher(cx);
         self.library_start_scan(cx);
     }
 

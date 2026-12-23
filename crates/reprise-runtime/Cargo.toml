@@ -17,6 +17,7 @@ symphonia = { version = "0.5", default-features = false, features = ["all"] }
 plist = "1"
 sha2 = "0.10"
 flate2 = "1"
+notify = "9.0.1"
 
 [dev-dependencies]
 base64 = "0.23"

@@ -12,6 +12,7 @@ pub mod lookup;
 pub mod metadata;
 pub mod query;
 pub mod scan;
+pub mod watch;
 
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
@@ -28,3 +29,4 @@ pub use query::{
     LibraryStats, RootInfo, SearchResults, TrackRow,
 };
 pub use scan::{scan, ScanError, ScanOptions, ScanProgress, ScanReport};
+pub use watch::LibraryWatcher;
