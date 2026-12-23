@@ -197,7 +197,7 @@ CLI 设计原则（先定接口再实现）：
   - 播放端配置已落 `[gui]`：`replaygain_mode`(off/track/album)、`replaygain_preamp_db`、`replaygain_prevent_clipping`（待播放器接入；设置页 UI 后续随播放器补）
   - 已做：可选 R128 标签开关（结果弹窗 chip，持久化 `[gui].replaygain_write_r128`，仅 FLAC/Ogg/Opus 写 Q7.8 `R128_TRACK/ALBUM_GAIN`）；按曲并行测量（线程数=`available_parallelism()`，本机 4 线程 The Bends x4 45.7s→15.7s）；未做/后续：设置页可视化（播放端三项）、`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 0.26 不暴露未映射自定义标签，需手写容器格式，暂缓）
 **资料库剩余清单**（按优先级）：
-- [ ] 播放器接入时：读取 ReplayGain 标签并应用（库层纯函数已落 `library::replaygain`：解析 RG/R128、off/track/album、preamp、按峰值防削波；`[gui] replaygain_mode/preamp/prevent_clipping` 已配置落位；待播放器调用、补设置页 UI 与独占 bit-perfect 取舍）
+- [ ] 播放器 P2：读取 ReplayGain 标签并应用（库层纯函数已落 `library::replaygain`：解析 RG/R128、off/track/album、preamp、按峰值防削波；`[gui] replaygain_mode/preamp/prevent_clipping` 已配置落位；待播放器调用、补设置页 UI 与独占 bit-perfect 取舍）
 - [x] 多格式真实样本验证（临时下载 FLAC/MP3/M4A(ALAC+AAC)/WAV 样本）：扫描、元数据编辑往返、封面写回、ReplayGain 四件套写回、R128 仅 FLAC 写入、响度/True Peak 测量全部通过；重扫刷新正常（样本未入库）
 - [x] 手工排序（第三种排序状态，排序按钮三态循环 `bars-arrow-up/bars-arrow-down/arrows-up-down`，卡片悬浮前后移动按钮；顺序存 `[library].album_order`）
 - [x] 响度 True Peak 插值优化：倍数 1/2/4/8 编译期特化 + 镜像缓冲（The Bends 12 首 x4 15.7s→10.7s，x8 14.5s→10.9s，数值与优化前一致）
@@ -235,6 +235,14 @@ CLI 设计原则（先定接口再实现）：
 - [x] M4 网易云源：`reprise-runtime/src/sources/netease/`（eapi AES-128-ECB/PKCS7 编解码 + 匿名访客用户名、桌面客户端风控 UA/header/cookie/节流、QR·手机·cookie 导入登录、歌单/专辑/单曲/搜索目录、AIMD 自适应并发 + 分块 Range + `.resume` 断点续传 + MD5 校验下载引擎、lofty 打标 + 封面 + LRC 旁路）+ `reprise netease login/search/playlist/album/song/logout` CLI；移植自 NeteaseMusicDownloader（AGPL-3.0，保留出处）；mock 测试（6 引擎集成 + 4 CLI E2E + 单测）
 - [x] M5 功能 ①⑤⑥⑦：①`reprise search` 跨源统一搜索（Apple iTunes 公共 API/网易云/Qobuz，逐源 best-effort）；⑤`sources/naming.rs` 命名模板桥接（复用 urls.rs 模板引擎，netease/qobuz 下载加 `--name-template/--dir-template`）；⑥netease `--quality-priority` 音质回退链（逐个尝试取第一个可用）；⑦`reprise verify` 离线完整性校验（大小/MD5，netease 引擎落盘校验已有）
 - [x] 网易云免登录取流源（GD Studio API）：`sources/netease/gd.rs`（`types=url&source=netease`，`br` 128/192/320/740/999 映射、串行双窗口限流（10s≤5、60s≤10）+ 最小间隔 + 429/503 按 Retry-After 退避 + 360s 直链缓存、第三方 size 不作分块/校验依据）；`ResolveSource`（official/gd/auto：未登录默认 gd）；GUI 网易云卡片互斥打勾复选框（扫码登录 / GD Studio API，含 CC BY-NC 4.0 署名与非商用标注）+ 设置页质量偏好中的取流源下拉（auto/official/gd，共用 `[gui] netease_source`）；CLI `netease --source auto|official|gd`；mock 单测 + GD 下载集成测试
+
+## 本地播放器
+
+- [x] **P0 软件验证**：整数 WAV → 原值 PCM → Mock 端点，覆盖预填、暂停恢复、seek 清空及尾帧排空（SP-ACC-SW-01/03/05 的原型验证）。
+- [ ] **P0 格式验证**：用 fixture 核实 32-bit FLAC/ALAC、Opus 支持及有损 gapless 裁切，记录实际支持矩阵。
+- [ ] **P0 Windows 验证**：WASAPI 原型验证端点枚举、独占协商、事件写入、端点时钟和设备重开。
+- [ ] **P1 播放器**：接入资料库与 GUI，按 `PLAYER_SPEC.md` 落实数字音量、同端点共享回退、设备丢失处理、gapless 和完整验收矩阵。
+- [ ] **P2 体验扩展**：接入资料库 ReplayGain 应用及设置。其他处理与后端按 SP-EXT 单独评估。
 
 ## 后续可选（不进当前排期）
 - [ ] **Apple Music 正式目录 API 搜索（远期）**：把 Apple 搜索主路径从 iTunes Search API 迁到 `amp-api.music.apple.com/v1/catalog/{storefront}/search`（MusicKit/Apple Music API，需 developer token，可选 media-user-token），补齐 storefront/语言、token 刷新与匿名 fallback，评估替换现有 iTunes `entity=song` 反推专辑补丁。
