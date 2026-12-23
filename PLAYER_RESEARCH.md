@@ -9,7 +9,7 @@
 
 最纯粹的播放 = **解码 → 缓冲/时钟 → 输出设备 → 播放状态机 → 基础 UI**，并非“引入一个音频后端”就够：
 
-- **输出端**：`WASAPI 独占` 优先 + `WASAPI 共享` 兜底；`ASIO` 可选、首期不做（ASIO SDK 为 Steinberg 专有许可，不能随 AGPL 仓库分发）。
+- **输出端**：`WASAPI 独占` 优先 + `WASAPI 共享` 兜底；`ASIO` 可选、首期不做（ASIO SDK 自 2025-10 起双许可：Steinberg 专有协议 **或 GPLv3**；GPLv3 选项与 AGPL-3.0 兼容，可随仓库分发，但构建需 LLVM/Clang + C++ 工具链、且需真 ASIO 驱动验证，故后置）。
 - **共享模式兜底必须有重采样（SRC）**：WASAPI 共享要求应用输出与系统 mix format 一致；独占模式按源采样率/位深重开设备、bit-perfect，不需要 SRC。
 - **解码层必须自选库**：`lofty` 只管标签/封面，不能解码；用 `symphonia`（MPL-2.0，与 AGPL 兼容）覆盖 FLAC/MP3/AAC/ALAC/WAV/Vorbis/Opus；APE/WavPack/DSD 不在其内（待决策）。
 - **音频线程/缓冲/状态机要自己写**：解码线程与实时回调线程解耦、无锁环形缓冲、欠载/过载、暂停/seek/切歌、设备占用/热插拔/默认设备切换与独占失败回退。
@@ -51,7 +51,7 @@
 | 共享兜底重采样 | `rubato` | MIT | 仅在共享模式与源采样率不一致时使用；独占不做 SRC |
 | 环形缓冲 | `ringbuf` 或自写无锁环 | MIT/Apache | 解码线程 → 音频回调线程 |
 | 标签/封面/歌词 | 现有 `lofty` + 现有 LRC 解析 | — | 已有 |
-| ASIO | `asio-sys` / `cpal asio` | 绑定 MIT/Apache，SDK 专有 | 需要 ASIO SDK，不能随 AGPL 仓库分发 → **首期不做，留可选 feature** |
+| ASIO | `asio-sys` / `cpal asio` | 绑定 MIT/Apache；SDK 双许可（Steinberg 专有 或 GPLv3） | SDK 自 2025-10 起提供 GPLv3 选项，可与 AGPL-3.0 组合（GPLv3 §13）；专有选项须签协议且禁再分发 SDK。`asio-sys` 构建时自动下载 SDK（或 `CPAL_ASIO_DIR`），需 LLVM/Clang + C++ 编译 → **首期不做，留可选 feature** |
 
 ## 二、技术要点
 
@@ -83,7 +83,7 @@
 
 1. **格式覆盖**：首期只做 symphonia 覆盖范围（FLAC/MP3/AAC/ALAC/WAV/Vorbis/Opus），还是必须支持 APE/WavPack/DSD（需额外解码器，DSD 还涉及 DoP/native ASIO 等）？
 2. **独占模式音量**：固定满幅（只走硬件音量）还是允许数字音量并提示？
-3. **ASIO**：确认首期不做、作为后续可选 feature？
+3. **ASIO**：确认首期不做、作为后续可选 feature？（SDK 可按 GPLv3 选项入库并保留其许可声明，或构建时下载；实现前再定分发方式）
 4. **系统媒体控制（SMTC）** 是否进首期？
 5. **播放来源**：是否等资料库 L1 完成再动播放器，还是先以文件/播放列表起步？
 6. **bit-perfect 徽标口径**：是否要求位深与文件一致（如 16-bit 文件上 24-bit 设备是否仍算）、有损源（MP3/AAC 解码后 PCM）是否显示、共享模式是否永不显示（参考 Fauste Player 的判定条件）。
@@ -222,3 +222,5 @@
 - Bitwig “Modern Foundations” 官方文章（bitwig.com）
 - Pro Tools “Playback Engine” 设置（Avid Knowledge Base）
 - bit-perfect 测试样张/方法: <https://github.com/jwhitham/spdif-bit-exactness-tools> / <https://trueres.io/bit-perfect-test> / <https://sanchezfauste.com/fauste-player/guide/bit-perfect.html>
+- ASIO SDK 开源许可变体（GPLv3 双许可）: <https://www.steinberg.net/developers/asiosdk-open/> / <https://github.com/audiosdk/asio>
+- cpal asio-sys 构建方式: <https://github.com/RustAudio/cpal/tree/master/asio-sys>
