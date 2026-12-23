@@ -1,5 +1,7 @@
 //! Streaming PCM decoding for local playback.
 
+mod mp4_edit;
+
 #[cfg(windows)]
 mod output;
 #[cfg(windows)]
@@ -13,7 +15,7 @@ pub use playback::{Playback, PlaybackSnapshot};
 #[cfg(windows)]
 mod controls;
 #[cfg(windows)]
-pub use controls::{Player, QueueTrack};
+pub use controls::{Player, QueueTrack, RepeatMode};
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -57,6 +59,19 @@ pub struct PcmBlock {
 }
 
 impl PcmBlock {
+    fn len(&self) -> usize {
+        match &self.samples {
+            Samples::Integer(samples) => samples.len(),
+            Samples::Float(samples) => samples.len(),
+        }
+    }
+
+    fn truncate(&mut self, samples: usize) {
+        match &mut self.samples {
+            Samples::Integer(values) => values.truncate(samples),
+            Samples::Float(values) => values.truncate(samples),
+        }
+    }
     fn discard_prefix(&mut self, frames: usize, channels: usize) {
         let samples_to_discard = frames * channels;
         match &mut self.samples {
@@ -80,6 +95,8 @@ pub struct TrackDecoder {
     frame_count: Option<u64>,
     next_frame: u64,
     pending: Option<PcmBlock>,
+    ready: Option<PcmBlock>,
+    edit: Option<std::ops::Range<u64>>,
 }
 
 impl TrackDecoder {
@@ -89,6 +106,16 @@ impl TrackDecoder {
             hint.with_extension(extension);
         }
         let mut track = Self::from_source(Box::new(File::open(path)?), &hint)?;
+        if track.source.codec == CODEC_TYPE_AAC {
+            track.edit = mp4_edit::window(
+                &mut File::open(path)?,
+                track.track as usize,
+                track.source.signal.rate,
+            )?;
+            if let Some(edit) = &track.edit {
+                track.frame_count = Some(edit.end - edit.start);
+            }
+        }
         track.path = Some(path.to_owned());
         Ok(track)
     }
@@ -177,6 +204,8 @@ impl TrackDecoder {
                 frame_count,
                 next_frame,
                 pending,
+                ready: None,
+                edit: None,
             });
         }
     }
@@ -190,6 +219,42 @@ impl TrackDecoder {
     }
 
     pub fn read_block(&mut self) -> Result<Option<PcmBlock>> {
+        if let Some(block) = self.ready.take() {
+            return Ok(Some(block));
+        }
+        loop {
+            if self.pending.is_none()
+                && self
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| self.next_frame >= edit.end)
+            {
+                return Ok(None);
+            }
+            let Some(mut block) = self.read_raw_block()? else {
+                return Ok(None);
+            };
+            let Some(edit) = &self.edit else {
+                return Ok(Some(block));
+            };
+            if block.start_frame >= edit.end {
+                return Ok(None);
+            }
+            let channels = self.source.signal.channels.count();
+            let block_end = block.start_frame + (block.len() / channels) as u64;
+            if block_end <= edit.start {
+                continue;
+            }
+            let discard = edit.start.saturating_sub(block.start_frame);
+            block.discard_prefix(discard as usize, channels);
+            let kept = (block_end.min(edit.end) - block.start_frame) as usize;
+            block.truncate(kept * channels);
+            block.start_frame -= edit.start;
+            return Ok(Some(block));
+        }
+    }
+
+    fn read_raw_block(&mut self) -> Result<Option<PcmBlock>> {
         if let Some(block) = self.pending.take() {
             return Ok(Some(block));
         }
@@ -250,6 +315,7 @@ impl TrackDecoder {
             )?;
             self.decoder.reset();
             self.pending = None;
+            self.ready = None;
             self.next_frame = landed.actual_ts;
             return self.advance_to(target);
         }
@@ -266,15 +332,18 @@ impl TrackDecoder {
     fn advance_to(&mut self, target: u64) -> Result<u64> {
         let channels = self.source.signal.channels.count();
         while let Some(mut block) = self.read_block()? {
-            if self.next_frame > target {
+            let end = block.start_frame + (block.len() / channels) as u64;
+            if end > target {
                 let discard = target.saturating_sub(block.start_frame);
                 block.discard_prefix(discard as usize, channels);
                 let actual = block.start_frame;
-                self.pending = Some(block);
+                self.ready = Some(block);
                 return Ok(actual);
             }
         }
-        Ok(self.next_frame)
+        Ok(self.edit.as_ref().map_or(self.next_frame, |edit| {
+            self.next_frame.min(edit.end).saturating_sub(edit.start)
+        }))
     }
 }
 

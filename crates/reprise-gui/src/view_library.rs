@@ -3201,6 +3201,15 @@ impl RepriseApp {
                     false,
                     cx,
                     move |this, _, cx| this.play_library_track(queue.clone(), index, cover.clone(), cx),
+                )).child(widgets::icon_button(
+                    ("lib-track-enqueue", track_id as u64),
+                    "plus",
+                    self.t("player_enqueue"),
+                    pal, false, false, cx,
+                    {
+                        let track = playback_tracks[index].clone();
+                        move |this, _, cx| this.enqueue_library_track(track.clone(), cx)
+                    },
                 ));
             }
             rows = rows.child(row);

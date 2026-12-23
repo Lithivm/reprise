@@ -1,4 +1,4 @@
-"""Generate the P0 playback fixtures. Pass a recent FFmpeg executable."""
+"""Generate playback fixtures with FFmpeg and optionally Apple's alacconvert."""
 
 import math
 import struct
@@ -12,11 +12,12 @@ OUT = Path(__file__).resolve().parents[1] / "crates/reprise-runtime/tests/fixtur
 RATE = 48_000
 SAMPLES = [-(2**31), -257, -1, 0, 1, 257, 2**31 - 1] * 8
 LOSSY_FRAMES = 5_000
+ALAC_FRAMES = 8_192
 
 
-def write_wav(path, samples, sample_width):
+def write_wav(path, samples, sample_width, channels=1, rate=RATE):
     with wave.open(str(path), "wb") as wav:
-        wav.setparams((1, sample_width, RATE, 0, "NONE", ""))
+        wav.setparams((channels, sample_width, rate, 0, "NONE", ""))
         wav.writeframes(b"".join(s.to_bytes(sample_width, "little", signed=True) for s in samples))
 
 
@@ -43,7 +44,7 @@ def write_alac32():
     )
 
 
-def main(ffmpeg):
+def main(ffmpeg, alacconvert=None):
     OUT.mkdir(parents=True, exist_ok=True)
     write_alac32()
     with tempfile.TemporaryDirectory() as directory:
@@ -57,11 +58,28 @@ def main(ffmpeg):
 
         write_wav(source, SAMPLES, 4)
         encode("flac32.flac", "-c:a", "flac", "-strict", "experimental", "-metadata_header_padding", "0")
+        write_wav(source, [sample >> 8 for sample in SAMPLES], 3)
+        encode("flac24.flac", "-c:a", "flac", "-metadata_header_padding", "0")
+        for rate, bits in [(44_100, 16), (48_000, 24)]:
+            write_wav(OUT / f"silent-{rate}-{bits}.wav", [0] * 4_000, bits // 8, 2, rate)
         write_wav(source, [round(12_000 * math.sin(index * 0.1)) for index in range(LOSSY_FRAMES)], 2)
         encode("gapless.mp3", "-c:a", "libmp3lame")
         encode("gapless.m4a", "-c:a", "aac")
         encode("opus.ogg", "-c:a", "libopus")
 
+        if alacconvert:
+            # The repeating ramps exercise prediction and vary all 32 bits across both channels.
+            samples = (sample for i in range(ALAC_FRAMES) for sample in
+                       ((i - 4096) * 511_999, 2_147_483_647 - i * 511_997))
+            write_wav(source, samples, 4, 2)
+            caf = Path(directory) / "compressed.caf"
+            subprocess.run([alacconvert, str(source), str(caf)], check=True)
+            subprocess.run(
+                [ffmpeg, "-v", "error", "-y", "-i", str(caf), "-c:a", "copy",
+                 str(OUT / "alac32-compressed.m4a")],
+                check=True,
+            )
+
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

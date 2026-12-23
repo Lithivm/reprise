@@ -12,17 +12,22 @@ use std::{
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use super::{OutputPath, RenderStream, SampleKind, Samples, TrackDecoder};
+use super::{OutputPath, QueueTrack, RenderStream, RepeatMode, SampleKind, Samples, TrackDecoder};
 
 type Frame = [u8; 8];
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Default)]
 pub struct PlaybackSnapshot {
+    pub generation: u64,
+    pub active: bool,
+    pub track_index: usize,
+    pub decode_error: bool,
     pub volume: u8,
     pub position: u64,
     pub duration: Option<u64>,
     pub underruns: u64,
+    pub mmcss_registered: bool,
     pub output: Option<OutputPath>,
     pub error: Option<String>,
     pub finished: bool,
@@ -31,11 +36,51 @@ pub struct PlaybackSnapshot {
 #[derive(Default)]
 struct Status {
     details: Mutex<PlaybackSnapshot>,
+    boundaries: Mutex<Vec<TrackBoundary>>,
     position: AtomicU64,
     underruns: AtomicU64,
     cancel: AtomicBool,
     volume: AtomicU8,
     applied_volume: AtomicU8,
+    active: AtomicBool,
+}
+
+struct TrackBoundary {
+    index: usize,
+    stream_frame: u64,
+    duration: Option<u64>,
+    source: super::SourceFormat,
+}
+
+#[link(name = "avrt")]
+extern "system" {
+    fn AvSetMmThreadCharacteristicsW(
+        name: *const u16,
+        task_index: *mut u32,
+    ) -> *mut std::ffi::c_void;
+    fn AvRevertMmThreadCharacteristics(handle: *mut std::ffi::c_void) -> i32;
+}
+
+struct Mmcss(*mut std::ffi::c_void);
+
+impl Mmcss {
+    fn enter() -> Option<Self> {
+        let mut task_index = 0;
+        for task in ["Pro Audio", "Audio"] {
+            let name: Vec<_> = task.encode_utf16().chain([0]).collect();
+            let handle = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut task_index) };
+            if !handle.is_null() {
+                return Some(Self(handle));
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Mmcss {
+    fn drop(&mut self) {
+        unsafe { AvRevertMmThreadCharacteristics(self.0) };
+    }
 }
 
 pub struct Playback {
@@ -51,7 +96,32 @@ impl Playback {
         frame: u64,
         volume: u8,
     ) -> io::Result<Self> {
+        Self::start_queue(
+            [QueueTrack {
+                path,
+                title: String::new(),
+            }]
+            .into(),
+            0,
+            endpoint,
+            shared,
+            frame,
+            volume,
+            RepeatMode::Off,
+        )
+    }
+
+    pub(super) fn start_queue(
+        queue: Arc<[QueueTrack]>,
+        index: usize,
+        endpoint: String,
+        shared: bool,
+        frame: u64,
+        volume: u8,
+        repeat: RepeatMode,
+    ) -> io::Result<Self> {
         let status = Arc::new(Status::default());
+        status.details.lock().unwrap().track_index = index;
         status.position.store(frame, Ordering::Relaxed);
         status.volume.store(volume.min(100), Ordering::Relaxed);
         status
@@ -61,8 +131,20 @@ impl Playback {
         let thread = thread::Builder::new()
             .name("wasapi-render".into())
             .spawn(move || {
-                let result = play(path, &endpoint, shared, frame, &worker_status);
+                let result = play(
+                    &queue,
+                    index,
+                    &endpoint,
+                    shared,
+                    frame,
+                    repeat,
+                    &worker_status,
+                );
                 let mut details = worker_status.details.lock().unwrap();
+                details.decode_error = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.is::<symphonia::core::errors::Error>());
                 details.error = result.err().map(|error| error.to_string());
                 details.finished = true;
             })?;
@@ -72,8 +154,22 @@ impl Playback {
     pub fn snapshot(&self) -> PlaybackSnapshot {
         let thread_finished = self.thread.is_finished();
         let mut snapshot = self.status.details.lock().unwrap().clone();
+        let boundaries = self.status.boundaries.lock().unwrap();
         snapshot.position = self.status.position.load(Ordering::Relaxed);
+        if let Some(track) = boundaries
+            .iter()
+            .rev()
+            .find(|track| track.stream_frame <= snapshot.position)
+        {
+            snapshot.track_index = track.index;
+            snapshot.position -= track.stream_frame;
+            snapshot.duration = track.duration;
+            if let Some(output) = &mut snapshot.output {
+                output.source = track.source;
+            }
+        }
         snapshot.volume = self.status.applied_volume.load(Ordering::Relaxed);
+        snapshot.active = self.status.active.load(Ordering::Acquire) && !snapshot.finished;
         snapshot.underruns = self.status.underruns.load(Ordering::Relaxed);
         if thread_finished && !snapshot.finished {
             snapshot.finished = true;
@@ -106,8 +202,16 @@ impl Drop for Playback {
     }
 }
 
-fn play(path: PathBuf, endpoint: &str, shared: bool, frame: u64, status: &Status) -> Result<()> {
-    let mut decoder = TrackDecoder::open(&path)?;
+fn play(
+    queue: &[QueueTrack],
+    index: usize,
+    endpoint: &str,
+    shared: bool,
+    frame: u64,
+    repeat: RepeatMode,
+    status: &Status,
+) -> Result<()> {
+    let mut decoder = TrackDecoder::open(&queue[index].path)?;
     let start = if frame == 0 {
         0
     } else {
@@ -118,6 +222,12 @@ fn play(path: PathBuf, endpoint: &str, shared: bool, frame: u64, status: &Status
         return Ok(());
     }
     let mut stream = RenderStream::open(endpoint, decoder.source_format(), shared)?;
+    status.boundaries.lock().unwrap().push(TrackBoundary {
+        index,
+        stream_frame: 0,
+        duration: decoder.frame_count(),
+        source: decoder.source_format(),
+    });
     {
         let mut details = status.details.lock().unwrap();
         details.duration = decoder.frame_count();
@@ -129,12 +239,25 @@ fn play(path: PathBuf, endpoint: &str, shared: bool, frame: u64, status: &Status
     let stop_decode = AtomicBool::new(false);
     thread::scope(|scope| {
         let decode = scope.spawn(|| {
-            let result = decode_frames(decoder, producer, &status.cancel, &stop_decode);
+            let result = decode_queue(
+                decoder,
+                queue,
+                index,
+                start,
+                producer,
+                repeat,
+                status,
+                &stop_decode,
+            );
             done.store(true, Ordering::Release);
             result
         });
+        let mmcss = Mmcss::enter();
+        status.details.lock().unwrap().mmcss_registered = mmcss.is_some();
         let result = render(&mut stream, &mut consumer, scratch, start, &done, status);
         let stop = stream.stop();
+        drop(mmcss);
+        status.active.store(false, Ordering::Release);
         drop(stream);
         stop_decode.store(true, Ordering::Relaxed);
         let decoding = decode.join().map_err(|_| "解码线程意外退出")?;
@@ -144,14 +267,75 @@ fn play(path: PathBuf, endpoint: &str, shared: bool, frame: u64, status: &Status
     })
 }
 
-fn decode_frames(
+fn decode_queue(
     mut decoder: TrackDecoder,
+    queue: &[QueueTrack],
+    mut index: usize,
+    mut position: u64,
     mut producer: Producer<Frame>,
-    cancel: &AtomicBool,
+    repeat: RepeatMode,
+    status: &Status,
     stop: &AtomicBool,
 ) -> symphonia::core::errors::Result<()> {
+    let mut track_start = 0;
+    loop {
+        position += decode_frames(&mut decoder, &mut producer, &status.cancel, stop)?;
+        if status.cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if position == track_start {
+            return Err(symphonia::core::errors::Error::DecodeError(
+                "曲目没有可播放的采样帧",
+            ));
+        }
+        let Some(next_index) = repeat.next(index, queue.len()) else {
+            return Ok(());
+        };
+        index = next_index;
+        let Ok(next) = TrackDecoder::open(&queue[index].path) else {
+            return Ok(());
+        };
+        let source = next.source_format();
+        let current = decoder.source_format();
+        if source.signal != current.signal || !compatible_samples(source.samples, current.samples) {
+            return Ok(());
+        }
+        let mut boundaries = status.boundaries.lock().unwrap();
+        let consumed = status.position.load(Ordering::Relaxed);
+        if let Some(index) = boundaries
+            .iter()
+            .rposition(|track| track.stream_frame <= consumed)
+        {
+            boundaries.drain(..index);
+        }
+        boundaries.push(TrackBoundary {
+            index,
+            stream_frame: position,
+            duration: next.frame_count(),
+            source,
+        });
+        track_start = position;
+        decoder = next;
+    }
+}
+
+fn compatible_samples(lhs: SampleKind, rhs: SampleKind) -> bool {
+    lhs == rhs
+        || matches!(
+            (lhs, rhs),
+            (SampleKind::Float { .. }, SampleKind::Float { .. })
+        )
+}
+
+fn decode_frames(
+    decoder: &mut TrackDecoder,
+    producer: &mut Producer<Frame>,
+    cancel: &AtomicBool,
+    stop: &AtomicBool,
+) -> symphonia::core::errors::Result<u64> {
     let source = decoder.source_format();
     let channels = source.signal.channels.count();
+    let mut count = 0;
     while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         let Some(block) = decoder.read_block()? else {
             break;
@@ -163,9 +347,10 @@ fn decode_frames(
                 };
                 for samples in samples.chunks_exact(channels) {
                     let frame = pack_integer(samples, valid_bits);
-                    if !push_frame(&mut producer, frame, cancel, stop) {
-                        return Ok(());
+                    if !push_frame(producer, frame, cancel, stop) {
+                        return Ok(count);
                     }
+                    count += 1;
                 }
             }
             Samples::Float(samples) => {
@@ -174,14 +359,15 @@ fn decode_frames(
                     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
                         bytes.copy_from_slice(&sample.to_le_bytes());
                     }
-                    if !push_frame(&mut producer, frame, cancel, stop) {
-                        return Ok(());
+                    if !push_frame(producer, frame, cancel, stop) {
+                        return Ok(count);
                     }
+                    count += 1;
                 }
             }
         }
     }
-    Ok(())
+    Ok(count)
 }
 
 fn pack_integer(samples: &[i32], valid_bits: u32) -> Frame {
@@ -311,6 +497,7 @@ fn render(
         source_cursor += valid as u64;
         if submitted.len() == 1 && device_cursor == available as u64 {
             stream.start()?;
+            status.active.store(true, Ordering::Release);
             clock_progress = Instant::now();
         }
     }
@@ -365,6 +552,43 @@ fn consume_position(submitted: &mut VecDeque<Submitted>, device: u64, mut source
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_tracks_enter_the_ring_without_padding_between_them() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/alac32.caf");
+        let queue = [
+            QueueTrack {
+                path: path.clone(),
+                title: "第一曲".into(),
+            },
+            QueueTrack {
+                path: path.clone(),
+                title: "第二曲".into(),
+            },
+        ];
+        let (producer, mut consumer) = RingBuffer::new(112);
+        let status = Status::default();
+        let stop = AtomicBool::new(false);
+        let decoder = TrackDecoder::open(&path).unwrap();
+        decode_queue(
+            decoder,
+            &queue,
+            0,
+            0,
+            producer,
+            RepeatMode::Off,
+            &status,
+            &stop,
+        )
+        .unwrap();
+        let expected = [i32::MIN, -257, -1, 0, 1, 257, i32::MAX].repeat(16);
+        for sample in expected {
+            assert_eq!(&consumer.pop().unwrap()[..4], &sample.to_le_bytes());
+        }
+        assert!(consumer.is_empty());
+        assert_eq!(status.boundaries.lock().unwrap()[0].stream_frame, 56);
+    }
 
     #[test]
     fn packs_unity_integers_in_wasapi_containers() {

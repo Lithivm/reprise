@@ -47,6 +47,67 @@ fn alac32_escape_frame_preserves_all_sample_bits() {
 }
 
 #[test]
+fn alac32_m4a_compressed_frames_and_seek_preserve_all_sample_bits() {
+    let mut format = open(
+        include_bytes!("fixtures/player/alac32-compressed.m4a"),
+        false,
+    );
+    assert_eq!(format.next_packet().unwrap().data[2] & 0b10, 0);
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/alac32-compressed.m4a");
+    let mut decoder = TrackDecoder::open(&fixture).unwrap();
+    let source = decoder.source_format();
+    assert_eq!(source.samples, SampleKind::Integer { valid_bits: 32 });
+    assert_eq!(source.signal.rate, 48_000);
+    assert_eq!(source.signal.channels.count(), 2);
+    assert_eq!(decoder.frame_count(), Some(8_192));
+    let expected: Vec<_> = (0..8_192i64)
+        .flat_map(|frame| {
+            [
+                (frame - 4096) * 511_999,
+                i64::from(i32::MAX) - frame * 511_997,
+            ]
+        })
+        .map(|sample| i32::try_from(sample).unwrap())
+        .collect();
+    let mut decoded = Vec::new();
+    while let Some(block) = decoder.read_block().unwrap() {
+        assert_eq!(block.start_frame, decoded.len() as u64 / 2);
+        let Samples::Integer(samples) = block.samples else {
+            panic!("ALAC 返回了浮点 PCM");
+        };
+        decoded.extend(samples);
+    }
+    assert!(decoded == expected, "32 位 ALAC 样本有差异");
+    assert_eq!(decoder.seek_frame(4_123).unwrap(), 4_123);
+    let block = decoder.read_block().unwrap().unwrap();
+    assert_eq!(block.start_frame, 4_123);
+    let Samples::Integer(samples) = block.samples else {
+        panic!("ALAC 返回了浮点 PCM");
+    };
+    assert_eq!(samples, expected[4_123 * 2..]);
+}
+
+#[test]
+fn flac24_preserves_extreme_and_low_bits() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/flac24.flac");
+    let mut decoder = TrackDecoder::open(&fixture).unwrap();
+    assert_eq!(
+        decoder.source_format().samples,
+        SampleKind::Integer { valid_bits: 24 }
+    );
+    assert_eq!(decoder.frame_count(), Some(56));
+    let block = decoder.read_block().unwrap().unwrap();
+    let Samples::Integer(samples) = block.samples else {
+        panic!("FLAC 返回了浮点 PCM");
+    };
+    let expected = [i32::MIN, -257, -1, 0, 1, 257, i32::MAX].map(|value| value >> 8);
+    assert_eq!(samples, expected.repeat(8));
+    assert!(decoder.read_block().unwrap().is_none());
+}
+
+#[test]
 fn flac32_explicit_frame_bit_depth_is_not_supported() {
     let flac = include_bytes!("fixtures/player/flac32.flac");
     assert!(matches!(
@@ -126,6 +187,33 @@ fn aac_m4a_gapless_option_leaves_delay_and_padding() {
     let gapless = lossy_frames(aac, true);
     assert_eq!(gapless, raw);
     assert_eq!(gapless, (6_144, 0, 0));
+}
+
+#[test]
+fn aac_m4a_runtime_applies_edit_window_before_frame_seek() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/gapless.m4a");
+    let mut decoder = TrackDecoder::open(&fixture).unwrap();
+    assert_eq!(decoder.frame_count(), Some(5_000));
+    let mut original = Vec::new();
+    while let Some(block) = decoder.read_block().unwrap() {
+        assert_eq!(block.start_frame, original.len() as u64);
+        let Samples::Float(samples) = block.samples else {
+            panic!("AAC 返回了整数 PCM")
+        };
+        original.extend(samples);
+    }
+    assert_eq!(original.len(), 5_000);
+    let target = 3_001;
+    assert_eq!(decoder.seek_frame(target).unwrap(), target);
+    let block = decoder.read_block().unwrap().unwrap();
+    assert_eq!(block.start_frame, target);
+    let Samples::Float(samples) = block.samples else {
+        panic!("AAC 返回了整数 PCM")
+    };
+    assert_eq!(
+        samples,
+        original[target as usize..target as usize + samples.len()]
+    );
 }
 
 #[test]

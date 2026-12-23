@@ -384,6 +384,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn playback_settings_round_trip_and_fall_back_after_corruption() {
+        let path = std::env::temp_dir().join(format!(
+            "reprise-playback-settings-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, "[library]\nroots = ['C:/Music']\n").unwrap();
+        let defaults = Settings::load(&path);
+        assert!(defaults.playback_endpoint_id.is_empty());
+        assert!(defaults.playback_shared);
+        assert_eq!(defaults.playback_volume, 100);
+
+        let settings = Settings {
+            playback_endpoint_id: "saved-endpoint-id".into(),
+            playback_endpoint_name: "测试输出设备".into(),
+            playback_shared: false,
+            playback_volume: 67,
+            ..defaults
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.playback_endpoint_id, settings.playback_endpoint_id);
+        assert_eq!(loaded.playback_endpoint_name, settings.playback_endpoint_name);
+        assert!(!loaded.playback_shared);
+        assert_eq!(loaded.playback_volume, 67);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("C:/Music"));
+
+        std::fs::write(&path, "[gui\n").unwrap();
+        let recovered = Settings::load(&path);
+        assert!(recovered.playback_endpoint_id.is_empty());
+        assert!(recovered.playback_shared);
+        assert_eq!(recovered.playback_volume, 100);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn search_state_round_trips_without_changing_other_settings() {
         let temp = std::env::temp_dir().join(format!(
             "reprise-search-settings-{}.toml",

@@ -1,4 +1,10 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hash, Hasher},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use super::{Playback, PlaybackSnapshot};
 
@@ -6,6 +12,14 @@ use super::{Playback, PlaybackSnapshot};
 pub struct QueueTrack {
     pub path: PathBuf,
     pub title: String,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
 }
 
 #[derive(Default)]
@@ -18,6 +32,9 @@ pub struct Player {
     paused: bool,
     pausing: bool,
     reopen: bool,
+    repeat: RepeatMode,
+    generation: u64,
+    edited_track: Option<usize>,
 }
 
 impl Player {
@@ -31,6 +48,105 @@ impl Player {
 
     pub fn current(&self) -> Option<&QueueTrack> {
         self.selected.and_then(|index| self.queue.get(index))
+    }
+
+    pub fn queue(&self) -> &[QueueTrack] {
+        &self.queue
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.queue.len() {
+            self.selected = Some(index);
+            self.restart(0);
+        }
+    }
+
+    pub fn enqueue(&mut self, track: QueueTrack) {
+        self.edit_queue(|queue, _| queue.push(track));
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.queue.len() {
+            return;
+        }
+        self.edit_queue(|queue, selected| {
+            queue.remove(index);
+            if let Some(current) = *selected {
+                *selected = match current.cmp(&index) {
+                    std::cmp::Ordering::Less => Some(current),
+                    std::cmp::Ordering::Greater => Some(current - 1),
+                    std::cmp::Ordering::Equal => None,
+                };
+            }
+        });
+    }
+
+    pub fn move_track(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.queue.len() || to >= self.queue.len() {
+            return;
+        }
+        self.edit_queue(|queue, selected| {
+            let track = queue.remove(from);
+            queue.insert(to, track);
+            *selected = selected.map(|index| {
+                if index == from {
+                    to
+                } else if from < index && index <= to {
+                    index - 1
+                } else if to <= index && index < from {
+                    index + 1
+                } else {
+                    index
+                }
+            });
+        });
+    }
+
+    pub fn shuffle_remaining(&mut self) {
+        let random = RandomState::new();
+        self.edit_queue(|queue, selected| {
+            let start = selected.map_or(0, |index| index + 1);
+            for index in (start + 1..queue.len()).rev() {
+                let mut hasher = random.build_hasher();
+                index.hash(&mut hasher);
+                let swap = start + (hasher.finish() % (index - start + 1) as u64) as usize;
+                queue.swap(index, swap);
+            }
+        });
+    }
+
+    pub fn repeat(&self) -> RepeatMode {
+        self.repeat
+    }
+
+    pub fn cycle_repeat(&mut self) {
+        self.repeat = match self.repeat {
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+        };
+        self.reopen_output();
+    }
+
+    fn edit_queue(&mut self, edit: impl FnOnce(&mut Vec<QueueTrack>, &mut Option<usize>)) {
+        let mut queue = self.queue.to_vec();
+        let previous = self.selected;
+        let was_selected = self.selected.is_some();
+        let position = self.last.position;
+        edit(&mut queue, &mut self.selected);
+        self.queue = queue.into();
+        if was_selected && self.selected.is_none() {
+            self.pause();
+            self.last = PlaybackSnapshot::default();
+            self.paused = false;
+        } else if self.worker.is_some() && !self.pausing {
+            self.restart(position);
+            self.edited_track = previous;
+        }
     }
 
     pub fn can_step(&self, offset: isize) -> bool {
@@ -52,11 +168,12 @@ impl Player {
 
     pub fn pause(&mut self) {
         self.reopen = false;
+        self.edited_track = None;
         if let Some(worker) = &self.worker {
             worker.stop();
             self.pausing = true;
-            self.pending = None;
         }
+        self.pending = None;
     }
 
     pub fn resume(&mut self) {
@@ -75,6 +192,7 @@ impl Player {
         self.pausing = false;
         self.pending = None;
         self.last = PlaybackSnapshot::default();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn seek(&mut self, frame: u64) {
@@ -113,37 +231,59 @@ impl Player {
         self.pausing = false;
         self.paused = false;
         self.pending = Some(frame);
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn update(&mut self, endpoint: &str, shared: bool, volume: u8) {
         if let Some(worker) = &self.worker {
             worker.set_volume(volume);
-            let snapshot = worker.snapshot();
-            if self.selected.is_some() {
+            let mut snapshot = worker.snapshot();
+            snapshot.generation = self.generation;
+            if self.selected.is_some() && self.pending.is_none() {
+                self.selected = Some(snapshot.track_index);
                 self.last = snapshot.clone();
             }
             if !snapshot.finished {
                 return;
             }
+            if let Some(edited) = self.edited_track.take().filter(|_| self.selected.is_some()) {
+                if snapshot.track_index == edited && snapshot.error.is_none() {
+                    self.pending = Some(snapshot.position);
+                }
+            }
             self.worker = None;
-            self.paused = self.selected.is_some() && (self.pausing || snapshot.error.is_some());
+            self.paused = self.selected.is_some()
+                && (self.pausing || (snapshot.error.is_some() && !snapshot.decode_error));
             self.pausing = false;
             if std::mem::take(&mut self.reopen) {
                 self.resume();
-            } else if self.pending.is_none() && !self.paused {
-                self.step(1);
+            } else if self.pending.is_none() && !self.paused && self.selected.is_some() {
+                let next = if snapshot.decode_error {
+                    self.step_index(1)
+                } else {
+                    self.repeat.next(snapshot.track_index, self.queue.len())
+                };
+                if let Some(next) = next {
+                    self.select(next);
+                }
             }
         }
-        if let Some((frame, path)) = self
-            .pending
-            .take()
-            .and_then(|frame| self.current().map(|track| (frame, track.path.clone())))
-        {
+        if let (Some(frame), Some(index)) = (self.pending.take(), self.selected) {
             self.last = PlaybackSnapshot {
                 position: frame,
+                generation: self.generation,
+                track_index: index,
                 ..Default::default()
             };
-            match Playback::start(path, endpoint.to_owned(), shared, frame, volume) {
+            match Playback::start_queue(
+                self.queue.clone(),
+                index,
+                endpoint.to_owned(),
+                shared,
+                frame,
+                volume,
+                self.repeat,
+            ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
                     self.last.error = Some(error.to_string());
@@ -154,10 +294,56 @@ impl Player {
     }
 }
 
+impl RepeatMode {
+    pub(super) fn next(self, index: usize, len: usize) -> Option<usize> {
+        match self {
+            Self::One => Some(index),
+            Self::All => Some((index + 1) % len),
+            Self::Off => (index + 1 < len).then_some(index + 1),
+        }
+    }
+}
+
 impl Drop for Player {
     fn drop(&mut self) {
         if let Some(worker) = &self.worker {
             worker.shutdown(Duration::from_millis(750));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(title: &str) -> QueueTrack {
+        QueueTrack {
+            path: title.into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn queue_edits_preserve_selected_identity() {
+        let mut player = Player::default();
+        player.play([track("一"), track("二"), track("三")].into(), 1);
+        player.enqueue(track("四"));
+        player.move_track(0, 2);
+        assert_eq!(player.selected(), Some(0));
+        player.move_track(0, 3);
+        assert_eq!(player.current().unwrap().title, "二");
+        player.remove(0);
+        assert_eq!(player.selected(), Some(2));
+        assert_eq!(player.current().unwrap().title, "二");
+        player.remove(2);
+        assert!(player.selected().is_none());
+        assert!(!player.busy());
+    }
+
+    #[test]
+    fn repeat_policies_define_the_end_of_queue() {
+        assert_eq!(RepeatMode::Off.next(2, 3), None);
+        assert_eq!(RepeatMode::All.next(2, 3), Some(0));
+        assert_eq!(RepeatMode::One.next(2, 3), Some(2));
     }
 }

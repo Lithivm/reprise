@@ -1,8 +1,17 @@
-use std::{fmt, marker::PhantomData, rc::Rc};
+use std::{
+    fmt,
+    marker::PhantomData,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use wasapi::{
-    AudioClient, AudioClock, AudioRenderClient, Device, DeviceEnumerator, DeviceState, Direction,
-    Handle, SampleType, ShareMode, StreamMode, WasapiError, WaveFormat,
+    AudioClient, AudioClock, AudioRenderClient, Device, DeviceEnumerator, DeviceEventCallbacks,
+    DeviceEventRegistration, DeviceState, Direction, Handle, SampleType, ShareMode, StreamMode,
+    WasapiError, WaveFormat, GUID,
 };
 
 use super::{SampleKind, SourceFormat};
@@ -187,6 +196,7 @@ pub fn list_endpoints() -> Result<(Vec<Endpoint>, Option<String>), OutputError> 
 }
 
 pub struct RenderStream {
+    _notifications: DeviceEventRegistration,
     render: AudioRenderClient,
     clock: AudioClock,
     client: AudioClient,
@@ -197,6 +207,7 @@ pub struct RenderStream {
     block_align: usize,
     capacity: usize,
     started: bool,
+    invalidated: Arc<AtomicBool>,
 }
 
 impl RenderStream {
@@ -207,6 +218,8 @@ impl RenderStream {
         if device.get_state()? != DeviceState::Active {
             return Err(OutputError::MissingDevice);
         }
+        let invalidated = Arc::new(AtomicBool::new(false));
+        let notifications = watch_endpoint(&enumerator, id, &invalidated)?;
         let format = source_wave_format(source)?;
         let (client, selected, fallback, mix) = match open_exclusive(&device, &format) {
             Ok((client, selected)) => (client, selected, None, None),
@@ -257,6 +270,7 @@ impl RenderStream {
             fallback,
         };
         Ok(Self {
+            _notifications: notifications,
             render,
             clock,
             client,
@@ -267,6 +281,7 @@ impl RenderStream {
             block_align: selected.get_blockalign() as usize,
             capacity,
             started: false,
+            invalidated,
         })
     }
 
@@ -285,13 +300,24 @@ impl RenderStream {
     }
 
     pub fn start(&mut self) -> Result<(), OutputError> {
+        self.check_endpoint()?;
         self.client.start_stream()?;
         self.started = true;
         Ok(())
     }
 
     pub fn wait(&self, timeout_ms: u32) -> Result<(), OutputError> {
-        Ok(self.event.wait_for_event(timeout_ms)?)
+        self.check_endpoint()?;
+        let result = self.event.wait_for_event(timeout_ms);
+        self.check_endpoint()?;
+        Ok(result?)
+    }
+
+    fn check_endpoint(&self) -> Result<(), OutputError> {
+        if self.invalidated.load(Ordering::Relaxed) {
+            return Err(OutputError::DeviceInvalidated);
+        }
+        Ok(())
     }
 
     pub fn available(&self) -> Result<usize, OutputError> {
@@ -315,6 +341,39 @@ impl RenderStream {
         }
         Ok(())
     }
+}
+
+fn watch_endpoint(
+    enumerator: &DeviceEnumerator,
+    id: &str,
+    invalidated: &Arc<AtomicBool>,
+) -> Result<DeviceEventRegistration, OutputError> {
+    let mut callbacks = DeviceEventCallbacks::new();
+    let selected = id.to_owned();
+    let flag = invalidated.clone();
+    callbacks.set_device_removed_callback(move |id| {
+        if id == selected {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    let selected = id.to_owned();
+    let flag = invalidated.clone();
+    callbacks.set_device_state_callback(move |id, state| {
+        if id == selected && state != DeviceState::Active {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    let selected = id.to_owned();
+    let flag = invalidated.clone();
+    callbacks.set_property_value_callback(move |id, key| {
+        if id == selected
+            && key.pid == 0
+            && key.fmtid == GUID::from_u128(0xf19f064d_082c_4e27_bc73_6882a1bb8e4c)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    Ok(enumerator.register_notification_callback(callbacks)?)
 }
 
 impl Drop for RenderStream {

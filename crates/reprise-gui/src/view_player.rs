@@ -6,7 +6,7 @@ use std::{
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use reprise_runtime::player::{
-    Endpoint, OutputError, OutputMode, OutputReason, Player, QueueTrack, list_endpoints,
+    Endpoint, OutputError, OutputMode, OutputReason, Player, QueueTrack, RepeatMode, list_endpoints,
 };
 
 use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
@@ -23,9 +23,16 @@ pub struct PlayerUi {
     error: Option<String>,
     initial_track: Option<(Arc<[QueueTrack]>, usize)>,
     details_open: bool,
+    queue_open: bool,
 }
 
 impl RepriseApp {
+    pub fn enqueue_library_track(&mut self, track: QueueTrack, cx: &mut Context<Self>) {
+        self.player.player.enqueue(track);
+        self.player.queue_open = true;
+        cx.notify();
+    }
+
     pub fn play_library_track(
         &mut self,
         queue: Arc<[QueueTrack]>,
@@ -307,6 +314,19 @@ impl RepriseApp {
                 cx.notify();
             },
         );
+        let queue = widgets::icon_button(
+            "player-queue",
+            "queue-list",
+            self.t("player_queue"),
+            palette,
+            self.player.queue_open,
+            false,
+            cx,
+            |this, _, cx| {
+                this.player.queue_open = !this.player.queue_open;
+                cx.notify();
+            },
+        );
         let mut header = div()
             .flex()
             .flex_col()
@@ -334,7 +354,8 @@ impl RepriseApp {
                                     .text_color(rgb(palette.muted))
                                     .child(format!("{}%", self.settings.playback_volume)),
                             )
-                            .child(details),
+                            .child(details)
+                            .child(queue),
                     ),
             );
         if self.player.details_open {
@@ -348,7 +369,146 @@ impl RepriseApp {
                     .child(error.clone()),
             );
         }
+        if self.player.queue_open {
+            header = header.child(self.view_playback_queue(cx));
+        }
         header
+    }
+
+    fn view_playback_queue(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.pal();
+        let tracks = self.player.player.queue();
+        let selected = self.player.player.selected();
+        let mut rows = widgets::scroll("player-queue-list").max_h(px(180.0));
+        for (index, track) in tracks.iter().enumerate() {
+            let up = widgets::icon_button(
+                ("player-queue-up", index),
+                "chevron-up",
+                self.t("player_queue_up"),
+                palette,
+                false,
+                index == 0,
+                cx,
+                move |this, _, cx| {
+                    this.player
+                        .player
+                        .move_track(index, index.saturating_sub(1));
+                    cx.notify();
+                },
+            );
+            let down = widgets::icon_button(
+                ("player-queue-down", index),
+                "chevron-down",
+                self.t("player_queue_down"),
+                palette,
+                false,
+                index + 1 == tracks.len(),
+                cx,
+                move |this, _, cx| {
+                    this.player.player.move_track(index, index + 1);
+                    cx.notify();
+                },
+            );
+            let remove = widgets::icon_button(
+                ("player-queue-remove", index),
+                "x-mark",
+                self.t("player_queue_remove"),
+                palette,
+                false,
+                false,
+                cx,
+                move |this, _, cx| {
+                    this.player.player.remove(index);
+                    cx.notify();
+                },
+            );
+            let play = widgets::icon_button(
+                ("player-queue-play", index),
+                "player-play",
+                self.t("player_play"),
+                palette,
+                selected == Some(index),
+                false,
+                cx,
+                move |this, _, cx| {
+                    this.activate_queue_track(index);
+                    cx.notify();
+                },
+            );
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px(px(4.0))
+                    .when(selected == Some(index), |el| {
+                        el.bg(rgb(palette.accent_soft))
+                    })
+                    .child(play)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(track.title.clone()),
+                    )
+                    .child(up)
+                    .child(down)
+                    .child(remove),
+            );
+        }
+        let repeat = match self.player.player.repeat() {
+            RepeatMode::Off => "player_repeat_off",
+            RepeatMode::All => "player_repeat_all",
+            RepeatMode::One => "player_repeat_one",
+        };
+        let shuffle = widgets::text_button(
+            "player-shuffle",
+            None,
+            self.t("player_shuffle"),
+            palette,
+            widgets::ButtonKind::Secondary,
+            tracks.len() < 2,
+            cx,
+            |this, _, cx| {
+                this.player.player.shuffle_remaining();
+                cx.notify();
+            },
+        );
+        let repeat = widgets::text_button(
+            "player-repeat",
+            None,
+            self.t(repeat),
+            palette,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| {
+                this.player.player.cycle_repeat();
+                cx.notify();
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px(px(14.0))
+            .pb(px(7.0))
+            .child(div().flex().gap_2().child(shuffle).child(repeat))
+            .when(tracks.is_empty(), |el| {
+                el.child(div().text_sm().child(self.t("player_queue_empty")))
+            })
+            .child(rows)
+    }
+
+    fn activate_queue_track(&mut self, index: usize) {
+        if self.settings.playback_endpoint_id.is_empty() {
+            self.player.initial_track = Some((self.player.player.queue().to_vec().into(), index));
+            self.scan_player_endpoints();
+        } else {
+            self.player.player.select(index);
+        }
     }
 
     fn view_player_details(&self, cx: &mut Context<Self>) -> Div {
@@ -370,7 +530,7 @@ impl RepriseApp {
             if let Some(reason) = path.fallback {
                 format.push_str(&format!(" · {reason}"));
             }
-            if busy && path.bit_perfect(snapshot.volume) {
+            if snapshot.active && path.bit_perfect(snapshot.volume) {
                 format.push_str(" · bit-perfect");
             }
             for reason in path.reasons(snapshot.volume) {
