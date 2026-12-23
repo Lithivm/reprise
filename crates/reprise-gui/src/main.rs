@@ -1645,7 +1645,7 @@ pub fn fmt_speed(bps: f64) -> String {
 
 const WINDOW_BUTTON_HEIGHT: f32 = 38.0;
 #[cfg(windows)]
-const TITLEBAR_HEIGHT: f32 = 70.0;
+const TITLEBAR_HEIGHT: f32 = 52.5;
 #[cfg(not(windows))]
 const TITLEBAR_HEIGHT: f32 = WINDOW_BUTTON_HEIGHT;
 
