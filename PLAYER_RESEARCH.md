@@ -1,8 +1,8 @@
 # 本地高保真播放调研记录
 
 > 目的：为 reprise 的本地播放器（远期工程，用户为 hifi 爱好者、日常 foobar2000）确定「最纯粹的高保真播放」内核、开源参照与依赖选型。
-> 范围：不做 DSP、可视化、上采样（upsampling）、交叉淡入淡出、实时响度处理；只做 bit-perfect 直通播放所需的最小集合。
-> 状态：调研结论已整理；技术验证（P0）与排期待定。进度与阶段见 `TODO.md` 的「后续可选」。
+> 范围：**P0/P1** 只做 bit-perfect 直通播放所需的最小集合，不做 DSP、可视化、上采样（upsampling）、交叉淡入淡出、实时响度处理；后续阶段（数字音量、ReplayGain、EQ、淡入淡出、重采样、DSD/ASIO/升频）的分期见「三、明确不做（本期）」下的协调说明。
+> 状态：调研结论已整理（含专业音频软件参考与 P0 验收清单）；技术验证（P0）与排期待定。进度与阶段见 `TODO.md` 的「后续可选」。
 > 原则：以下项目仅作公开设计与行为参照，不复制源码；若后续借鉴代码，需逐一核对许可证与 AGPL-3.0 的兼容性。
 
 ## 结论摘要
@@ -77,6 +77,8 @@
 - 上采样 / 交叉淡入淡出
 - 实时响度归一化（L4 的响度只写标签，不实时处理）
 
+> 协调说明：以上是 **P0/P1 本期**范围。后续已确认方向（仅在基础链路稳定后推进）：先立住「源 PCM → 可选处理链 → 输出格式」的结构与 bit-perfect 标志，再做数字音量 / ReplayGain → EQ / 淡入淡出 / 重采样 → 播放 UI（歌词滚动）→ DSD / ASIO / 升频。**任何处理启用时必须刷新信号路径状态并取消 bit-perfect 标注**，共享模式兜底与 SRC 不能被包装成 bit-perfect。
+
 ## 四、待确认决策
 
 1. **格式覆盖**：首期只做 symphonia 覆盖范围（FLAC/MP3/AAC/ALAC/WAV/Vorbis/Opus），还是必须支持 APE/WavPack/DSD（需额外解码器，DSD 还涉及 DoP/native ASIO 等）？
@@ -84,12 +86,108 @@
 3. **ASIO**：确认首期不做、作为后续可选 feature？
 4. **系统媒体控制（SMTC）** 是否进首期？
 5. **播放来源**：是否等资料库 L1 完成再动播放器，还是先以文件/播放列表起步？
+6. **bit-perfect 徽标口径**：是否要求位深与文件一致（如 16-bit 文件上 24-bit 设备是否仍算）、有损源（MP3/AAC 解码后 PCM）是否显示、共享模式是否永不显示（参考 Fauste Player 的判定条件）。
+7. **独占模式下失去前台是否自动释放设备**：微软建议“不在前台/不流式时释放独占”，但这会打断后台听歌；需产品决策（默认保持 vs 可选项）。
+8. **P0 是否要求真实数字回环硬件验证**：还是先完成软件层自检与状态日志，硬件回环作为单独验收记录。
 
 ## 五、推进阶段（建议，待排期）
 
 1. **P0 技术验证**：symphonia 解码矩阵（FLAC/ALAC/MP3/AAC/M4A）；windows-gnu 工具链下 `wasapi` crate 最小原型（枚举设备、独占/共享播放、44.1/48/96k 切换、独占失败回退共享、独占格式探测）；gapless/seek 验证；估算 `windows`/`wasapi` 引入后的二进制与构建影响。
 2. **P1 最小播放器**：文件/队列播放；WASAPI 独占优先 + 共享兜底（含 SRC）；暂停/seek/切歌；音量策略；错误回退与状态展示（信号路径/bit-perfect 标注）；基础播放 UI（进度/封面/歌词）。
 3. **P2 体验扩展**：gapless、设备热插拔/切换/默认设备跟随、SMTC 媒体键；APE/WavPack/DSD 评估；ASIO 可选 feature。
+
+## 六、专业音频软件参考
+
+> 专业 DAW 几乎全闭源，且目标是“低延迟录混 + 插件 + 内部延迟补偿”，**不追求 bit-perfect**；我们只借鉴它们的**工程可靠性**：实时线程模型、缓冲/时钟、设备生命周期、错误恢复与诊断。开源实现只照行为重写，不复制源码。
+
+### 1. 闭源 DAW / 专业软件（行为与设计理念）
+
+| 软件 | 值得借鉴 | 不照搬 |
+| --- | --- | --- |
+| **REAPER** | 以声卡回调驱动的处理循环；按轨道并行处理、anticipative FX（提前预渲染不依赖实时输入的部分）、PDC（插件延迟补偿）；公开的 Internals 文档把线程/回调/缓冲语义讲得清楚 | 插件图、预读调度、多轨；我们无插件、无输入 |
+| **Ableton Live** | 端到端设置模型清晰：Windows 上 buffer 由 ASIO 控制面板设定、建议 2 的幂（32–2048）；官方故障排查围绕 buffer/dropout/驱动 | ASIO 中心 + 实时录音监听 |
+| **Bitwig Studio** | 应用、音频引擎、插件分线程/可分进程隔离；引擎崩溃可重载而不拖垮应用；项目后台加载 | 插件沙箱、进程池规模 |
+| **Cubase / Nuendo** | Audio Performance Monitor 区分**实时路径**与**预取路径**（ASIO-Guard）负载，单独显示 Peak；过载指示器在“负载 >100% 或内部检测到处理延迟过高而重启引擎”时亮起；Dropout 列表定位到曲目并给处置建议 | 双缓冲预取（录混场景）；我们只有单路播放，不需要 |
+| **Studio One** | Dropout Protection 与动态延迟补偿；高保护档位会让电平/频谱等仪表刷新变慢，但音频时序不受影响——**延迟/诊断语义要显式区分** | DAW 级延迟补偿、低延迟监听路径 |
+| **Pro Tools** | "Playback Engine" + "H/W Buffer Size" 是显式产品概念；启动时按住 N 可先选引擎再开项目——设备/引擎/缓冲配置是一等公民 | 专有硬件/HDX 生态 |
+
+### 2. 可读源码 / 官方语义（可直接对照）
+
+- **Ardour**（GPLv2+）：三线程模型——UI 线程、JACK 实时回调线程、butler（磁盘 I/O 与非实时 transport 工作）。UI 的 `Session::request_*` 进 immediate event list，实时回调**在开头**取事件只做最小实时部分，其余记 `post_transport_work` bitset 交 butler；xrun 有专门处理路径；延迟校准用 `jack_delay` 类方法实测。→ 对映我们的“UI 命令 → 音频线程最小处理 → 非实时工作下沉”。
+- **JUCE**（`AudioDeviceManager`/`AudioIODevice`）：`open()` 返回错误字符串、`getLastError()`、运行时 `audioDeviceError()` 回调、设备列表变更监听、失败可回退默认设备；`isOpen()/isPlaying()` 明确提示“设备可能自行关闭/停止”，要求调用方防御；`CallbackMaxSizeEnforcer` 防御回调块长超出预期。→ 设备生命周期 API 与失败回退的直接参照；其回调内用锁的做法**不要照抄**。
+- **CamillaDSP**（GPL-3.0，与 AGPL-3.0 兼容，但只照行为重写）——作者即 `wasapi` crate 作者，`wasapi_backend/device.rs` 是最贴近我们技术栈的行为样本：
+  - 事件/轮询 × 共享/独占 四种 `StreamMode`；独占事件周期用 `calculate_aligned_period_near(def_time, 128)` 向设备周期对齐；共享用 `8 × def_time` 缓冲。
+  - 按微软推荐的顺序：**先预填首个缓冲，再 `start_stream`**；随后每轮都先等事件（或轮询 sleep）再写。
+  - 独占事件模式下 `get_available_space_in_frames` 恒为整块——**不等事件就写会覆盖硬件正在读的缓冲**（源码注释明确指出）。
+  - 欠载不是错误：补零、计数、转告警；数据恢复时插入 `target_level` 帧静音再继续，状态标记 running/starting/started。
+  - 会话断开回调按原因分类（`FormatChanged` → 需重新协商，其它 → Error）并上报给外层重建。
+  - 回调线程尝试提实时优先级，失败只告警并降级继续。
+- **mpv `ao_wasapi`**（GPLv2+）：
+  - 独占探测：`IsFormatSupported(EXCLUSIVE)` 逐个尝试（含 PCM 采样格式/声道搜索）；非 PCM（直通）/DoP 强制独占，**DoP 必须按请求采样率位精确播放，不做回退**。
+  - 共享探测：`GetMixFormat` → `IsFormatSupported(SHARED)`；`S_FALSE` 用 closest match，失败最终回退 mix format。
+  - `IMMNotificationClient`：热插拔/设备移除/禁用 → `ao_request_reload`；默认设备变化仅在用户未固定设备时跟随；`PKEY_AudioEngine_DeviceFormat` 变化也触发 reload。
+  - 已知教训：设备消失后回归不自动恢复（issue #18823）；reload 到 null 每次丢约 0.2s 缓冲、多次 reload 造成音画失步（#8096 设备失效后选中错误设备/`AUDCLNT_E_DEVICE_INVALIDATED`）→ **恢复必须是一等状态机，不能只靠无脑 reload**。
+- **WASAPI 官方语义**（Microsoft Learn，实现与验收须逐条核对）：
+  - 独占事件模式：`hnsPeriodicity == hnsBufferDuration != 0`，分配**两个**缓冲乒乓切换；每次事件必须写入**整个**缓冲（`GetBuffer` 请求的包长必须等于缓冲大小），无需查 `GetCurrentPadding`。
+  - 共享事件模式：`hnsPeriodicity = hnsBufferDuration = 0`，仍按 `GetCurrentPadding` 决定写入量。
+  - `IsFormatSupported(EXCLUSIVE)` 只返回 `S_OK` 或 `AUDCLNT_E_UNSUPPORTED_FORMAT`，`ppClosestMatch` 必须为 `NULL`；共享模式返回 `S_FALSE` 时给出 closest match。
+  - 单/双声道 PCM 要分别用独立 `WAVEFORMATEX` 和 `WAVEFORMATEXTENSIBLE` 各测一次（部分驱动只认其一）；24-bit 通常以 32-bit 容器 + 24 valid bits 描述。
+  - 独占端点会**独占设备并静音系统声音**；用户可在设备属性禁用独占；微软要求提供可见的共享回退，并建议不在前台/不流式时释放设备。
+  - 关键错误码：`AUDCLNT_E_DEVICE_IN_USE`、`AUDCLNT_E_UNSUPPORTED_FORMAT`、`AUDCLNT_E_DEVICE_INVALIDATED`、`AUDCLNT_E_SERVICE_NOT_RUNNING`、`AUDCLNT_E_RESOURCES_INVALIDATED`。
+- **MMCSS**：音频回调线程用 `AvSetMmThreadCharacteristics("Pro Audio")`（High 类优先级 23–26），停止时 `AvRevert...`；失败降级但不阻塞播放。WASAPI 自身也会对驱动传输线程注册 MMCSS（设备周期 <10ms 用 "Pro Audio"，≥10ms 用 "Audio"）。
+- **无锁/实时安全共识**（Ardour、JUCE 警告、REAPER、Bitwig、CamillaDSP 及若干开源音频架构文档）：消息进音频线程走无锁 SPSC 环或有界队列；音频线程零分配、零锁、零 I/O、零格式化日志；参数/图切换用不可变快照；transport 是唯一时间源；实时线程绝不等待非实时线程。
+
+### 3. 引擎不变量（提炼，按重要性）
+
+1. **实时回调只搬 PCM**：解码在独立线程；回调内不做分配/锁/文件/标签解析/日志格式化/UI 唤醒以外的阻塞操作。
+2. **单一时钟与单向控制流**：播放位置只在音频侧推进；UI 只发命令、收状态快照；实时回调不反向调用业务代码。
+3. **有界无锁缓冲 + 显式水位**：解码线程维护目标水位；低水位预取下一曲（gapless）；seek/切歌用 generation/epoch 原子失效旧数据，不靠“清空时加锁”。
+4. **欠载可观测且不致命**：欠载补静音、计数、发诊断事件；独占事件模式每次写满整块；恢复后按目标水位重新填充（可插静音对齐）。
+5. **固定启停顺序**：预填首块 → `start_stream` → 等事件；停止时先 `stop_stream`，在回调外释放资源；设备对象的关闭不与回调并发。
+6. **设备生命周期显式状态机**：`Closed → Opening → Playing → Paused → Stopping → Error → Recovering`；所有错误有分类（不可用/被占用/格式不支持/设备失效/服务停止）和确定的下一步；不在回调里重建设备。
+7. **格式协商是显式状态**：独占先按源采样率/位深/声道探测；失败按预定义降级链（位深 → 采样率 → 共享+Src）并**在信号路径中标注 processed 及原因**，不静默处理。
+8. **设备事件走队列**：热插拔/移除/禁用/默认设备变化/端点格式变化只投递事件，由控制线程处理；用户固定设备时不跟随默认设备；设备回归必须能自动恢复（吸取 mpv #18823/#8096 教训）。
+9. **bit-perfect 由状态推导**：输出模式（独占）+ 采样率与位深匹配 + 无任何处理/淡变/归一化 + 未回退共享，全部满足才亮；有损源、>24-bit、多声道、lossy 解码后 PCM 的展示口径由决策 6 定。
+10. **实时优先级尽最大努力**：回调线程注册 MMCSS "Pro Audio"；失败降级；优先级不替代“回调里不干重活”。
+11. **诊断可复现**：启动与每次重建记录端点、格式、共享/独占、周期/缓冲、回退原因；暴露欠载/重开计数，供日志与后续 UI 诊断面板使用。
+
+## 七、P0 验收清单（可验证）
+
+> 目标：P0 技术验证以“能跑 + 能证明”为标准；硬件回环项单独记录。下列每条都应有对应测试或运行日志证据。
+
+**A. 构建与依赖**
+- [ ] `wasapi` crate + `symphonia` 在 `stable-x86_64-pc-windows-gnu` 下可编译；最小原型可运行。
+- [ ] 记录引入后二进制体积与构建时间增量。
+
+**B. 解码矩阵**
+- [ ] symphonia 解码 FLAC / ALAC / MP3 / AAC / M4A / WAV，校验样本数与时长。
+- [ ] 有损源（MP3/AAC）明确走“解码后 PCM → 输出”，在状态中标注源为有损。
+
+**C. 设备枚举与格式探测**
+- [ ] 枚举 render 端点，打印默认设备与用户固定设备。
+- [ ] 对 44.1 / 48 / 96kHz × 16-bit / 24-in-32 调 `IsFormatSupported(EXCLUSIVE)`（单/双声道各测 `WAVEFORMATEX` 与 `WAVEFORMATEXTENSIBLE`），产出设备能力矩阵日志。
+
+**D. 独占播放**
+- [ ] 44.1k / 48k / 96k 源自动按源采样率重开设备并正常出声；DAC 采样率指示随曲目变化（硬件可见时记录）。
+- [ ] 独占事件驱动参数符合官方要求（`hnsPeriodicity == hnsBufferDuration != 0`；共享事件两者为 0）；播放期间系统提示音被静音（证明独占生效）。
+- [ ] 独占不支持该格式时不静默降级：按降级链处理并在状态中标明 processed 与原因。
+
+**E. 回退与错误恢复**
+- [ ] 设备被占用（`AUDCLNT_E_DEVICE_IN_USE` 或实际抢占）→ 自动回退共享并标注。
+- [ ] 用户在设备属性取消“允许独占” → 明确提示并回退共享。
+- [ ] 播放中拔出/禁用/启用设备 → 状态机进入可恢复错误并自动恢复播放（不依赖手动切歌）。
+- [ ] 回调内无阻塞：人为压测（单核占满）时欠载被计数且不崩溃、不卡死。
+
+**F. 控制与缓冲**
+- [ ] 播放中连续切歌 / seek / 暂停恢复 50 次无崩溃、无卡死、无旧数据串播；seek 后时钟与缓冲一致。
+- [ ] 独占事件模式下确认每次事件写满整块缓冲（对照 CamillaDSP 注释与微软文档）。
+
+**G. bit-perfect 证明**
+- [ ] 软件层：输出前字节流与解码 PCM 逐字节一致（16/24-in-32 补位规则明确）；状态快照能回答“当前是否 bit-perfect、为何不是”。
+- [ ] 硬件层（可选/记录）：使用已知图样测试文件（如 S/PDIF 位精确样张、997Hz -6dBFS 测试音）经数字回环录制，对齐后与原文件相减全零；注意 **WASAPI loopback capture API 看不到独占流**，必须用硬件数字回环。
+
+**H. 可观测性**
+- [ ] 日志/控制台可打印信号路径：源格式 → 处理 → 输出格式 → 共享/独占 → 是否 bit-perfect；设备重建记录原因。
 
 ## 调研来源
 
@@ -108,3 +206,19 @@
 - cpal: <https://github.com/RustAudio/cpal>
 - symphonia: <https://github.com/pdeljanov/Symphonia>
 - rubato: <https://github.com/HEnquist/rubato>
+- WASAPI Exclusive-Mode Streams: <https://learn.microsoft.com/en-us/windows/win32/coreaudio/exclusive-mode-streams>
+- WASAPI Device Formats: <https://learn.microsoft.com/en-us/windows/win32/coreaudio/device-formats>
+- IAudioClient::IsFormatSupported: <https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-isformatsupported>
+- IAudioClient::Initialize: <https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize>
+- RenderExclusiveEventDriven 示例: <https://learn.microsoft.com/en-us/windows/win32/coreaudio/renderexclusiveeventdriven>
+- MMCSS: <https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service> / <https://learn.microsoft.com/en-us/windows/win32/api/avrt/nf-avrt-avsetmmthreadcharacteristicsw>
+- mpv ao_wasapi: <https://github.com/mpv-player/mpv/tree/master/audio/out>（`ao_wasapi_utils.c`、`ao_wasapi_changenotify.c`）；问题 #18823、#8096
+- CamillaDSP WASAPI 后端: <https://github.com/HEnquist/camilladsp/blob/master/backend_wasapi.md> / <https://docs.rs/camilladsp/latest/src/camilladsp/wasapi_backend/device.rs.html>
+- Ardour: 延迟校准 <https://manual.ardour.org/synchronization/latency-and-latency-compensation/>；源码 `libs/ardour/audioengine.cc`；三线程说明见 Ardour 源码树 `transport_threading` 文档
+- JUCE AudioIODevice / AudioDeviceManager: <https://docs.juce.com/master/classjuce_1_1AudioIODevice.html> / <https://github.com/juce-framework/JUCE/blob/master/modules/juce_audio_devices/audio_io/juce_AudioDeviceManager.cpp>
+- REAPER Internals（helgoboss/helgobox wiki）
+- Cubase Audio Performance Monitor: <https://helpcenter.steinberg.de/hc/en-us/articles/4454943549330-New-Audio-Performance-Monitor-in-Cubase-14-Nuendo-14>
+- Studio One Dropout Protection FAQ: <https://support.presonus.com/hc/en-us/articles/29974185073293-Studio-One-Pro-7-Audio-Dropout-Protection-and-Low-Latency-Monitoring-FAQ>
+- Bitwig “Modern Foundations” 官方文章（bitwig.com）
+- Pro Tools “Playback Engine” 设置（Avid Knowledge Base）
+- bit-perfect 测试样张/方法: <https://github.com/jwhitham/spdif-bit-exactness-tools> / <https://trueres.io/bit-perfect-test> / <https://sanchezfauste.com/fauste-player/guide/bit-perfect.html>
