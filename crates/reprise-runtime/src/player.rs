@@ -1,0 +1,291 @@
+//! Streaming PCM decoding for local playback.
+
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
+use symphonia::core::codecs::{
+    CodecType, Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC,
+    CODEC_TYPE_MP3, CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_S16LE, CODEC_TYPE_PCM_S24LE,
+    CODEC_TYPE_PCM_S32LE, CODEC_TYPE_VORBIS,
+};
+use symphonia::core::errors::{Error, Result};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleKind {
+    Integer { valid_bits: u32 },
+    Float { lossless: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceFormat {
+    pub codec: CodecType,
+    pub signal: SignalSpec,
+    pub samples: SampleKind,
+}
+
+#[derive(Debug)]
+pub enum Samples {
+    Integer(Vec<i32>),
+    Float(Vec<f32>),
+}
+
+#[derive(Debug)]
+pub struct PcmBlock {
+    pub start_frame: u64,
+    pub samples: Samples,
+}
+
+impl PcmBlock {
+    fn discard_prefix(&mut self, frames: usize, channels: usize) {
+        let samples_to_discard = frames * channels;
+        match &mut self.samples {
+            Samples::Integer(samples) => {
+                samples.drain(..samples_to_discard);
+            }
+            Samples::Float(samples) => {
+                samples.drain(..samples_to_discard);
+            }
+        }
+        self.start_frame += frames as u64;
+    }
+}
+
+pub struct TrackDecoder {
+    path: Option<PathBuf>,
+    reader: Box<dyn FormatReader>,
+    decoder: Box<dyn Decoder>,
+    track: u32,
+    source: SourceFormat,
+    frame_count: Option<u64>,
+    next_frame: u64,
+    pending: Option<PcmBlock>,
+}
+
+impl TrackDecoder {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut hint = Hint::new();
+        if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+            hint.with_extension(extension);
+        }
+        let mut track = Self::from_source(Box::new(File::open(path)?), &hint)?;
+        track.path = Some(path.to_owned());
+        Ok(track)
+    }
+
+    pub fn from_source(input: Box<dyn MediaSource>, hint: &Hint) -> Result<Self> {
+        let mut reader = symphonia::default::get_probe()
+            .format(
+                hint,
+                MediaSourceStream::new(input, Default::default()),
+                &FormatOptions {
+                    enable_gapless: true,
+                    ..Default::default()
+                },
+                &MetadataOptions::default(),
+            )?
+            .format;
+        let track = reader
+            .default_track()
+            .ok_or(Error::Unsupported("没有可解码的音轨"))?;
+        let track_id = track.id;
+        let params = track.codec_params.clone();
+        let samples = match params.codec {
+            CODEC_TYPE_ALAC => {
+                let bits = params.extra_data.as_deref().and_then(|data| data.get(5));
+                SampleKind::Integer {
+                    valid_bits: u32::from(*bits.ok_or(Error::DecodeError("ALAC 缺少有效位深"))?),
+                }
+            }
+            CODEC_TYPE_FLAC => SampleKind::Integer {
+                valid_bits: params
+                    .bits_per_sample
+                    .ok_or(Error::DecodeError("FLAC 缺少有效位深"))?,
+            },
+            CODEC_TYPE_PCM_S16LE | CODEC_TYPE_PCM_S24LE | CODEC_TYPE_PCM_S32LE => {
+                SampleKind::Integer {
+                    valid_bits: params
+                        .bits_per_sample
+                        .ok_or(Error::DecodeError("PCM 缺少有效位深"))?,
+                }
+            }
+            CODEC_TYPE_PCM_F32LE => SampleKind::Float { lossless: true },
+            CODEC_TYPE_AAC | CODEC_TYPE_MP3 | CODEC_TYPE_VORBIS => {
+                SampleKind::Float { lossless: false }
+            }
+            _ => return Err(Error::Unsupported("播放器暂不支持此编码")),
+        };
+        if matches!(samples, SampleKind::Integer { valid_bits } if !(1..=32).contains(&valid_bits))
+        {
+            return Err(Error::Unsupported("超出 PCM 有效位深范围"));
+        }
+        let mut decoder =
+            symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+        let codec = params.codec;
+        loop {
+            let packet = reader.next_packet()?;
+            if packet.track_id() != track_id {
+                continue;
+            }
+            let decoded = decoder.decode(&packet)?;
+            if decoded.frames() == 0 {
+                continue;
+            }
+            let signal = *decoded.spec();
+            let source = SourceFormat {
+                codec,
+                signal,
+                samples,
+            };
+            let frame_count = params.n_frames.filter(|_| {
+                params.time_base.is_none_or(|time_base| {
+                    u64::from(time_base.numer) * u64::from(signal.rate)
+                        == u64::from(time_base.denom)
+                })
+            });
+            let next_frame = decoded.frames() as u64;
+            let pending = Some(PcmBlock {
+                start_frame: 0,
+                samples: copy_samples(decoded, samples)?,
+            });
+            return Ok(Self {
+                path: None,
+                reader,
+                decoder,
+                track: track_id,
+                source,
+                frame_count,
+                next_frame,
+                pending,
+            });
+        }
+    }
+
+    pub fn source_format(&self) -> SourceFormat {
+        self.source
+    }
+
+    pub fn read_block(&mut self) -> Result<Option<PcmBlock>> {
+        if let Some(block) = self.pending.take() {
+            return Ok(Some(block));
+        }
+        loop {
+            let packet = match self.reader.next_packet() {
+                Ok(packet) => packet,
+                Err(Error::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+                    if self.source.samples != (SampleKind::Float { lossless: false })
+                        && self
+                            .frame_count
+                            .is_some_and(|expected| self.next_frame < expected)
+                    {
+                        return Err(error.into());
+                    }
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if packet.track_id() != self.track {
+                continue;
+            }
+            let decoded = self.decoder.decode(&packet)?;
+            if decoded.frames() == 0 {
+                continue;
+            }
+            if *decoded.spec() != self.source.signal {
+                return Err(Error::ResetRequired);
+            }
+            let start_frame = self.next_frame;
+            let frames = decoded.frames() as u64;
+            let samples = copy_samples(decoded, self.source.samples)?;
+            self.next_frame += frames;
+            return Ok(Some(PcmBlock {
+                start_frame,
+                samples,
+            }));
+        }
+    }
+
+    pub fn seek_frame(&mut self, target: u64) -> Result<u64> {
+        if matches!(
+            self.source.codec,
+            CODEC_TYPE_PCM_S16LE
+                | CODEC_TYPE_PCM_S24LE
+                | CODEC_TYPE_PCM_S32LE
+                | CODEC_TYPE_PCM_F32LE
+        ) {
+            let target = self.frame_count.map_or(target, |count| target.min(count));
+            let seek_target = self
+                .frame_count
+                .map_or(target, |count| target.min(count.saturating_sub(1)));
+            let landed = self.reader.seek(
+                SeekMode::Accurate,
+                SeekTo::TimeStamp {
+                    ts: seek_target,
+                    track_id: self.track,
+                },
+            )?;
+            self.decoder.reset();
+            self.pending = None;
+            self.next_frame = landed.actual_ts;
+            return self.advance_to(target);
+        }
+        let path = self
+            .path
+            .as_deref()
+            .ok_or(Error::Unsupported("该音频源无法重新打开"))?;
+        let mut replacement = Self::open(path)?;
+        let actual = replacement.advance_to(target)?;
+        *self = replacement;
+        Ok(actual)
+    }
+
+    fn advance_to(&mut self, target: u64) -> Result<u64> {
+        let channels = self.source.signal.channels.count();
+        while let Some(mut block) = self.read_block()? {
+            if self.next_frame > target {
+                let discard = target.saturating_sub(block.start_frame);
+                block.discard_prefix(discard as usize, channels);
+                let actual = block.start_frame;
+                self.pending = Some(block);
+                return Ok(actual);
+            }
+        }
+        Ok(self.next_frame)
+    }
+}
+
+fn copy_samples(decoded: AudioBufferRef<'_>, kind: SampleKind) -> Result<Samples> {
+    let capacity = decoded.capacity() as u64;
+    let spec = *decoded.spec();
+    match kind {
+        SampleKind::Integer { valid_bits } => {
+            if !matches!(
+                decoded,
+                AudioBufferRef::S8(_)
+                    | AudioBufferRef::S16(_)
+                    | AudioBufferRef::S24(_)
+                    | AudioBufferRef::S32(_)
+            ) {
+                return Err(Error::DecodeError("整数音轨未返回有符号整数样本"));
+            }
+            let mut pcm = SampleBuffer::<i32>::new(capacity, spec);
+            pcm.copy_interleaved_ref(decoded);
+            Ok(Samples::Integer(
+                pcm.samples()
+                    .iter()
+                    .map(|sample| sample >> (32 - valid_bits))
+                    .collect(),
+            ))
+        }
+        SampleKind::Float { .. } => {
+            let mut pcm = SampleBuffer::<f32>::new(capacity, spec);
+            pcm.copy_interleaved_ref(decoded);
+            Ok(Samples::Float(pcm.samples().to_vec()))
+        }
+    }
+}

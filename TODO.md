@@ -242,6 +242,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] **P0 格式验证**：5 个 fixture 核实显式 32-bit FLAC 帧、32-bit ALAC CAF escape 帧、Ogg Opus、MP3 与 AAC/M4A 裁切，结果见 `PLAYER_RESEARCH.md`。
 - [x] **P0 Windows 验证**：WASAPI 探针实测端点枚举、独占协商、事件整块写入、端点时钟和设备重开，结果见 `PLAYER_RESEARCH.md`。
 - [ ] **P1 播放器**：接入资料库与 GUI，按 `PLAYER_SPEC.md` 落实数字音量、同端点共享回退、设备丢失处理、gapless 和完整验收矩阵。
+  - [x] 运行库逐包 PCM 解码与帧级定位首批实现。测试覆盖整数 WAV、24-in-32、f32 样本位模式、WAV 定位和 MP3 裁切后定位。
   - [ ] 补测 32-bit ALAC 压缩帧及 M4A 容器，验证 AAC/M4A 有效样本区间与裁切。
 - [ ] **P2 体验扩展**：接入资料库 ReplayGain 应用及设置。其他处理与后端按 SP-EXT 单独评估。
 

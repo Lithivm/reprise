@@ -1,5 +1,7 @@
 use std::io::{Cursor, ErrorKind};
+use std::path::Path;
 
+use reprise_runtime::player::{SampleKind, Samples, TrackDecoder};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error;
@@ -83,6 +85,38 @@ fn mp3_gapless_trims_encoder_delay_and_padding() {
     assert_eq!(trimmed, 5_000);
     assert!(delay > 0 && padding > 0);
     assert_eq!(raw, trimmed + (delay + padding) as usize);
+}
+
+#[test]
+fn mp3_file_seek_preserves_gapless_frame_numbering() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/gapless.mp3");
+    let mut decoder = TrackDecoder::open(&fixture).unwrap();
+    assert_eq!(
+        decoder.source_format().samples,
+        SampleKind::Float { lossless: false }
+    );
+    let mut original = Vec::new();
+    while let Some(block) = decoder.read_block().unwrap() {
+        assert_eq!(block.start_frame, original.len() as u64);
+        let Samples::Float(samples) = block.samples else {
+            panic!("MP3 返回了整数 PCM");
+        };
+        original.extend(samples);
+    }
+    assert_eq!(original.len(), 5_000);
+    let target = 3_001;
+    assert_eq!(decoder.seek_frame(target).unwrap(), target);
+    let block = decoder.read_block().unwrap().unwrap();
+    assert_eq!(block.start_frame, target);
+    let Samples::Float(samples) = block.samples else {
+        panic!("MP3 返回了整数 PCM");
+    };
+    assert_eq!(
+        samples,
+        original[target as usize..target as usize + samples.len()]
+    );
+    assert_eq!(decoder.seek_frame(u64::MAX).unwrap(), 5_000);
+    assert!(decoder.read_block().unwrap().is_none());
 }
 
 #[test]

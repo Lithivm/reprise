@@ -1,58 +1,129 @@
 use std::collections::VecDeque;
 use std::io::Cursor;
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use reprise_runtime::player::{SampleKind, Samples, TrackDecoder};
 use symphonia::core::probe::Hint;
 
-fn decode_wav(bits: u16, samples: &[i32]) -> Vec<i32> {
+fn open_wav(bits: u16, samples: &[i32]) -> TrackDecoder {
+    let mut format = Vec::new();
+    format.extend(1_u16.to_le_bytes());
+    format.extend(wav_format_tail(bits));
+    let bytes = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes().into_iter().take(usize::from(bits / 8)))
+        .collect::<Vec<_>>();
+    let track = open_wav_bytes(&format, &bytes);
+    assert_eq!(
+        track.source_format().samples,
+        SampleKind::Integer {
+            valid_bits: u32::from(bits)
+        }
+    );
+    track
+}
+
+fn wav_format_tail(bits: u16) -> Vec<u8> {
     let bytes_per_sample = bits / 8;
-    let data_len = samples.len() as u32 * u32::from(bytes_per_sample);
+    let mut format = Vec::new();
+    format.extend(1_u16.to_le_bytes());
+    format.extend(48_000_u32.to_le_bytes());
+    format.extend((48_000 * u32::from(bytes_per_sample)).to_le_bytes());
+    format.extend(bytes_per_sample.to_le_bytes());
+    format.extend(bits.to_le_bytes());
+    format
+}
+
+fn open_wav_bytes(format: &[u8], data: &[u8]) -> TrackDecoder {
+    let data_len = data.len() as u32;
+    let format_len = format.len() as u32;
     let padding = data_len % 2;
     let mut wav = b"RIFF".to_vec();
-    wav.extend((36 + data_len + padding).to_le_bytes());
+    wav.extend((20 + format_len + data_len + padding).to_le_bytes());
     wav.extend(b"WAVEfmt ");
-    wav.extend(16_u32.to_le_bytes());
-    wav.extend(1_u16.to_le_bytes());
-    wav.extend(1_u16.to_le_bytes());
-    wav.extend(48_000_u32.to_le_bytes());
-    wav.extend((48_000 * u32::from(bytes_per_sample)).to_le_bytes());
-    wav.extend(bytes_per_sample.to_le_bytes());
-    wav.extend(bits.to_le_bytes());
+    wav.extend(format_len.to_le_bytes());
+    wav.extend(format);
     wav.extend(b"data");
     wav.extend(data_len.to_le_bytes());
-    for sample in samples {
-        wav.extend(&sample.to_le_bytes()[..usize::from(bytes_per_sample)]);
-    }
+    wav.extend(data);
     wav.resize(wav.len() + padding as usize, 0);
-    let stream = MediaSourceStream::new(Box::new(Cursor::new(wav)), Default::default());
-    let mut format = symphonia::default::get_probe()
-        .format(
-            Hint::new().with_extension("wav"),
-            stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .unwrap()
-        .format;
-    let track = format.default_track().unwrap();
-    assert_eq!(track.codec_params.bits_per_sample, Some(u32::from(bits)));
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .unwrap();
+    TrackDecoder::from_source(Box::new(Cursor::new(wav)), &Hint::new()).unwrap()
+}
+
+#[test]
+fn float_wav_preserves_sample_bits() {
+    let mut format = 3_u16.to_le_bytes().to_vec();
+    format.extend(wav_format_tail(32));
+    let bits = [0x8000_0000_u32, 1, 0x3f00_0001, 0x7fc0_0123];
+    let data: Vec<_> = bits.into_iter().flat_map(u32::to_le_bytes).collect();
+    let mut track = open_wav_bytes(&format, &data);
+    assert_eq!(
+        track.source_format().samples,
+        SampleKind::Float { lossless: true }
+    );
+    let Samples::Float(samples) = track.read_block().unwrap().unwrap().samples else {
+        panic!("浮点 WAV 返回了整数 PCM");
+    };
+    assert_eq!(
+        samples.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+        bits
+    );
+}
+
+#[test]
+fn wav_24_in_32_preserves_valid_samples() {
+    let mut format = 0xfffe_u16.to_le_bytes().to_vec();
+    format.extend(wav_format_tail(32));
+    format.extend(22_u16.to_le_bytes());
+    format.extend(24_u16.to_le_bytes());
+    format.extend(4_u32.to_le_bytes());
+    format.extend([1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+    let expected = [-8_388_608_i32, -1, 0, 1, 8_388_607];
+    let data: Vec<_> = expected
+        .into_iter()
+        .flat_map(|sample| (sample << 8).to_le_bytes())
+        .collect();
+    let mut track = open_wav_bytes(&format, &data);
+    assert_eq!(
+        track.source_format().samples,
+        SampleKind::Integer { valid_bits: 24 }
+    );
+    let Samples::Integer(samples) = track.read_block().unwrap().unwrap().samples else {
+        panic!("整数 WAV 返回了浮点 PCM");
+    };
+    assert_eq!(samples, expected);
+}
+
+fn decode_wav(bits: u16, samples: &[i32]) -> Vec<i32> {
+    let mut decoder = open_wav(bits, samples);
     let mut samples_out = Vec::new();
-    while samples_out.len() < samples.len() {
-        let packet = format.next_packet().unwrap();
-        let decoded = decoder.decode(&packet).unwrap();
-        let mut interleaved =
-            SampleBuffer::<i32>::new(decoded.capacity() as u64, *decoded.spec());
-        interleaved.copy_interleaved_ref(decoded);
-        samples_out.extend(interleaved.samples().iter().map(|sample| sample >> (32 - bits)));
+    while let Some(block) = decoder.read_block().unwrap() {
+        assert_eq!(block.start_frame, samples_out.len() as u64);
+        let Samples::Integer(samples) = block.samples else {
+            panic!("整数 WAV 返回了浮点 PCM");
+        };
+        samples_out.extend(samples);
     }
     samples_out
+}
+
+#[test]
+fn wav_seek_crops_the_packet_to_the_requested_frame() {
+    let input: Vec<_> = (0..8_200).collect();
+    let mut decoder = open_wav(24, &input);
+    for target in [5_001, 17, 4_097] {
+        assert_eq!(decoder.seek_frame(target).unwrap(), target);
+        let block = decoder.read_block().unwrap().unwrap();
+        assert_eq!(block.start_frame, target);
+        let Samples::Integer(samples) = block.samples else {
+            panic!("整数 WAV 返回了浮点 PCM");
+        };
+        assert_eq!(
+            samples,
+            input[target as usize..target as usize + samples.len()]
+        );
+    }
+    assert_eq!(decoder.seek_frame(u64::MAX).unwrap(), input.len() as u64);
+    assert!(decoder.read_block().unwrap().is_none());
 }
 
 #[derive(Default)]

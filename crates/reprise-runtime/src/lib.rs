@@ -13,6 +13,7 @@ pub mod library;
 pub mod media_finalize;
 pub mod media_outputs;
 pub mod orchestrate;
+pub mod player;
 pub mod port;
 pub mod prefetch;
 pub mod resilience;
