@@ -190,6 +190,18 @@
 **H. 可观测性**
 - [ ] 日志/控制台可打印信号路径：源格式 → 处理 → 输出格式 → 共享/独占 → 是否 bit-perfect；设备重建记录原因。
 
+## P0 格式验证
+
+工作区锁定 Symphonia 0.5.5。样本入库，复跑用 `cargo test -p reprise-runtime --test player_formats --locked`。生成脚本使用 Python 和 FFmpeg 9.0.2，运行 Rust 测试只需仓库中的样本。
+
+| 样本 | 结果 |
+| --- | --- |
+| 32-bit FLAC（FFmpeg，单声道） | 帧头显式使用 32-bit 码 7。Symphonia 将该码视为保留值，探测到文件末尾后返回 `UnexpectedEof`。 |
+| 32-bit ALAC（合成 CAF，单声道） | escape 帧逐样本一致，含正负满幅与最低位。压缩帧及 M4A 容器留待验证。 |
+| Ogg Opus | 能识别轨道，默认编解码器注册表没有 Opus 解码器。 |
+| MP3（LAME，Xing/LAME 信息） | 启用 `enable_gapless` 后，解码器裁切首尾并产出源音频的全部 5,000 帧。 |
+| AAC/M4A（FFmpeg） | 两种 `enable_gapless` 设置均产出 6,144 帧，包的裁切计数均为零，源音频为 5,000 帧。 |
+
 ## 调研来源
 
 - DeaDBeeF: <https://github.com/DeaDBeeF-Player/deadbeef>

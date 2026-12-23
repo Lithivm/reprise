@@ -239,9 +239,10 @@ CLI 设计原则（先定接口再实现）：
 ## 本地播放器
 
 - [x] **P0 软件验证**：整数 WAV → 原值 PCM → Mock 端点，覆盖预填、暂停恢复、seek 清空及尾帧排空（SP-ACC-SW-01/03/05 的原型验证）。
-- [ ] **P0 格式验证**：用 fixture 核实 32-bit FLAC/ALAC、Opus 支持及有损 gapless 裁切，记录实际支持矩阵。
+- [x] **P0 格式验证**：5 个 fixture 核实显式 32-bit FLAC 帧、32-bit ALAC CAF escape 帧、Ogg Opus、MP3 与 AAC/M4A 裁切，结果见 `PLAYER_RESEARCH.md`。
 - [ ] **P0 Windows 验证**：WASAPI 原型验证端点枚举、独占协商、事件写入、端点时钟和设备重开。
 - [ ] **P1 播放器**：接入资料库与 GUI，按 `PLAYER_SPEC.md` 落实数字音量、同端点共享回退、设备丢失处理、gapless 和完整验收矩阵。
+  - [ ] 补测 32-bit ALAC 压缩帧及 M4A 容器，验证 AAC/M4A 有效样本区间与裁切。
 - [ ] **P2 体验扩展**：接入资料库 ReplayGain 应用及设置。其他处理与后端按 SP-EXT 单独评估。
 
 ## 后续可选（不进当前排期）
