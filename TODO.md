@@ -145,7 +145,7 @@ CLI 设计原则（先定接口再实现）：
 - [ ] **多并发下载停滞问题（搁置，最后处理）**：E2E（3 首专辑）`--song-concurrency 4` 与 `1` 均在 `ckc: acquired` 后卡死、零字节落盘、300s 超时 → **非并发 bug**（串行路径同样卡）；API（dispatch/master/media/ckc）全部成功，仅 segment 下载（CDN，与 API 不同服务器）卡死。疑为 CDN 限速涓流（`timeout_per_read(60s)` 对「每次 read 都能读到一点」不触发）。**已做缓解**：默认 `song_concurrency` 降回 1（串行），并发代码保留不启用。排查方向：① 加「整首下载」看门狗 timeout（把静默卡死变报错、兼助定位）；② 换时段重试看是否临时限速自愈；③ 复查 segment 下载路径有无 B3b 引入问题。
 - [x] 端到端集成测试与收尾：真实专辑 10/10 下载成功（215 MiB、alac、artwork 10/10）；`device slots` 活体验证；`device unbind` CLI 校验确认；`doctor --net` 5 端点探测可用。`device new` 已实现（离线预配链测试通过，活体验证受 GSA 证书链影响）；多并发下载停滞（搁置，见上）
 
-## 本地资料库（设计已定稿，L1 待实施）
+## 本地资料库（L1 完成；L2/L3 主体完成，剩余项见下）
 
 > 定位：GUI 首个默认首页“资料库”的本地音乐管理能力；CLI 只负责下载，不要求等价曲库命令。调研记录见 `LIBRARY_RESEARCH.md`。设计已结合真实下载产物（Radiohead《The Bends》12 首 ALAC/M4A）采样验证并定稿。
 
@@ -190,12 +190,17 @@ CLI 设计原则（先定接口再实现）：
   - 已做：单曲元数据双列编辑弹窗（内嵌写回、原子替换、失败不变原文件）；封面悬浮编辑（单曲/专辑，内嵌+外置替换）；专辑菜单（删除=移入回收站并清理封面/歌词侧车/空目录、打开文件位置）；后台增量重扫刷新索引；曲目展开元数据展示
   - 滞后：冲突检测、备份、局部刷新（用户确认当前全局重扫足够）；歌词编辑/展示暂不做；专辑级元数据编辑已移除
 - [x] **L3 响度测量与写入**（主体完成，见 `LOUDNESS_RESEARCH.md`）
-  - 选型：`symphonia`（all features，纯 Rust/MPL-2.0）+ `ebur128`（MIT）+ 自研多相插值 True Peak（倍数 1/2/4/8 可编辑，48-tap 窗 sinc）；真实 M4A/ALAC 专辑验证可解码测量（12 首 ≈45s @x4 release）
+  - 选型：`symphonia`（all features，纯 Rust/MPL-2.0）+ `ebur128`（MIT）+ 自研多相插值 True Peak（倍数 1/2/4/8 可编辑，48-tap 窗 sinc）；真实 M4A/ALAC 专辑验证可解码测量（12 首 x4 并行后 ≈15.7s release）
   - 测量：每曲 EBU R128 集成响度 + LRA + True Peak；专辑用多实例门限聚合（`loudness_global_multiple`）与最大峰值
   - 写入：ReplayGain 四件套（`REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK`，原子替换、失败隔离）；参考响度预设（ReplayGain -18 / EBU -23 / Streaming -14 / Apple -16，可切换并持久化 `[gui].replaygain_target_lufs`）；`replaygain_true_peak_oversample` 可编辑并持久化
-  - GUI：专辑菜单「增益扫描」→ 后台测量（工具栏进度）→ 结果弹窗（左曲名右 LUFS/增益/True Peak + 专辑汇总 + 削波提示）→ 应用/取消；参考响度与过采样在弹窗内调整
+  - GUI：专辑菜单「增益扫描」→ 弹窗配置（参考响度/过采样/R128）→ 同窗进度条（可取消）→ 结果表（左曲名右 LUFS/增益/True Peak + 专辑汇总 + 削波提示 + 分割线）→ 应用/取消
   - 播放端配置已落 `[gui]`：`replaygain_mode`(off/track/album)、`replaygain_preamp_db`、`replaygain_prevent_clipping`（待播放器接入；设置页 UI 后续随播放器补）
   - 已做：可选 R128 标签开关（结果弹窗 chip，持久化 `[gui].replaygain_write_r128`，仅 FLAC/Ogg/Opus 写 Q7.8 `R128_TRACK/ALBUM_GAIN`）；按曲并行测量（线程数=`available_parallelism()`，本机 4 线程 The Bends x4 45.7s→15.7s）；未做/后续：设置页可视化（播放端三项）、`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 0.26 不暴露未映射自定义标签，需手写容器格式，暂缓）
+**资料库剩余清单**（按优先级）：
+- [ ] 播放器接入时：读取 ReplayGain 标签并应用（`[gui] replaygain_mode/preamp/prevent_clipping` 已在配置层落位；需补设置页 UI 与独占 bit-perfect 取舍）
+- [ ] 大规模/多格式验证：非 M4A 真实文件（FLAC/MP3/AAC/WAV）扫描/编辑/响度写回实测；内嵌封面提取真实样本验证
+- [ ] 可选优化：响度 True Peak 插值性能（4x 特化/镜像缓冲）；GUI 搜索接入曲目搜索（当前仅专辑墙过滤）；手工排序（第三种排序状态，预留字段）
+- [ ] 暂缓/低价值：`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 不支持自定义键）、显式专辑分组键（同上）、歌词展示/编辑、冲突检测/备份/局部刷新（已确认全局增量重扫足够）
 - [ ] **L4 后续**（不进首期）：文件监听、重命名/移动识别、重复检测、全文检索、批量编辑、播放归一化
 
 **待调研**：
