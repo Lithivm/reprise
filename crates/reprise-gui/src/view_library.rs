@@ -47,6 +47,7 @@ pub struct LibraryUiState {
 pub struct MbTrackResult {
     pub path: String,
     pub title: String,
+    pub current: Option<EditableTags>,
     pub candidates: Vec<MbCandidate>,
     pub error: Option<String>,
     pub searched: bool,
@@ -59,6 +60,8 @@ pub struct MbModalState {
     pub tracks: Vec<MbTrackResult>,
     pub selected: Vec<Option<usize>>,
     pub pending: usize,
+    /// 展开 diff 的候选行：(曲目序号, 候选序号)。
+    pub expanded: Option<(usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -1329,6 +1332,7 @@ impl RepriseApp {
                 .map(|(path, title)| MbTrackResult {
                     path: path.clone(),
                     title: title.clone(),
+                    current: library::read_editable(Path::new(path)).ok(),
                     candidates: Vec::new(),
                     error: None,
                     searched: false,
@@ -1336,6 +1340,7 @@ impl RepriseApp {
                 .collect(),
             selected: vec![None; total],
             pending: total,
+            expanded: None,
         });
         let tx = self.events_tx.clone();
         let proxy = self.settings.proxy.clone();
@@ -1393,9 +1398,6 @@ impl RepriseApp {
         let Some(modal) = self.library.mb_modal.clone() else {
             return;
         };
-        if modal.pending > 0 {
-            return;
-        }
         if modal.fill_edit {
             let Some(candidate) = modal
                 .selected
@@ -1430,6 +1432,9 @@ impl RepriseApp {
         }
         let mut jobs: Vec<(String, MbCandidate)> = Vec::new();
         for (index, track) in modal.tracks.iter().enumerate() {
+            if !track.searched || track.error.is_some() {
+                continue;
+            }
             if let Some(candidate) = modal
                 .selected
                 .get(index)
@@ -1584,29 +1589,14 @@ impl RepriseApp {
             }
             for (candidate_index, candidate) in track.candidates.iter().enumerate() {
                 let selected = modal.selected[track_index] == Some(candidate_index);
-                let row = div()
-                    .id(("mb-row", track_index * 100 + candidate_index))
+                let expanded = modal.expanded == Some((track_index, candidate_index));
+                let selectable = div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded_md()
+                    .flex_1()
+                    .min_w_0()
                     .cursor_pointer()
-                    .text_sm()
-                    .bg(rgb(if selected {
-                        pal.accent_soft
-                    } else {
-                        pal.card
-                    }))
-                    .when(selected, |el| el.border_1().border_color(rgb(pal.accent_text)))
-                    .hover(move |s| {
-                        s.bg(rgb(if selected {
-                            pal.accent_soft
-                        } else {
-                            pal.card_hover
-                        }))
-                    })
                     .child(div().w(px(220.0)).min_w_0().truncate().child(candidate.title.clone()))
                     .child(
                         div()
@@ -1627,19 +1617,185 @@ impl RepriseApp {
                             .w(px(48.0))
                             .child(candidate.year.map(|y| y.to_string()).unwrap_or_default()),
                     );
-                body = body.child(widgets::click(row, cx, move |this, _, cx| {
-                    if let Some(modal) = this.library.mb_modal.as_mut() {
-                        if modal.selected[track_index] == Some(candidate_index) {
-                            modal.selected[track_index] = None;
-                        } else {
-                            modal.selected[track_index] = Some(candidate_index);
+                let toggle_btn = widgets::click(
+                    div()
+                        .id(("mb-toggle", track_index * 100 + candidate_index))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.0))
+                        .flex_shrink_0()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(pal.card_hover)))
+                        .child(crate::icons::icon(
+                            if expanded {
+                                "chevron-down"
+                            } else {
+                                "chevron-left"
+                            },
+                            pal.muted,
+                            13.0,
+                        )),
+                    cx,
+                    move |this, _, cx| {
+                        if let Some(modal) = this.library.mb_modal.as_mut() {
+                            modal.expanded = if modal.expanded == Some((track_index, candidate_index))
+                            {
+                                None
+                            } else {
+                                Some((track_index, candidate_index))
+                            };
                         }
-                    }
-                    cx.notify();
-                }));
+                        cx.notify();
+                    },
+                );
+                let row = div()
+                    .id(("mb-row", track_index * 100 + candidate_index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded_md()
+                    .text_sm()
+                    .bg(rgb(if selected {
+                        pal.accent_soft
+                    } else {
+                        pal.card
+                    }))
+                    .when(selected, |el| el.border_1().border_color(rgb(pal.accent_text)))
+                    .hover(move |s| {
+                        s.bg(rgb(if selected {
+                            pal.accent_soft
+                        } else {
+                            pal.card_hover
+                        }))
+                    })
+                    .child(widgets::click(selectable, cx, move |this, _, cx| {
+                        if let Some(modal) = this.library.mb_modal.as_mut() {
+                            if modal.selected[track_index] == Some(candidate_index) {
+                                modal.selected[track_index] = None;
+                            } else {
+                                modal.selected[track_index] = Some(candidate_index);
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(toggle_btn);
+                body = body.child(row);
+                if expanded {
+                    let current = track.current.clone();
+                    let diff_cell = |label: &'static str, value: String| -> Div {
+                        div().flex().items_start().gap_2().text_sm().child(
+                            div()
+                                .w(px(60.0))
+                                .flex_shrink_0()
+                                .text_color(rgb(pal.muted))
+                                .child(label),
+                        ).child(div().flex_1().min_w_0().whitespace_normal().child(value))
+                    };
+                    let current_col = {
+                        let mut col = div().flex().flex_col().gap_1().flex_1().min_w_0();
+                        if let Some(cur) = &current {
+                            col = col
+                                .child(diff_cell(self.t("mb_col_title"), cur.title.clone()))
+                                .child(diff_cell(self.t("mb_col_artist"), cur.artist.clone()))
+                                .child(diff_cell(self.t("lib_meta_album_artist"), cur.album_artist.clone()))
+                                .child(diff_cell(self.t("mb_col_album"), cur.album.clone()))
+                                .child(diff_cell(
+                                    self.t("mb_col_year"),
+                                    cur.year.map(|y| y.to_string()).unwrap_or_default(),
+                                ))
+                                .child(diff_cell(self.t("lib_meta_genre"), cur.genre.clone()))
+                                .child(diff_cell(
+                                    self.t("lib_meta_track_no"),
+                                    cur.track_no.map(|n| n.to_string()).unwrap_or_default(),
+                                ))
+                                .child(diff_cell(
+                                    self.t("lib_meta_disc_no"),
+                                    cur.disc_no.map(|n| n.to_string()).unwrap_or_default(),
+                                ));
+                        } else {
+                            col = col.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(pal.muted))
+                                    .child("—"),
+                            );
+                        }
+                        col
+                    };
+                    let candidate_col = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w_0()
+                        .child(diff_cell(self.t("mb_col_title"), candidate.title.clone()))
+                        .child(diff_cell(self.t("mb_col_artist"), candidate.artist.clone()))
+                        .child(diff_cell(self.t("lib_meta_album_artist"), candidate.album_artist.clone()))
+                        .child(diff_cell(self.t("mb_col_album"), candidate.album.clone()))
+                        .child(diff_cell(
+                            self.t("mb_col_year"),
+                            candidate.year.map(|y| y.to_string()).unwrap_or_default(),
+                        ))
+                        .child(diff_cell(self.t("lib_meta_genre"), String::new()))
+                        .child(diff_cell(
+                            self.t("lib_meta_track_no"),
+                            candidate.track_no.map(|n| n.to_string()).unwrap_or_default(),
+                        ))
+                        .child(diff_cell(
+                            self.t("lib_meta_disc_no"),
+                            candidate.disc_no.map(|n| n.to_string()).unwrap_or_default(),
+                        ));
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_4()
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .mb(px(4.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(pal.border))
+                            .bg(rgb(pal.bg))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(pal.muted))
+                                            .child(self.t("mb_current")),
+                                    )
+                                    .child(current_col),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(pal.muted))
+                                            .child(self.t("mb_candidate")),
+                                    )
+                                    .child(candidate_col),
+                            ),
+                    );
+                }
             }
         }
-        let apply_disabled = modal.pending > 0 || !has_selection;
+        let apply_disabled = !has_selection;
         let apply = widgets::text_button(
             ("mb-apply", 0u32),
             Some("check"),
@@ -1737,6 +1893,9 @@ impl RepriseApp {
         track.candidates.clear();
         if let Some(selected) = modal.selected.get_mut(index) {
             *selected = None;
+        }
+        if modal.expanded.is_some_and(|(t, _)| t == index) {
+            modal.expanded = None;
         }
         modal.pending = modal.pending.saturating_add(1);
         let title = track.title.clone();
@@ -2444,14 +2603,37 @@ impl RepriseApp {
                 .map(|n| format!("{n:02}"))
                 .unwrap_or_else(|| "—".to_owned());
             let expanded = self.library.expanded_track == Some(track.id);
+            let track_id = track.id;
+            let toggle = widgets::click(
+                div()
+                    .id(("lib-track-toggle", track_id as u64))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
+                    .child(crate::icons::icon(
+                        if expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-left"
+                        },
+                        pal.muted,
+                        14.0,
+                    )),
+                cx,
+                move |this, _, cx| this.toggle_track_expand(track_id, cx),
+            );
             let row = div()
-                .id(("lib-track", track.id as u64))
+                .id(("lib-track", track_id as u64))
                 .flex()
                 .items_center()
                 .gap_3()
                 .px(px(8.0))
                 .py(px(7.0))
-                .cursor_pointer()
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .when(expanded, |el| el.bg(rgb(pal.card_hover)))
@@ -2479,19 +2661,8 @@ impl RepriseApp {
                         .text_color(rgb(pal.muted))
                         .child(fmt_duration(track.duration_ms.unwrap_or(0))),
                 )
-                .child(crate::icons::icon(
-                    if expanded {
-                        "chevron-down"
-                    } else {
-                        "chevron-left"
-                    },
-                    pal.muted,
-                    14.0,
-                ));
-            let track_id = track.id;
-            rows = rows.child(widgets::click(row, cx, move |this, _, cx| {
-                this.toggle_track_expand(track_id, cx);
-            }));
+                .child(toggle);
+            rows = rows.child(row);
             if expanded {
                 rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref(), cx));
             }
