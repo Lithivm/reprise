@@ -11,7 +11,7 @@ use gpui::{
 };
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
-    LibraryDb, LibraryStats, ReplayGainTags, RootInfo, ScanError, ScanProgress,
+    LibraryDb, LibraryStats, MbCandidate, ReplayGainTags, RootInfo, ScanError, ScanProgress,
 };
 
 use crate::search_input::TextInput;
@@ -40,6 +40,25 @@ pub struct LibraryUiState {
     pub loudness_scanning: bool,
     pub loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub loudness_modal: Option<LoudnessModal>,
+    pub mb_modal: Option<MbModalState>,
+}
+
+#[derive(Clone)]
+pub struct MbTrackResult {
+    pub path: String,
+    pub title: String,
+    pub candidates: Vec<MbCandidate>,
+    pub error: Option<String>,
+    pub searched: bool,
+}
+
+#[derive(Clone)]
+pub struct MbModalState {
+    /// true：单曲编辑弹窗入口，应用时填回编辑表单字段；false：专辑入口，直接写回所选曲目。
+    pub fill_edit: bool,
+    pub tracks: Vec<MbTrackResult>,
+    pub selected: Vec<Option<usize>>,
+    pub pending: usize,
 }
 
 #[derive(Clone)]
@@ -161,6 +180,7 @@ impl LibraryUiState {
             loudness_scanning: false,
             loudness_cancel: None,
             loudness_modal: None,
+            mb_modal: None,
         }
     }
 }
@@ -688,9 +708,19 @@ impl RepriseApp {
                 div()
                     .flex()
                     .items_center()
-                    .justify_end()
                     .gap_2()
                     .flex_shrink_0()
+                    .child(widgets::text_button(
+                        ("lib-edit-search", 0u32),
+                        Some("magnifying-glass"),
+                        self.t("mb_search"),
+                        pal,
+                        widgets::ButtonKind::Secondary,
+                        false,
+                        cx,
+                        |this, _, cx| this.open_mb_for_edit(cx),
+                    ))
+                    .child(div().flex_1())
                     .child(widgets::text_button(
                         ("lib-edit-cancel", 0u32),
                         None,
@@ -1280,6 +1310,395 @@ impl RepriseApp {
                             cx.notify();
                         }
                         cx.stop_propagation();
+                    }
+                }))
+                .child(widgets::swallow(panel)),
+        )
+    }
+
+    fn spawn_mb_search(
+        &mut self,
+        tracks: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let total = tracks.len();
+        self.library.mb_modal = Some(MbModalState {
+            fill_edit: false,
+            tracks: tracks
+                .iter()
+                .map(|(path, title)| MbTrackResult {
+                    path: path.clone(),
+                    title: title.clone(),
+                    candidates: Vec::new(),
+                    error: None,
+                    searched: false,
+                })
+                .collect(),
+            selected: vec![None; total],
+            pending: total,
+        });
+        let tx = self.events_tx.clone();
+        let proxy = self.settings.proxy.clone();
+        std::thread::spawn(move || {
+            let http = crate::build_http_client(&proxy);
+            for (index, (_, title)) in tracks.iter().enumerate() {
+                if index > 0 {
+                    // MusicBrainz 限速：1 请求/秒（留一点余量）。
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                }
+                let result = library::lookup::search_recordings(&http, title)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(crate::UiEvent::LibraryMbTrack { index, result });
+            }
+            let _ = tx.send(crate::UiEvent::LibraryMbDone);
+        });
+        cx.notify();
+    }
+
+    fn open_mb_for_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.library.edit_modal.as_ref() else {
+            return;
+        };
+        let title = modal
+            .inputs
+            .iter()
+            .find(|(field, _)| *field == EditField::Title)
+            .map(|(_, input)| input.read(cx).content())
+            .unwrap_or_default();
+        let path = modal.path.clone();
+        let tracks = vec![(path, title)];
+        self.spawn_mb_search(tracks, cx);
+        if let Some(mb) = self.library.mb_modal.as_mut() {
+            mb.fill_edit = true;
+        }
+        cx.notify();
+    }
+
+    fn open_mb_for_album(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) {
+        let tracks: Vec<(String, String)> = detail
+            .tracks
+            .iter()
+            .map(|t| (t.path.clone(), t.title.clone()))
+            .collect();
+        self.library.album_menu_open = false;
+        self.spawn_mb_search(tracks, cx);
+    }
+
+    fn close_mb_modal(&mut self, cx: &mut Context<Self>) {
+        self.library.mb_modal = None;
+        cx.notify();
+    }
+
+    fn apply_mb_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.library.mb_modal.clone() else {
+            return;
+        };
+        if modal.pending > 0 {
+            return;
+        }
+        if modal.fill_edit {
+            let Some(candidate) = modal
+                .selected
+                .first()
+                .copied()
+                .flatten()
+                .and_then(|index| modal.tracks.first()?.candidates.get(index).cloned())
+            else {
+                self.toast_error(self.t("mb_error"), "no selection".to_owned());
+                return;
+            };
+            if let Some(edit) = self.library.edit_modal.as_ref() {
+                for (field, input) in &edit.inputs {
+                    let value = match field {
+                        EditField::Title => Some(candidate.title.clone()),
+                        EditField::Artist => Some(candidate.artist.clone()),
+                        EditField::AlbumArtist => Some(candidate.album_artist.clone()),
+                        EditField::Album => Some(candidate.album.clone()),
+                        EditField::Year => candidate.year.map(|y| y.to_string()),
+                        EditField::TrackNo => candidate.track_no.map(|n| n.to_string()),
+                        EditField::DiscNo => candidate.disc_no.map(|n| n.to_string()),
+                        EditField::Genre => None,
+                    };
+                    if let Some(value) = value.filter(|v| !v.is_empty()) {
+                        input.update(cx, |input, _| input.set_content(&value));
+                    }
+                }
+            }
+            self.library.mb_modal = None;
+            cx.notify();
+            return;
+        }
+        let mut jobs: Vec<(String, MbCandidate)> = Vec::new();
+        for (index, track) in modal.tracks.iter().enumerate() {
+            if let Some(candidate) = modal
+                .selected
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(|ci| track.candidates.get(ci).cloned())
+            {
+                jobs.push((track.path.clone(), candidate));
+            }
+        }
+        if jobs.is_empty() {
+            self.toast_error(self.t("mb_error"), "no selection".to_owned());
+            return;
+        }
+        self.library.mb_modal = None;
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let mut failures: Vec<String> = Vec::new();
+                for (path, candidate) in &jobs {
+                    let p = Path::new(path);
+                    let apply = (|| -> Result<(), String> {
+                        let mut tags = library::read_editable(p).map_err(|e| e.to_string())?;
+                        if !candidate.title.trim().is_empty() {
+                            tags.title = candidate.title.clone();
+                        }
+                        if !candidate.artist.trim().is_empty() {
+                            tags.artist = candidate.artist.clone();
+                        }
+                        if !candidate.album_artist.trim().is_empty() {
+                            tags.album_artist = candidate.album_artist.clone();
+                        }
+                        if !candidate.album.trim().is_empty() {
+                            tags.album = candidate.album.clone();
+                        }
+                        if candidate.year.is_some() {
+                            tags.year = candidate.year;
+                        }
+                        if candidate.track_no.is_some() {
+                            tags.track_no = candidate.track_no;
+                        }
+                        if candidate.disc_no.is_some() {
+                            tags.disc_no = candidate.disc_no;
+                        }
+                        library::write_track_tags(p, &tags).map_err(|e| e.to_string())
+                    })();
+                    if let Err(error) = apply {
+                        failures.push(format!("{path}: {error}"));
+                    }
+                }
+                if let Some(first) = failures.first() {
+                    return Err(if failures.len() > 1 {
+                        format!("{first} (+{})", failures.len() - 1)
+                    } else {
+                        first.clone()
+                    });
+                }
+                rescan_roots()
+            })();
+            let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
+        });
+        cx.notify();
+    }
+
+    pub fn render_mb_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let pal = self.pal();
+        let modal = self.library.mb_modal.clone()?;
+        let has_selection = modal.selected.iter().any(|s| s.is_some());
+        let mut body = div()
+            .id("mb-body")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        // 全局表头。
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .pb(px(6.0))
+                .border_b_1()
+                .border_color(rgb(pal.border))
+                .text_size(px(12.0))
+                .text_color(rgb(pal.muted))
+                .child(div().w(px(220.0)).child(self.t("mb_col_title")))
+                .child(div().w(px(150.0)).child(self.t("mb_col_artist")))
+                .child(div().flex_1().child(self.t("mb_col_album")))
+                .child(div().w(px(48.0)).child(self.t("mb_col_year"))),
+        );
+        for (track_index, track) in modal.tracks.iter().enumerate() {
+            if !modal.fill_edit {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pt(px(6.0))
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(track.title.clone()),
+                );
+            }
+            if let Some(error) = &track.error {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.danger))
+                        .child(format!("{}: {error}", self.t("mb_error"))),
+                );
+                continue;
+            }
+            if !track.searched {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(format!("{}…", self.t("mb_searching"))),
+                );
+                continue;
+            }
+            if track.candidates.is_empty() {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(self.t("mb_no_results")),
+                );
+                continue;
+            }
+            for (candidate_index, candidate) in track.candidates.iter().enumerate() {
+                let selected = modal.selected[track_index] == Some(candidate_index);
+                let row = div()
+                    .id(("mb-row", track_index * 100 + candidate_index))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .bg(rgb(if selected {
+                        pal.accent_soft
+                    } else {
+                        pal.card
+                    }))
+                    .when(selected, |el| el.border_1().border_color(rgb(pal.accent_text)))
+                    .hover(move |s| {
+                        s.bg(rgb(if selected {
+                            pal.accent_soft
+                        } else {
+                            pal.card_hover
+                        }))
+                    })
+                    .child(div().w(px(220.0)).min_w_0().truncate().child(candidate.title.clone()))
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .min_w_0()
+                            .truncate()
+                            .child(candidate.artist.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(candidate.album.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(48.0))
+                            .child(candidate.year.map(|y| y.to_string()).unwrap_or_default()),
+                    );
+                body = body.child(widgets::click(row, cx, move |this, _, cx| {
+                    if let Some(modal) = this.library.mb_modal.as_mut() {
+                        if modal.selected[track_index] == Some(candidate_index) {
+                            modal.selected[track_index] = None;
+                        } else {
+                            modal.selected[track_index] = Some(candidate_index);
+                        }
+                    }
+                    cx.notify();
+                }));
+            }
+        }
+        let apply_disabled = modal.pending > 0 || !has_selection;
+        let apply = widgets::text_button(
+            ("mb-apply", 0u32),
+            Some("check"),
+            self.t("loudness_apply"),
+            pal,
+            widgets::ButtonKind::Primary,
+            apply_disabled,
+            cx,
+            |this, _, cx| this.apply_mb_modal(cx),
+        );
+        let cancel = widgets::text_button(
+            ("mb-cancel", 0u32),
+            None,
+            self.t("cancel"),
+            pal,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| this.close_mb_modal(cx),
+        );
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(880.0))
+            .max_h(relative(0.86))
+            .min_h_0()
+            .gap_4()
+            .p(px(20.0))
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(pal.border))
+            .bg(rgb(pal.card))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child("MusicBrainz"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("mb_hint")),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(cancel)
+                    .child(apply),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .bg(rgba(pal.overlay))
+                .occlude()
+                .track_focus(&self.modal_focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.library.mb_modal = None;
+                        cx.stop_propagation();
+                        cx.notify();
                     }
                 }))
                 .child(widgets::swallow(panel)),
@@ -1884,6 +2303,15 @@ impl RepriseApp {
         let menu = if self.library.album_menu_open {
             let delete_detail = detail.clone();
             let location_path = detail.tracks.first().map(|t| t.path.clone());
+            let mb_detail = detail.clone();
+            let mb_item = album_menu_item(
+                ("lib-menu-mb", 0u32),
+                "magnifying-glass",
+                self.t("mb_search"),
+                pal,
+                cx,
+                move |this, _, cx| this.open_mb_for_album(&mb_detail, cx),
+            );
             let loudness_detail = detail.clone();
             let loudness_item = album_menu_item(
                 ("lib-menu-loudness", 0u32),
@@ -1928,6 +2356,7 @@ impl RepriseApp {
                             .p(px(4.0))
                             .gap_1()
                             .min_w(px(190.0))
+                            .child(mb_item)
                             .child(loudness_item)
                             .child(delete_item)
                             .child(open_item),

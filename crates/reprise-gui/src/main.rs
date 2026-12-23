@@ -314,6 +314,13 @@ pub enum UiEvent {
         tracks: Vec<(String, String)>,
         result: Result<reprise_runtime::library::AlbumLoudness, String>,
     },
+    /// MusicBrainz 单曲搜索完成。
+    LibraryMbTrack {
+        index: usize,
+        result: Result<Vec<reprise_runtime::library::MbCandidate>, String>,
+    },
+    /// MusicBrainz 批量搜索全部完成。
+    LibraryMbDone,
     AppleOtpRequired,
     AppleReauthDone,
     DeviceSlotsLoaded(Result<view_devices::AppleDeviceSlots, String>),
@@ -591,6 +598,11 @@ impl RepriseApp {
             || self.picking_dir
             || self.library.scanning
             || self.library.loudness_scanning
+            || self
+                .library
+                .mb_modal
+                .as_ref()
+                .is_some_and(|m| m.pending > 0)
             || self.library.picking_root
             || self.devices.loading
             || self.devices.unbinding
@@ -1120,6 +1132,25 @@ impl RepriseApp {
                 self.library.edit_modal = None;
                 self.library.hovered_cover = None;
                 self.library_reload(cx);
+            }
+            UiEvent::LibraryMbTrack { index, result } => {
+                if let Some(modal) = self.library.mb_modal.as_mut() {
+                    if let Some(track) = modal.tracks.get_mut(index) {
+                        track.searched = true;
+                        match result {
+                            Ok(candidates) => track.candidates = candidates,
+                            Err(error) => track.error = Some(error),
+                        }
+                    }
+                    modal.pending = modal.pending.saturating_sub(1);
+                }
+                cx.notify();
+            }
+            UiEvent::LibraryMbDone => {
+                if let Some(modal) = self.library.mb_modal.as_mut() {
+                    modal.pending = 0;
+                }
+                cx.notify();
             }
             UiEvent::LibraryLoudnessProgress {
                 index,
@@ -1801,6 +1832,9 @@ impl Render for RepriseApp {
             root = root.child(self.render_modal(cx));
         }
         if let Some(modal) = self.render_library_edit_modal(cx) {
+            root = root.child(modal);
+        }
+        if let Some(modal) = self.render_mb_modal(cx) {
             root = root.child(modal);
         }
         if let Some(modal) = self.render_loudness_modal(cx) {

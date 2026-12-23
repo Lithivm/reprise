@@ -8,6 +8,7 @@ pub mod cover;
 pub mod db;
 pub mod edit;
 pub mod loudness;
+pub mod lookup;
 pub mod metadata;
 pub mod query;
 pub mod scan;
@@ -19,6 +20,7 @@ pub use edit::{
     write_track_tags, EditableTags, ReplayGainTags,
 };
 pub use loudness::{gain_db, measure_album, AlbumLoudness, TrackLoudness};
+pub use lookup::{search_recordings, MbCandidate};
 pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};
 pub use query::{
     album_detail, list_albums, list_roots, search, stats, AlbumDetail, AlbumSort, AlbumSummary,
