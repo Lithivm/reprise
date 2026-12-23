@@ -7,8 +7,8 @@ use std::{
 };
 
 use reprise_runtime::player::{
-    OutputMode, Playback, PlaybackSnapshot, Player, QueueTrack, RenderStream, SampleKind,
-    SourceFormat,
+    OutputMode, OutputReason, Playback, PlaybackSnapshot, Player, QueueTrack, RenderStream,
+    SampleKind, SourceFormat,
 };
 use symphonia::core::{
     audio::{Channels, SignalSpec},
@@ -54,6 +54,20 @@ fn exclusive_failure_can_open_same_endpoint_in_shared_mode() {
     assert!(RenderStream::open(&endpoint, source, false).is_err());
     let mut stream = RenderStream::open(&endpoint, source, true).unwrap();
     assert_eq!(stream.path().mode, OutputMode::Shared);
+    assert!(stream
+        .path()
+        .reasons(100)
+        .contains(&OutputReason::SharedMode));
+    assert_eq!(
+        stream
+            .path()
+            .reasons(100)
+            .contains(&OutputReason::Resampled),
+        stream
+            .path()
+            .shared_mix_rate
+            .is_some_and(|rate| rate != 96_000),
+    );
     let silence = vec![0; stream.capacity() * stream.block_align()];
     stream.write(&silence).unwrap();
     stream.start().unwrap();

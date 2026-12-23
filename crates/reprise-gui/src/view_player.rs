@@ -3,9 +3,10 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use reprise_runtime::player::{
-    Endpoint, OutputError, OutputMode, Player, QueueTrack, list_endpoints,
+    Endpoint, OutputError, OutputMode, OutputReason, Player, QueueTrack, list_endpoints,
 };
 
 use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
@@ -16,10 +17,12 @@ type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
 pub struct PlayerUi {
     player: Player,
     title: String,
+    cover: Option<Arc<Image>>,
     endpoints: Vec<Endpoint>,
     scanning: Option<mpsc::Receiver<Endpoints>>,
     error: Option<String>,
     initial_track: Option<(Arc<[QueueTrack]>, usize)>,
+    details_open: bool,
 }
 
 impl RepriseApp {
@@ -27,9 +30,11 @@ impl RepriseApp {
         &mut self,
         queue: Arc<[QueueTrack]>,
         index: usize,
+        cover: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
         self.player.title = queue[index].title.clone();
+        self.player.cover = cover;
         self.player.error = None;
         if self.settings.playback_endpoint_id.is_empty() {
             self.player.initial_track = Some((queue, index));
@@ -113,28 +118,273 @@ impl RepriseApp {
         self.player.scanning.is_some() || self.player.player.busy()
     }
 
-    pub fn view_player(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.player.title.is_empty() {
-            return None;
+    pub fn view_player(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.pal();
+        let player = &self.player.player;
+        let snapshot = player.snapshot();
+        let paused = player.paused();
+        let busy = player.busy();
+        let rate = snapshot
+            .output
+            .as_ref()
+            .map(|path| path.source.signal.rate)
+            .unwrap_or(0);
+        let title = if self.player.title.is_empty() {
+            self.t("player_idle").to_owned()
+        } else {
+            self.player.title.clone()
+        };
+        let seekable = snapshot
+            .duration
+            .filter(|duration| *duration > 0 && (busy || paused));
+        let progress = snapshot
+            .duration
+            .filter(|duration| *duration > 0)
+            .map_or(0.0, |duration| {
+                (snapshot.position as f32 / duration as f32).min(1.0)
+            });
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let measure = bounds.clone();
+        let track_bar = div()
+            .id("player-progress")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(14.0))
+            .flex()
+            .items_center()
+            .when(seekable.is_some(), |el| el.cursor_pointer())
+            .child(
+                div()
+                    .w_full()
+                    .h(px(3.0))
+                    .rounded_full()
+                    .bg(rgb(palette.border))
+                    .child(
+                        div()
+                            .w(relative(progress))
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(palette.focus_accent())),
+                    ),
+            )
+            .child(
+                canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if let Some(duration) = seekable {
+                        let track = bounds.get();
+                        let width = f32::from(track.size.width);
+                        if width > 0.0 {
+                            let fraction = (f32::from(event.position.x - track.origin.x) / width)
+                                .clamp(0.0, 1.0);
+                            this.player
+                                .player
+                                .seek((duration as f64 * f64::from(fraction)).round() as u64);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }
+                }),
+            );
+        let time = |frames| {
+            if rate == 0 {
+                return "–:––".to_owned();
+            }
+            let seconds: u64 = frames / u64::from(rate);
+            format!("{}:{:02}", seconds / 60, seconds % 60)
+        };
+        let cover = div()
+            .size(px(32.0))
+            .flex_shrink_0()
+            .rounded_md()
+            .overflow_hidden()
+            .bg(rgb(palette.card_hover))
+            .flex()
+            .items_center()
+            .justify_center();
+        let cover = match &self.player.cover {
+            Some(image) => cover.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)),
+            None => cover.child(crate::icons::icon("musical-note", palette.muted, 17.0)),
+        };
+        let now_playing = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .rounded_lg()
+            .bg(rgb(palette.card))
+            .px(px(9.0))
+            .py(px(5.0))
+            .child(cover)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_sm().child(title))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(rgb(palette.muted))
+                            .child(time(snapshot.position))
+                            .child(track_bar)
+                            .child(snapshot.duration.map_or_else(|| "–:––".to_owned(), time)),
+                    ),
+            );
+        let transport = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .child(widgets::icon_button(
+                "player-prev",
+                "player-previous",
+                self.t("player_previous"),
+                palette,
+                false,
+                !player.can_step(-1),
+                cx,
+                |this, _, cx| {
+                    this.player.player.step(-1);
+                    cx.notify();
+                },
+            ))
+            .child(widgets::icon_button(
+                "player-toggle",
+                if busy { "player-pause" } else { "player-play" },
+                self.t(if busy {
+                    "player_pause"
+                } else {
+                    "player_resume"
+                }),
+                palette,
+                true,
+                !busy && !paused && player.current().is_none(),
+                cx,
+                |this, _, cx| {
+                    if this.player.player.busy() {
+                        this.player.player.pause();
+                    } else {
+                        this.player.player.resume();
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(widgets::icon_button(
+                "player-next",
+                "player-next",
+                self.t("player_next"),
+                palette,
+                false,
+                !player.can_step(1),
+                cx,
+                |this, _, cx| {
+                    this.player.player.step(1);
+                    cx.notify();
+                },
+            ));
+        let details = widgets::icon_button(
+            "player-details",
+            "player-volume",
+            self.t("player_details"),
+            palette,
+            self.player.details_open,
+            false,
+            cx,
+            |this, _, cx| {
+                this.player.details_open = !this.player.details_open;
+                if this.player.details_open {
+                    this.scan_player_endpoints();
+                }
+                cx.notify();
+            },
+        );
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .child(transport)
+                    .child(now_playing)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette.muted))
+                                    .child(format!("{}%", self.settings.playback_volume)),
+                            )
+                            .child(details),
+                    ),
+            );
+        if self.player.details_open {
+            header = header.child(self.view_player_details(cx));
+        } else if let Some(error) = self.player.error.as_ref().or(snapshot.error.as_ref()) {
+            header = header.child(
+                div()
+                    .px(px(14.0))
+                    .pb(px(5.0))
+                    .text_sm()
+                    .child(error.clone()),
+            );
         }
+        header
+    }
+
+    fn view_player_details(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.pal();
         let paused = self.player.player.paused();
         let busy = self.player.player.busy();
         let snapshot = self.player.player.snapshot();
         let path = snapshot.output.as_ref();
         let rate = path.map(|path| path.source.signal.rate).unwrap_or(0);
-        let position = snapshot.position;
         let diagnostics = path.map(|path| {
             let mode = match path.mode {
                 OutputMode::Exclusive => self.t("player_exclusive"),
                 OutputMode::Shared => self.t("player_shared"),
             };
-            let format = format!("{mode} · {rate} Hz");
+            let mut format = format!("{mode} · {rate} Hz");
+            if let Some(mix_rate) = path.shared_mix_rate.filter(|mix_rate| *mix_rate != rate) {
+                format.push_str(&format!(" → {mix_rate} Hz"));
+            }
             if let Some(reason) = path.fallback {
-                return format!("{format} · {reason}");
+                format.push_str(&format!(" · {reason}"));
             }
             if busy && path.bit_perfect(snapshot.volume) {
-                return format!("{format} · bit-perfect");
+                format.push_str(" · bit-perfect");
+            }
+            for reason in path.reasons(snapshot.volume) {
+                let key = match reason {
+                    OutputReason::SharedMode => continue,
+                    OutputReason::LossySource => "player_lossy",
+                    OutputReason::VolumeApplied => "player_volume_applied",
+                    OutputReason::Resampled => "player_resampled",
+                    OutputReason::SampleFormatConverted => "player_sample_converted",
+                    OutputReason::BitDepthConverted => "player_bits_converted",
+                    OutputReason::ChannelMapped => "player_channels_mapped",
+                };
+                format.push_str(" · ");
+                format.push_str(self.t(key));
             }
             format
         });
@@ -160,25 +410,6 @@ impl RepriseApp {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(button(
-                "player-toggle",
-                self.t(if paused {
-                    "player_resume"
-                } else {
-                    "player_pause"
-                })
-                .into(),
-                !busy && !paused,
-                cx,
-                |this, _, cx| {
-                    if this.player.player.paused() {
-                        this.player.player.resume();
-                    } else {
-                        this.player.player.pause();
-                    }
-                    cx.notify();
-                },
-            ))
             .child(button(
                 "player-stop",
                 self.t("player_stop").into(),
@@ -246,27 +477,6 @@ impl RepriseApp {
                 |this, _, cx| {
                     this.settings.playback_shared = !this.settings.playback_shared;
                     this.save_playback_settings();
-                    cx.notify();
-                },
-            ));
-        controls = controls
-            .child(button(
-                "player-prev-track",
-                self.t("player_previous").into(),
-                !self.player.player.can_step(-1),
-                cx,
-                |this, _, cx| {
-                    this.player.player.step(-1);
-                    cx.notify();
-                },
-            ))
-            .child(button(
-                "player-next-track",
-                self.t("player_next").into(),
-                !self.player.player.can_step(1),
-                cx,
-                |this, _, cx| {
-                    this.player.player.step(1);
                     cx.notify();
                 },
             ));
@@ -338,13 +548,9 @@ impl RepriseApp {
                     )
                     .child(self.settings.playback_endpoint_name.clone()),
             );
-        if rate != 0 {
-            let seconds = position / u64::from(rate);
+        if let Some(diagnostics) = diagnostics {
             footer = footer.child(format!(
-                "{}:{:02} · {} · {} {}",
-                seconds / 60,
-                seconds % 60,
-                diagnostics.unwrap_or_default(),
+                "{diagnostics} · {} {}",
                 self.t("player_underruns"),
                 snapshot.underruns
             ));
@@ -352,6 +558,6 @@ impl RepriseApp {
         if let Some(error) = self.player.error.as_ref().or(snapshot.error.as_ref()) {
             footer = footer.child(div().text_sm().child(error.clone()));
         }
-        Some(footer.child(controls).child(endpoints))
+        footer.child(controls).child(endpoints)
     }
 }

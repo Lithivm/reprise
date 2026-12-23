@@ -2865,7 +2865,7 @@ impl RepriseApp {
             ("lib-cover-edit-album", 0u32).into(),
             0,
             format!("album:{}", album.key),
-            album_cover_image,
+            album_cover_image.clone(),
             200.0,
             true,
             CoverTarget::Album {
@@ -3191,6 +3191,7 @@ impl RepriseApp {
             #[cfg(windows)]
             {
                 let queue = playback_tracks.clone();
+                let cover = album_cover_image.clone();
                 row = row.child(widgets::text_button(
                     ("lib-track-play", track_id as u64),
                     None,
@@ -3199,7 +3200,7 @@ impl RepriseApp {
                     widgets::ButtonKind::Secondary,
                     false,
                     cx,
-                    move |this, _, cx| this.play_library_track(queue.clone(), index, cx),
+                    move |this, _, cx| this.play_library_track(queue.clone(), index, cover.clone(), cx),
                 ));
             }
             rows = rows.child(row);

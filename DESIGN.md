@@ -68,6 +68,8 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 
 ### 视觉系统
 
+- **全局播放条**：固定在自绘标题栏下方、各 Tab 内容上方。左侧是曲目切换与播放控制，中间是专辑封面、曲名与定位进度，右侧可展开音量、输出设备和信号路径。空闲时仍保留播放条。
+
 - **Palette**：内置 Default（内部键 `nethub`，默认系列）、JetBrains、JetBrains Islands、One、Ayu、Tokyo Night、Catppuccin、Nord、Gruvbox。`[gui].theme_family` 选择系列，原有 `[gui].theme` 保留深色、浅色与跟随系统；Ayu 额外支持 Mirage。主题只是 `theme.rs` 里的色值常量（无资源文件，每个系列仅增加几 KB 编译体积），新主题须通过对比度测试。
 - **配色来源署名**：Default 配色映射自 Lithivm/NetHub（MIT）的 `DESIGN.md` / `style.css` 浅深 token；Tokyo Night、Catppuccin、Nord、Gruvbox 分别取自 enkia/tokyo-night-vscode-theme、catppuccin/catppuccin、nordtheme/nord、morhetz/gruvbox 的公开配色。
 - **下拉与品牌**：下拉在根节点中按触发器位置锚定，不参与表单排版；品牌图标与 Reprise 标志编译时嵌入，不在运行时请求图标。

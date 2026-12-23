@@ -28,6 +28,7 @@ pub struct OutputPath {
     pub container_bits: u16,
     pub shared_mix_rate: Option<u32>,
     pub shared_mix_channels: Option<u16>,
+    pub shared_mix_mask: Option<u32>,
     pub shared_mix_bits: Option<u16>,
     pub shared_mix_float: Option<bool>,
     pub fallback: Option<OutputError>,
@@ -39,6 +40,63 @@ impl OutputPath {
             && volume == 100
             && self.source.samples != (SampleKind::Float { lossless: false })
     }
+
+    pub fn reasons(&self, volume: u8) -> Vec<OutputReason> {
+        let mut reasons = Vec::new();
+        if self.mode == OutputMode::Shared {
+            reasons.push(OutputReason::SharedMode);
+        }
+        if self.source.samples == (SampleKind::Float { lossless: false }) {
+            reasons.push(OutputReason::LossySource);
+        }
+        if volume < 100 {
+            reasons.push(OutputReason::VolumeApplied);
+        }
+        if self
+            .shared_mix_rate
+            .is_some_and(|rate| rate != self.source.signal.rate)
+        {
+            reasons.push(OutputReason::Resampled);
+        }
+        let source_float = matches!(self.source.samples, SampleKind::Float { .. });
+        let source_bits = match self.source.samples {
+            SampleKind::Integer { valid_bits } => valid_bits,
+            SampleKind::Float { .. } => 32,
+        };
+        if self
+            .shared_mix_float
+            .is_some_and(|float| float != source_float)
+        {
+            reasons.push(OutputReason::SampleFormatConverted);
+        }
+        if self
+            .shared_mix_bits
+            .is_some_and(|bits| u32::from(bits) != source_bits)
+        {
+            reasons.push(OutputReason::BitDepthConverted);
+        }
+        if self
+            .shared_mix_channels
+            .is_some_and(|channels| usize::from(channels) != self.source.signal.channels.count())
+            || self
+                .shared_mix_mask
+                .is_some_and(|mask| mask != 0 && mask != self.source.signal.channels.bits())
+        {
+            reasons.push(OutputReason::ChannelMapped);
+        }
+        reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputReason {
+    SharedMode,
+    LossySource,
+    VolumeApplied,
+    Resampled,
+    SampleFormatConverted,
+    BitDepthConverted,
+    ChannelMapped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +248,7 @@ impl RenderStream {
             container_bits: selected.get_bitspersample(),
             shared_mix_rate: mix.as_ref().map(WaveFormat::get_samplespersec),
             shared_mix_channels: mix.as_ref().map(WaveFormat::get_nchannels),
+            shared_mix_mask: mix.as_ref().map(WaveFormat::get_dwchannelmask),
             shared_mix_bits: mix.as_ref().map(WaveFormat::get_validbitspersample),
             shared_mix_float: mix
                 .as_ref()

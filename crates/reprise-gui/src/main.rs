@@ -1842,14 +1842,14 @@ impl Render for RepriseApp {
             .flex_1()
             .min_w_0()
             .child(self.window_titlebar(pal, window.is_maximized(), cx));
+        #[cfg(windows)]
+        {
+            content_col = content_col.child(self.view_player(cx));
+        }
         if let Some(notice) = self.render_noticebar(cx) {
             content_col = content_col.child(notice);
         }
         content_col = content_col.child(content);
-        #[cfg(windows)]
-        if let Some(player) = self.view_player(cx) {
-            content_col = content_col.child(player);
-        }
         let mut root = div()
             .size_full()
             .relative()

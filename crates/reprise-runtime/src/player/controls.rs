@@ -62,6 +62,8 @@ impl Player {
     pub fn resume(&mut self) {
         if self.paused {
             self.restart(self.last.position);
+        } else if !self.busy() && self.current().is_some() {
+            self.restart(0);
         }
     }
 

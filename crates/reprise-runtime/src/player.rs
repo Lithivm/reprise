@@ -3,7 +3,9 @@
 #[cfg(windows)]
 mod output;
 #[cfg(windows)]
-pub use output::{list_endpoints, Endpoint, OutputError, OutputMode, OutputPath, RenderStream};
+pub use output::{
+    list_endpoints, Endpoint, OutputError, OutputMode, OutputPath, OutputReason, RenderStream,
+};
 #[cfg(windows)]
 mod playback;
 #[cfg(windows)]

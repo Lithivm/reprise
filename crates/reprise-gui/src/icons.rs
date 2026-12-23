@@ -13,6 +13,11 @@ const ICONS: &[(&str, &str)] = &[
         r"M6 18a4 4 0 0 1-.6-7.95 6 6 0 0 1 11.45-1.02A4.5 4.5 0 0 1 18.5 18H6Z",
     ),
     ("chevron-down", r"m5 9 7 7 7-7"),
+    ("player-play", r"M8 4.5 20 12 8 19.5Z"),
+    ("player-pause", r"M8 5v14m8-14v14"),
+    ("player-previous", r"M6 5v14m13-14L8 12l11 7Z"),
+    ("player-next", r"M18 5v14M5 5l11 7-11 7Z"),
+    ("player-volume", r"M4 9h4l5-4v14l-5-4H4Zm12 0a4.25 4.25 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10"),
     (
         "magnifying-glass",
         r"m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z",
