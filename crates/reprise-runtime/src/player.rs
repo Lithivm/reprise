@@ -11,7 +11,7 @@ pub use playback::{Playback, PlaybackSnapshot};
 #[cfg(windows)]
 mod controls;
 #[cfg(windows)]
-pub use controls::Player;
+pub use controls::{Player, QueueTrack};
 
 use std::fs::File;
 use std::io::ErrorKind;

@@ -1,7 +1,12 @@
-use std::{path::Path, sync::mpsc};
+use std::{
+    path::Path,
+    sync::{Arc, mpsc},
+};
 
 use gpui::*;
-use reprise_runtime::player::{Endpoint, OutputError, OutputMode, Player, list_endpoints};
+use reprise_runtime::player::{
+    Endpoint, OutputError, OutputMode, Player, QueueTrack, list_endpoints,
+};
 
 use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
 
@@ -14,18 +19,23 @@ pub struct PlayerUi {
     endpoints: Vec<Endpoint>,
     scanning: Option<mpsc::Receiver<Endpoints>>,
     error: Option<String>,
-    initial_track: Option<String>,
+    initial_track: Option<(Arc<[QueueTrack]>, usize)>,
 }
 
 impl RepriseApp {
-    pub fn play_library_track(&mut self, path: &str, title: &str, cx: &mut Context<Self>) {
-        self.player.title = title.to_owned();
+    pub fn play_library_track(
+        &mut self,
+        queue: Arc<[QueueTrack]>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.player.title = queue[index].title.clone();
         self.player.error = None;
         if self.settings.playback_endpoint_id.is_empty() {
-            self.player.initial_track = Some(path.to_owned());
+            self.player.initial_track = Some((queue, index));
             self.scan_player_endpoints();
         } else {
-            self.player.player.play(path.into());
+            self.player.player.play(queue, index);
         }
         cx.notify();
     }
@@ -80,11 +90,11 @@ impl RepriseApp {
                             }
                         }
                         self.player.endpoints = endpoints;
-                        if let Some(track) = track {
+                        if let Some((queue, index)) = track {
                             if self.settings.playback_endpoint_id.is_empty() {
                                 self.player.error = Some(self.t("player_device_missing").into());
                             } else {
-                                self.player.player.play(track.into());
+                                self.player.player.play(queue, index);
                             }
                         }
                     }
@@ -97,6 +107,9 @@ impl RepriseApp {
             self.settings.playback_shared,
             self.settings.playback_volume,
         );
+        if let Some(track) = self.player.player.current() {
+            self.player.title.clone_from(&track.title);
+        }
         self.player.scanning.is_some() || self.player.player.busy()
     }
 
@@ -144,6 +157,7 @@ impl RepriseApp {
             };
         let mut controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .child(button(
@@ -232,6 +246,27 @@ impl RepriseApp {
                 |this, _, cx| {
                     this.settings.playback_shared = !this.settings.playback_shared;
                     this.save_playback_settings();
+                    cx.notify();
+                },
+            ));
+        controls = controls
+            .child(button(
+                "player-prev-track",
+                self.t("player_previous").into(),
+                !self.player.player.can_step(-1),
+                cx,
+                |this, _, cx| {
+                    this.player.player.step(-1);
+                    cx.notify();
+                },
+            ))
+            .child(button(
+                "player-next-track",
+                self.t("player_next").into(),
+                !self.player.player.can_step(1),
+                cx,
+                |this, _, cx| {
+                    this.player.player.step(1);
                     cx.notify();
                 },
             ));

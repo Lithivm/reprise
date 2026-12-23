@@ -3101,7 +3101,14 @@ impl RepriseApp {
         }
 
         let mut rows = div().flex().flex_col().text_sm();
-        for track in &detail.tracks {
+        #[cfg(windows)]
+        let playback_tracks: std::sync::Arc<[_]> = detail.tracks.iter().map(|track| {
+            reprise_runtime::player::QueueTrack {
+                path: track.path.clone().into(),
+                title: track.title.clone(),
+            }
+        }).collect();
+        for (index, track) in detail.tracks.iter().enumerate() {
             let number = track
                 .track_no
                 .map(|n| format!("{n:02}"))
@@ -3183,8 +3190,7 @@ impl RepriseApp {
                 .child(toggle);
             #[cfg(windows)]
             {
-                let path = track.path.clone();
-                let title = track.title.clone();
+                let queue = playback_tracks.clone();
                 row = row.child(widgets::text_button(
                     ("lib-track-play", track_id as u64),
                     None,
@@ -3193,7 +3199,7 @@ impl RepriseApp {
                     widgets::ButtonKind::Secondary,
                     false,
                     cx,
-                    move |this, _, cx| this.play_library_track(&path, &title, cx),
+                    move |this, _, cx| this.play_library_track(queue.clone(), index, cx),
                 ));
             }
             rows = rows.child(row);

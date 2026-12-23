@@ -7,7 +7,8 @@ use std::{
 };
 
 use reprise_runtime::player::{
-    OutputMode, Playback, PlaybackSnapshot, RenderStream, SampleKind, SourceFormat,
+    OutputMode, Playback, PlaybackSnapshot, Player, QueueTrack, RenderStream, SampleKind,
+    SourceFormat,
 };
 use symphonia::core::{
     audio::{Channels, SignalSpec},
@@ -95,4 +96,39 @@ fn shutdown_releases_active_playback_within_deadline() {
         thread::sleep(Duration::from_millis(1));
     }
     assert!(playback.shutdown(Duration::from_millis(750)));
+}
+
+#[test]
+#[ignore = "需要真实播放端点"]
+fn album_queue_advances_after_the_current_track_drains() {
+    let endpoint = std::env::var("REPRISE_TEST_AUDIO_ENDPOINT").unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/gapless.mp3");
+    let mut player = Player::default();
+    player.play(
+        [
+            QueueTrack {
+                path: path.clone(),
+                title: "第一曲".into(),
+            },
+            QueueTrack {
+                path,
+                title: "第二曲".into(),
+            },
+        ]
+        .into(),
+        0,
+    );
+    assert!(!player.can_step(-1));
+    assert!(player.can_step(1));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.busy() {
+        player.update(&endpoint, true, 0);
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(player.snapshot().error.is_none());
+    assert_eq!(player.snapshot().position, 5_000);
+    assert_eq!(player.current().unwrap().title, "第二曲");
+    assert!(player.can_step(-1));
+    assert!(!player.can_step(1));
 }

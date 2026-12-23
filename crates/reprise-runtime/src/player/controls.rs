@@ -1,10 +1,17 @@
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use super::{Playback, PlaybackSnapshot};
 
+#[derive(Clone)]
+pub struct QueueTrack {
+    pub path: PathBuf,
+    pub title: String,
+}
+
 #[derive(Default)]
 pub struct Player {
-    path: Option<PathBuf>,
+    queue: Arc<[QueueTrack]>,
+    selected: Option<usize>,
     worker: Option<Playback>,
     last: PlaybackSnapshot,
     pending: Option<u64>,
@@ -14,9 +21,33 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn play(&mut self, path: PathBuf) {
-        self.path = Some(path);
-        self.restart(0);
+    pub fn play(&mut self, queue: Arc<[QueueTrack]>, index: usize) {
+        if index < queue.len() {
+            self.queue = queue;
+            self.selected = Some(index);
+            self.restart(0);
+        }
+    }
+
+    pub fn current(&self) -> Option<&QueueTrack> {
+        self.selected.and_then(|index| self.queue.get(index))
+    }
+
+    pub fn can_step(&self, offset: isize) -> bool {
+        self.step_index(offset).is_some()
+    }
+
+    pub fn step(&mut self, offset: isize) {
+        if let Some(index) = self.step_index(offset) {
+            self.selected = Some(index);
+            self.restart(0);
+        }
+    }
+
+    fn step_index(&self, offset: isize) -> Option<usize> {
+        self.selected?
+            .checked_add_signed(offset)
+            .filter(|index| *index < self.queue.len())
     }
 
     pub fn pause(&mut self) {
@@ -36,7 +67,8 @@ impl Player {
 
     pub fn stop(&mut self) {
         self.pause();
-        self.path = None;
+        self.queue = Arc::default();
+        self.selected = None;
         self.paused = false;
         self.pausing = false;
         self.pending = None;
@@ -85,25 +117,31 @@ impl Player {
         if let Some(worker) = &self.worker {
             worker.set_volume(volume);
             let snapshot = worker.snapshot();
-            if self.path.is_some() {
+            if self.selected.is_some() {
                 self.last = snapshot.clone();
             }
             if !snapshot.finished {
                 return;
             }
             self.worker = None;
-            self.paused = self.path.is_some() && (self.pausing || snapshot.error.is_some());
+            self.paused = self.selected.is_some() && (self.pausing || snapshot.error.is_some());
             self.pausing = false;
             if std::mem::take(&mut self.reopen) {
                 self.resume();
+            } else if self.pending.is_none() && !self.paused {
+                self.step(1);
             }
         }
-        if let (Some(frame), Some(path)) = (self.pending.take(), self.path.as_ref()) {
+        if let Some((frame, path)) = self
+            .pending
+            .take()
+            .and_then(|frame| self.current().map(|track| (frame, track.path.clone())))
+        {
             self.last = PlaybackSnapshot {
                 position: frame,
                 ..Default::default()
             };
-            match Playback::start(path.clone(), endpoint.to_owned(), shared, frame, volume) {
+            match Playback::start(path, endpoint.to_owned(), shared, frame, volume) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
                     self.last.error = Some(error.to_string());
