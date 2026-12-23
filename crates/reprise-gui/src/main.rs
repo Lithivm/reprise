@@ -1644,9 +1644,6 @@ pub fn fmt_speed(bps: f64) -> String {
 }
 
 const WINDOW_BUTTON_HEIGHT: f32 = 38.0;
-#[cfg(windows)]
-const TITLEBAR_HEIGHT: f32 = 52.5;
-#[cfg(not(windows))]
 const TITLEBAR_HEIGHT: f32 = WINDOW_BUTTON_HEIGHT;
 
 impl RepriseApp {
@@ -1760,25 +1757,28 @@ impl Render for RepriseApp {
             .flex_shrink_0()
             .h_full()
             .px(px(14.0))
-            .py(px(20.0))
+            .pb(px(20.0))
             .gap_1()
             .bg(rgb(pal.sidebar))
             .border_r_1()
             .border_color(rgb(pal.border))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pb(px(22.0))
-                    // 无框窗口：侧栏顶部品牌区也可拖拽移动窗口。
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(branding::reprise(34.0))
+                    .pb(px(38.0))
                     .child(
                         div()
-                            .text_size(px(20.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Reprise"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(TITLEBAR_HEIGHT))
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(branding::reprise(TITLEBAR_HEIGHT))
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("Reprise"),
+                            ),
                     ),
             );
         let active_jobs = self

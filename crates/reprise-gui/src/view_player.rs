@@ -30,6 +30,7 @@ pub struct PlayerUi {
     initial_track: Option<(Arc<[QueueTrack]>, usize)>,
     details_open: bool,
     queue_open: bool,
+    volume_drag_start: Option<u8>,
 }
 
 impl RepriseApp {
@@ -184,10 +185,12 @@ impl RepriseApp {
         .right_0();
 
         let cover = div()
-            .w(px(crate::TITLEBAR_HEIGHT))
-            .max_w(relative(0.38))
-            .h_full()
+            .size(px(30.0))
             .flex_shrink_0()
+            .rounded_sm()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(palette.control_border()))
             .bg(rgb(palette.card))
             .flex()
             .items_center()
@@ -197,31 +200,31 @@ impl RepriseApp {
             None => cover.child(crate::icons::icon("musical-note", palette.muted, 17.0)),
         };
         let now_playing = div()
+            .relative()
             .flex()
             .items_center()
+            .justify_center()
+            .gap_2()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .bg(rgb(palette.card_hover))
+            .px(px(5.0))
+            .pb(px(3.0))
             .child(cover)
             .child(
                 div()
-                    .relative()
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .flex_1()
                     .min_w_0()
-                    .h_full()
-                    .px(px(5.0))
-                    .pb(px(3.0))
                     .text_center()
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(15.0))
-                            .line_height(px(19.0))
+                            .text_size(px(13.0))
+                            .line_height(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -229,14 +232,14 @@ impl RepriseApp {
                         el.child(
                             div()
                                 .truncate()
-                                .text_size(px(12.0))
-                                .line_height(px(16.0))
+                                .text_size(px(11.0))
+                                .line_height(px(13.0))
                                 .text_color(rgb(palette.muted))
                                 .child(subtitle.clone()),
                         )
-                    })
-                    .child(track_bar),
-            );
+                    }),
+            )
+            .child(track_bar);
         let button =
             |id,
              glyph,
@@ -286,11 +289,11 @@ impl RepriseApp {
                 "player-shuffle",
                 self.t("player_shuffle"),
                 15.0,
+                player.shuffle_enabled(),
                 false,
-                player.queue().len() < 2,
                 cx,
                 |this, _, cx| {
-                    this.player.player.shuffle_remaining();
+                    this.player.player.toggle_shuffle();
                     cx.notify();
                 },
             ))
@@ -370,11 +373,7 @@ impl RepriseApp {
             palette,
             cx,
             |this, fraction| {
-                let volume = (fraction * 100.0).round() as u8;
-                if this.settings.playback_volume != volume {
-                    this.settings.playback_volume = volume;
-                    this.save_playback_settings();
-                }
+                this.settings.playback_volume = (fraction * 100.0).round() as u8;
             },
         )
         .w(px(65.0));
@@ -786,6 +785,42 @@ fn player_slider(
 ) -> Stateful<Div> {
     let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
     let measure = bounds.clone();
+    let apply = move |this: &mut RepriseApp, track: Bounds<Pixels>, x: Pixels| {
+        let width = f32::from(track.size.width);
+        if width > 0.0 {
+            change(
+                this,
+                (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0),
+            );
+        }
+    };
+    let apply = std::rc::Rc::new(apply);
+    let move_slider = {
+        let apply = apply.clone();
+        cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+            if this.player.volume_drag_start.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
+                    apply(this, measure.get(), event.position.x);
+                } else {
+                    this.finish_volume_drag();
+                }
+                cx.notify();
+            }
+        })
+    };
+    let release_slider = {
+        let track = bounds.clone();
+        let apply = apply.clone();
+        cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+            if this.player.volume_drag_start.is_some() && event.button == MouseButton::Left {
+                apply(this, track.get(), event.position.x);
+                this.finish_volume_drag();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        })
+    };
+    let measure = bounds.clone();
     div()
         .id(id)
         .relative()
@@ -807,8 +842,8 @@ fn player_slider(
                         div()
                             .absolute()
                             .left(relative(fraction))
-                            .mt(px(-4.0))
-                            .ml(px(-5.0))
+                            .top(px(-4.0))
+                            .ml(px(-5.5))
                             .size(px(11.0))
                             .rounded_full()
                             .border_1()
@@ -818,22 +853,45 @@ fn player_slider(
                 }),
         )
         .child(
-            canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
+            canvas(
+                move |bounds, _, _| measure.set(bounds),
+                move |_, _, window, _| {
+                    if thumb {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                move_slider(event, window, cx);
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                release_slider(event, window, cx);
+                            }
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
         )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                let track = bounds.get();
-                let width = f32::from(track.size.width);
-                if enabled && width > 0.0 {
-                    let fraction =
-                        (f32::from(event.position.x - track.origin.x) / width).clamp(0.0, 1.0);
-                    change(this, fraction);
+                if enabled {
+                    if thumb {
+                        this.player.volume_drag_start = Some(this.settings.playback_volume);
+                    }
+                    apply(this, bounds.get(), event.position.x);
                     cx.stop_propagation();
                     cx.notify();
                 }
             }),
         )
+}
+
+impl RepriseApp {
+    fn finish_volume_drag(&mut self) {
+        if self.player.volume_drag_start.take() != Some(self.settings.playback_volume) {
+            self.save_playback_settings();
+        }
+    }
 }

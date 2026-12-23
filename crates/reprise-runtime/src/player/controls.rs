@@ -14,12 +14,61 @@ pub struct QueueTrack {
     pub title: String,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RepeatMode {
     #[default]
     Off,
     All,
     One,
+}
+
+#[derive(Clone)]
+pub(super) enum QueueOrder {
+    Sequential(RepeatMode),
+    Shuffle(Arc<[usize]>),
+}
+
+impl Default for QueueOrder {
+    fn default() -> Self {
+        Self::Sequential(RepeatMode::Off)
+    }
+}
+
+impl QueueOrder {
+    fn shuffled(len: usize, selected: Option<usize>) -> Self {
+        let mut order: Vec<_> = (0..len).collect();
+        let start = usize::from(selected.is_some());
+        if let Some(selected) = selected {
+            order.swap(0, selected);
+        }
+        let random = RandomState::new();
+        for index in (start + 1..len).rev() {
+            let mut hasher = random.build_hasher();
+            index.hash(&mut hasher);
+            order.swap(
+                index,
+                start + (hasher.finish() % (index - start + 1) as u64) as usize,
+            );
+        }
+        Self::Shuffle(order.into())
+    }
+
+    fn step(&self, index: usize, offset: isize, len: usize) -> Option<usize> {
+        match self {
+            Self::Sequential(_) => index.checked_add_signed(offset).filter(|next| *next < len),
+            Self::Shuffle(order) => {
+                let position = order.iter().position(|track| *track == index)?;
+                order.get(position.checked_add_signed(offset)?).copied()
+            }
+        }
+    }
+
+    pub(super) fn next(&self, index: usize, len: usize) -> Option<usize> {
+        match self {
+            Self::Sequential(repeat) => repeat.next(index, len),
+            Self::Shuffle(_) => self.step(index, 1, len),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -32,7 +81,7 @@ pub struct Player {
     paused: bool,
     pausing: bool,
     reopen: bool,
-    repeat: RepeatMode,
+    order: QueueOrder,
     generation: u64,
     edited_track: Option<usize>,
 }
@@ -42,6 +91,7 @@ impl Player {
         if index < queue.len() {
             self.queue = queue;
             self.selected = Some(index);
+            self.refresh_shuffle();
             self.restart(0);
         }
     }
@@ -106,29 +156,38 @@ impl Player {
         });
     }
 
-    pub fn shuffle_remaining(&mut self) {
-        let random = RandomState::new();
-        self.edit_queue(|queue, selected| {
-            let start = selected.map_or(0, |index| index + 1);
-            for index in (start + 1..queue.len()).rev() {
-                let mut hasher = random.build_hasher();
-                index.hash(&mut hasher);
-                let swap = start + (hasher.finish() % (index - start + 1) as u64) as usize;
-                queue.swap(index, swap);
-            }
-        });
+    pub fn shuffle_enabled(&self) -> bool {
+        matches!(self.order, QueueOrder::Shuffle(_))
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        self.order = if self.shuffle_enabled() {
+            QueueOrder::default()
+        } else {
+            QueueOrder::shuffled(self.queue.len(), self.selected)
+        };
+        self.reopen_output();
+    }
+
+    fn refresh_shuffle(&mut self) {
+        if self.shuffle_enabled() {
+            self.order = QueueOrder::shuffled(self.queue.len(), self.selected);
+        }
     }
 
     pub fn repeat(&self) -> RepeatMode {
-        self.repeat
+        match self.order {
+            QueueOrder::Sequential(repeat) => repeat,
+            QueueOrder::Shuffle(_) => RepeatMode::Off,
+        }
     }
 
     pub fn cycle_repeat(&mut self) {
-        self.repeat = match self.repeat {
+        self.order = QueueOrder::Sequential(match self.repeat() {
             RepeatMode::Off => RepeatMode::All,
             RepeatMode::All => RepeatMode::One,
             RepeatMode::One => RepeatMode::Off,
-        };
+        });
         self.reopen_output();
     }
 
@@ -139,6 +198,7 @@ impl Player {
         let position = self.last.position;
         edit(&mut queue, &mut self.selected);
         self.queue = queue.into();
+        self.refresh_shuffle();
         if was_selected && self.selected.is_none() {
             self.pause();
             self.last = PlaybackSnapshot::default();
@@ -161,9 +221,7 @@ impl Player {
     }
 
     fn step_index(&self, offset: isize) -> Option<usize> {
-        self.selected?
-            .checked_add_signed(offset)
-            .filter(|index| *index < self.queue.len())
+        self.order.step(self.selected?, offset, self.queue.len())
     }
 
     pub fn pause(&mut self) {
@@ -188,6 +246,7 @@ impl Player {
         self.pause();
         self.queue = Arc::default();
         self.selected = None;
+        self.refresh_shuffle();
         self.paused = false;
         self.pausing = false;
         self.pending = None;
@@ -261,7 +320,7 @@ impl Player {
                 let next = if snapshot.decode_error {
                     self.step_index(1)
                 } else {
-                    self.repeat.next(snapshot.track_index, self.queue.len())
+                    self.order.next(snapshot.track_index, self.queue.len())
                 };
                 if let Some(next) = next {
                     self.select(next);
@@ -282,7 +341,7 @@ impl Player {
                 shared,
                 frame,
                 volume,
-                self.repeat,
+                self.order.clone(),
             ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
@@ -345,5 +404,43 @@ mod tests {
         assert_eq!(RepeatMode::Off.next(2, 3), None);
         assert_eq!(RepeatMode::All.next(2, 3), Some(0));
         assert_eq!(RepeatMode::One.next(2, 3), Some(2));
+    }
+
+    #[test]
+    fn shuffle_is_reversible_and_excludes_repeat() {
+        let mut player = Player::default();
+        player.play(
+            [track("一"), track("二"), track("三"), track("四")].into(),
+            1,
+        );
+        player.cycle_repeat();
+        assert_eq!(player.repeat(), RepeatMode::All);
+
+        player.toggle_shuffle();
+        assert!(player.shuffle_enabled());
+        assert_eq!(player.repeat(), RepeatMode::Off);
+        let mut played = vec![1];
+        while let Some(next) = player.step_index(1) {
+            assert!(!played.contains(&next));
+            played.push(next);
+            player.step(1);
+        }
+        assert_eq!(played.len(), 4);
+        assert_eq!(player.step_index(-1), Some(played[2]));
+
+        player.toggle_shuffle();
+        assert!(!player.shuffle_enabled());
+        assert_eq!(
+            player
+                .queue()
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["一", "二", "三", "四"]
+        );
+        player.toggle_shuffle();
+        player.cycle_repeat();
+        assert!(!player.shuffle_enabled());
+        assert_eq!(player.repeat(), RepeatMode::All);
     }
 }

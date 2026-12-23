@@ -12,7 +12,9 @@ use std::{
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use super::{OutputPath, QueueTrack, RenderStream, RepeatMode, SampleKind, Samples, TrackDecoder};
+use super::{
+    controls::QueueOrder, OutputPath, QueueTrack, RenderStream, SampleKind, Samples, TrackDecoder,
+};
 
 type Frame = [u8; 8];
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -107,7 +109,7 @@ impl Playback {
             shared,
             frame,
             volume,
-            RepeatMode::Off,
+            QueueOrder::default(),
         )
     }
 
@@ -118,7 +120,7 @@ impl Playback {
         shared: bool,
         frame: u64,
         volume: u8,
-        repeat: RepeatMode,
+        order: QueueOrder,
     ) -> io::Result<Self> {
         let status = Arc::new(Status::default());
         status.details.lock().unwrap().track_index = index;
@@ -137,7 +139,7 @@ impl Playback {
                     &endpoint,
                     shared,
                     frame,
-                    repeat,
+                    &order,
                     &worker_status,
                 );
                 let mut details = worker_status.details.lock().unwrap();
@@ -208,7 +210,7 @@ fn play(
     endpoint: &str,
     shared: bool,
     frame: u64,
-    repeat: RepeatMode,
+    order: &QueueOrder,
     status: &Status,
 ) -> Result<()> {
     let mut decoder = TrackDecoder::open(&queue[index].path)?;
@@ -245,7 +247,7 @@ fn play(
                 index,
                 start,
                 producer,
-                repeat,
+                order,
                 status,
                 &stop_decode,
             );
@@ -273,7 +275,7 @@ fn decode_queue(
     mut index: usize,
     mut position: u64,
     mut producer: Producer<Frame>,
-    repeat: RepeatMode,
+    order: &QueueOrder,
     status: &Status,
     stop: &AtomicBool,
 ) -> symphonia::core::errors::Result<()> {
@@ -288,7 +290,7 @@ fn decode_queue(
                 "曲目没有可播放的采样帧",
             ));
         }
-        let Some(next_index) = repeat.next(index, queue.len()) else {
+        let Some(next_index) = order.next(index, queue.len()) else {
             return Ok(());
         };
         index = next_index;
@@ -577,7 +579,7 @@ mod tests {
             0,
             0,
             producer,
-            RepeatMode::Off,
+            &QueueOrder::default(),
             &status,
             &stop,
         )
