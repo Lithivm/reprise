@@ -21,3 +21,6 @@ notify = "9.0.1"
 
 [dev-dependencies]
 base64 = "0.23"
+
+[target.'cfg(windows)'.dev-dependencies]
+wasapi = "0.28"

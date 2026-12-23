@@ -202,6 +202,20 @@
 | MP3（LAME，Xing/LAME 信息） | 启用 `enable_gapless` 后，解码器裁切首尾并产出源音频的全部 5,000 帧。 |
 | AAC/M4A（FFmpeg） | 两种 `enable_gapless` 设置均产出 6,144 帧，包的裁切计数均为零，源音频为 5,000 帧。 |
 
+## P0 Windows 验证
+
+用 `cargo run -p reprise-runtime --example wasapi_probe --locked -- --list` 枚举活动播放端点，再将 `--list` 换为 `'<端点 ID>' <采样率> <位深>` 运行测试。Windows GNU 构建需要 PATH 上的 `dlltool.exe`，实测将本机 WinLibs 的 `mingw64\bin` 加入当前 shell 的 PATH 即可。
+
+探针使用静音双声道 PCM，按指定格式协商，预填后启动，按事件提交整块，并用 `IAudioClock` 检查设备进度。每次成功启动后都停止并释放流，再对同一端点重做一次。
+
+| 扬声器（High Definition Audio Device） | 实测 |
+| --- | --- |
+| 44.1 kHz / 16-bit | 两次独占打开均成功，缓冲 416 帧，整块写入与时钟前进通过。 |
+| 48 kHz / 24-in-32 | 两次独占打开均成功，缓冲 480 帧，整块写入与时钟前进通过。 |
+| 96 kHz / 16、24、32-bit，48 kHz / 32-bit | 格式探测返回 `AUDCLNT_E_UNSUPPORTED_FORMAT`。 |
+
+共享回退、暂停时钟到曲目帧的映射和硬件数字回环由后续播放器验收覆盖。
+
 ## 调研来源
 
 - DeaDBeeF: <https://github.com/DeaDBeeF-Player/deadbeef>
