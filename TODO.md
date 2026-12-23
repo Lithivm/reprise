@@ -166,12 +166,12 @@ CLI 设计原则（先定接口再实现）：
 - **专辑键**：`MusicBrainz Album/ReleaseGroup ID > 规范化(albumartist 或 artist) + 规范化(album) > 非根目录父目录名` 逐级回退（显式分组键待自定义标签读取能力后置）；根目录直属文件缺 album 标签归「未知专辑」（旧默认扁平布局遗留，不能把根目录名当专辑）；排序字段与身份字段分开。
 - **专辑缓存**：`albums` 保留为可重建物化缓存，用于封面墙、专辑级展示与统计，不作为唯一事实来源。
 - **分组来源**：标签优先，目录兜底仅对非根目录子目录生效；不默认“一目录 = 一专辑”，也不以首曲标签覆盖整张专辑。
-- **缺失文件**：先标记缺失/不可用并隐藏，不立即硬删；区分根目录离线与文件删除，移动/重命名识别后置。
+- **缺失文件**：先标记缺失/不可用并隐藏，不立即硬删；区分根目录离线与文件删除；同根内按 `(file_size, mtime_ns)` 1:1 识别移动/重命名并复用曲目 id/first_seen。
 - **来源与覆盖状态**：封面/歌词/响度记录来源、时间与手动覆盖状态；封面优先级 手动 > 外置 > 内嵌；歌词识别同目录同名 `.lrc` 并记录 mtime；响度测量值与写回标签状态分开。
 - **艺术家模型**：L1 保留单艺术家展示文本，schema/API 预留扩展多艺术家/credits（如 `artists_json`），不把单字符串当最终模型。
 
 **其他**：
-- **扫描**：启动增量扫描（`path + size + mtime` 未变跳过）+ 手动重扫；白名单扩展名（大小写不敏感）；进度/错误事件发 GUI，支持取消；单文件失败跳过隔离；文件监听、移动/重命名识别后置。
+- **扫描**：启动增量扫描（`path + size + mtime` 未变跳过）+ 手动重扫；白名单扩展名（大小写不敏感）；进度/错误事件发 GUI，支持取消；单文件失败跳过隔离；`notify` 监听根目录（白名单过滤 + 800ms 去抖）触发增量刷新；移动/重命名识别已做。
 - **编辑写回**：元数据写内嵌标签，封面/歌词写外置 sidecar；原子替换与失败回滚，是否默认备份待确认；sidecar 命名待结合参考实现与真实文件定。
 - **响度**：参考 foobar2000 行为（闭源，只能做行为对照；默认 `-18 LUFS`、track+album、true peak/防削波）；不复制其代码，不依赖 ffmpeg。
 
@@ -188,7 +188,7 @@ CLI 设计原则（先定接口再实现）：
 **后续阶段**：
 - [x] **L2 元数据/封面编辑**（部分收尾）
   - 已做：单曲元数据双列编辑弹窗（内嵌写回、原子替换、失败不变原文件）；封面悬浮编辑（单曲/专辑，内嵌+外置替换）；专辑菜单（删除=移入回收站并清理封面/歌词侧车/空目录、打开文件位置）；后台增量重扫刷新索引；曲目展开元数据展示
-  - 滞后：冲突检测、备份、局部刷新（用户确认当前全局重扫足够）；歌词编辑/展示暂不做；专辑级元数据编辑已移除
+  - 滞后：冲突检测、备份、局部刷新（用户确认当前全局重扫足够）；歌词编辑/展示暂不做；专辑级统一微调不做（多选批量编辑用于散曲合并/部分字段修订，见 L4）
 - [x] **L3 响度测量与写入**（主体完成，见 `LOUDNESS_RESEARCH.md`）
   - 选型：`symphonia`（all features，纯 Rust/MPL-2.0）+ `ebur128`（MIT）+ 自研多相插值 True Peak（倍数 1/2/4/8 可编辑，48-tap 窗 sinc）；真实 M4A/ALAC 专辑验证可解码测量（12 首 x4 并行后 ≈15.7s release）
   - 测量：每曲 EBU R128 集成响度 + LRA + True Peak；专辑用多实例门限聚合（`loudness_global_multiple`）与最大峰值
@@ -197,13 +197,19 @@ CLI 设计原则（先定接口再实现）：
   - 播放端配置已落 `[gui]`：`replaygain_mode`(off/track/album)、`replaygain_preamp_db`、`replaygain_prevent_clipping`（待播放器接入；设置页 UI 后续随播放器补）
   - 已做：可选 R128 标签开关（结果弹窗 chip，持久化 `[gui].replaygain_write_r128`，仅 FLAC/Ogg/Opus 写 Q7.8 `R128_TRACK/ALBUM_GAIN`）；按曲并行测量（线程数=`available_parallelism()`，本机 4 线程 The Bends x4 45.7s→15.7s）；未做/后续：设置页可视化（播放端三项）、`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 0.26 不暴露未映射自定义标签，需手写容器格式，暂缓）
 **资料库剩余清单**（按优先级）：
-- [ ] 播放器接入时：读取 ReplayGain 标签并应用（`[gui] replaygain_mode/preamp/prevent_clipping` 已在配置层落位；需补设置页 UI 与独占 bit-perfect 取舍）
+- [ ] 播放器接入时：读取 ReplayGain 标签并应用（库层纯函数已落 `library::replaygain`：解析 RG/R128、off/track/album、preamp、按峰值防削波；`[gui] replaygain_mode/preamp/prevent_clipping` 已配置落位；待播放器调用、补设置页 UI 与独占 bit-perfect 取舍）
 - [x] 多格式真实样本验证（临时下载 FLAC/MP3/M4A(ALAC+AAC)/WAV 样本）：扫描、元数据编辑往返、封面写回、ReplayGain 四件套写回、R128 仅 FLAC 写入、响度/True Peak 测量全部通过；重扫刷新正常（样本未入库）
 - [x] 手工排序（第三种排序状态，排序按钮三态循环 `bars-arrow-up/bars-arrow-down/arrows-up-down`，卡片悬浮前后移动按钮；顺序存 `[library].album_order`）
 - [x] 响度 True Peak 插值优化：倍数 1/2/4/8 编译期特化 + 镜像缓冲（The Bends 12 首 x4 15.7s→10.7s，x8 14.5s→10.9s，数值与优化前一致）
-- [ ] GUI 搜索按设计仅过滤专辑墙（不接 API 曲目搜索，预期行为）
-- [ ] 暂缓/低价值：`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 不支持自定义键）、显式专辑分组键（同上）、歌词展示/编辑、冲突检测/备份/局部刷新（已确认全局增量重扫足够）
-- [ ] **L4 后续**（不进首期）：文件监听、重命名/移动识别、重复检测、全文检索、批量编辑、播放归一化
+- [x] GUI 搜索接入库层元数据检索：有关键词分「专辑」「曲目」两段展示，曲目点击定位所属专辑（单曲折入未知专辑）；无关键词仍为专辑墙 + 排序
+- [ ] 暂缓/低价值：`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 不支持自定义键）、显式专辑分组键（同上）、歌词展示/编辑、冲突检测/备份/局部刷新（已确认全局增量重扫足够）、歌词正文检索（只做元数据）
+- **L4 后续**（已实现并提交）：
+  - [x] 文件监听与自动增量刷新：`library::watch`（notify 9.0.1 递归监听根目录，音频/封面/歌词/目录白名单，800ms 去抖）；GUI `LibraryFsChanged` 事件，扫描中合并为 pending 完成后补扫；根目录增删/切页重建 watcher；2 单测
+  - [x] 重命名/移动识别：扫描时同根未出现在新路径集合的旧条目按 `(file_size, mtime_ns)` 1:1 匹配，UPDATE 迁移保留 id/first_seen 并清 missing_since；测试覆盖同目录重命名与跨目录移动
+  - [x] 未知专辑散曲汇聚 + 多选批量编辑：未知卡片动态汇聚 `unknown` 组与可见单曲组（>=2 自动拆回）；库层 `TagPatch`/`edit_tracks` 部分字段写回（失败隔离/可取消）；GUI 曲目多选、全选与批量编辑弹窗（artist/album_artist/album/year/genre），合并专辑需同时填 album+album_artist；测试覆盖汇聚/拆分与批量合并
+  - [x] 元数据全库检索：`query::search` 覆盖专辑（title/album_artist）与曲目（title/artist/album_artist/album/genre），LIKE 转义；测试覆盖字段匹配与通配符转义
+  - [x] 播放归一化纯函数：`library/replaygain.rs` 解析 `REPLAYGAIN_*` 并回退 R128 Q7.8（+5 dB 到 -18 LUFS）、preamp 与峰值防削波、album 回退 track、仅 R128 无峰值不预测削波；6 单测（含写读回环）
+  - [ ] 暂缓：重复检测（仅能抓字节完全相同副本，标签改动/换格式抓不到，价值低）
 
 **待调研**：
 - [x] 调研成熟开源资料库的索引/扫描/专辑归并/编辑/响度设计（Navidrome、Strawberry、beets、Kodi、Jellyfin、gonic、Quod Libet）；成果见 `LIBRARY_RESEARCH.md`
