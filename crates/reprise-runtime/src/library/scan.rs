@@ -155,6 +155,23 @@ pub fn scan(
             break;
         }
 
+        // 移动/重命名候选：本次未在旧路径出现的既有条目，按 (size, mtime) 建索引，1:1 复用。
+        let discovered_lower: HashSet<String> = files
+            .iter()
+            .map(|path| path_string(path).to_ascii_lowercase())
+            .collect();
+        let mut moved_candidates: std::collections::HashMap<(i64, i64), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (index, stub) in existing.iter().enumerate() {
+            if !discovered_lower.contains(&stub.path.to_ascii_lowercase()) {
+                moved_candidates
+                    .entry((stub.file_size, stub.mtime_ns))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        let mut reused_ids: HashSet<i64> = HashSet::new();
+
         let tx = db
             .conn()
             .unchecked_transaction()
@@ -238,14 +255,26 @@ pub fn scan(
                     let album = resolve_album(&meta, &path, root);
                     let title = track_title_or_stem(&meta, &path);
                     let artist = track_artist_or_album_artist(&meta, &album);
-                    let first_seen = stub.map(|stub| stub.first_seen).unwrap_or(now);
+                    let moved_stub = if stub.is_none() {
+                        take_moved_stub(&mut moved_candidates, (size, mtime), &existing)
+                    } else {
+                        None
+                    };
+                    let first_seen = moved_stub
+                        .or(stub)
+                        .map(|stub| stub.first_seen)
+                        .unwrap_or(now);
+                    let (stored_cover_path, stored_cover_source) = match moved_stub {
+                        Some(stub) => (stub.cover_path.as_deref(), stub.cover_source.as_deref()),
+                        None => (None, None),
+                    };
                     let (sidecars, sidecar_error) = resolve_sidecars(
                         &path,
                         &title,
                         &artist,
                         meta.has_embedded_cover,
-                        None,
-                        None,
+                        stored_cover_path,
+                        stored_cover_source,
                         &covers_dir,
                         &mut dir_covers,
                     );
@@ -256,20 +285,38 @@ pub fn scan(
                         });
                         progress.errors = report.errors.len();
                     }
-                    upsert_track(
-                        &tx,
-                        &path_str,
-                        &root_str,
-                        size,
-                        mtime,
-                        &meta,
-                        &title,
-                        &artist,
-                        &album,
-                        &sidecars,
-                        first_seen,
-                        now,
-                    )?;
+                    if let Some(stub) = moved_stub {
+                        migrate_track(
+                            &tx,
+                            stub.id,
+                            &path_str,
+                            &root_str,
+                            size,
+                            mtime,
+                            &meta,
+                            &title,
+                            &artist,
+                            &album,
+                            &sidecars,
+                            now,
+                        )?;
+                        reused_ids.insert(stub.id);
+                    } else {
+                        upsert_track(
+                            &tx,
+                            &path_str,
+                            &root_str,
+                            size,
+                            mtime,
+                            &meta,
+                            &title,
+                            &artist,
+                            &album,
+                            &sidecars,
+                            first_seen,
+                            now,
+                        )?;
+                    }
                     report.processed += 1;
                     progress.processed = report.processed;
                 }
@@ -289,9 +336,9 @@ pub fn scan(
             break;
         }
 
-        // 缺失标记：库内有、本次未见到的曲目。
+        // 缺失标记：库内有、本次未见到的曲目（已迁移复用 id 的旧路径不算缺失）。
         for stub in &existing {
-            if stub.missing_since.is_some() {
+            if stub.missing_since.is_some() || reused_ids.contains(&stub.id) {
                 continue;
             }
             if !seen.contains(&stub.path.to_ascii_lowercase()) {
@@ -484,6 +531,76 @@ fn collect_files(
             files.push(path.clone());
         }
     }
+    Ok(())
+}
+
+fn take_moved_stub<'a>(
+    index: &mut std::collections::HashMap<(i64, i64), Vec<usize>>,
+    key: (i64, i64),
+    existing: &'a [TrackStub],
+) -> Option<&'a TrackStub> {
+    let list = index.get_mut(&key)?;
+    if list.is_empty() {
+        return None;
+    }
+    let idx = list.remove(0);
+    Some(&existing[idx])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn migrate_track(
+    tx: &Connection,
+    id: i64,
+    path: &str,
+    root: &str,
+    size: i64,
+    mtime: i64,
+    meta: &super::metadata::TrackMeta,
+    title: &str,
+    artist: &str,
+    album: &super::metadata::AlbumIdentity,
+    sidecars: &Sidecars,
+    last_seen: i64,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE tracks SET
+             root = ?2, path = ?3, file_size = ?4, mtime_ns = ?5, format = ?6,
+             title = ?7, artist = ?8, album_artist = ?9, album = ?10, album_key = ?11,
+             disc_no = ?12, track_no = ?13, year = ?14, genre = ?15, duration_ms = ?16,
+             sample_rate = ?17, bits_per_sample = ?18, bitrate = ?19, has_embedded_cover = ?20,
+             cover_path = ?21, cover_source = ?22, external_cover = ?23, lyrics_path = ?24,
+             lyrics_mtime_ns = ?25, last_seen = ?26, missing_since = NULL
+         WHERE id = ?1",
+        params![
+            id,
+            root,
+            path,
+            size,
+            mtime,
+            meta.format,
+            title,
+            artist,
+            album.album_artist,
+            album.title,
+            album.key,
+            meta.disc_no,
+            meta.track_no,
+            meta.year,
+            meta.genre,
+            meta.duration_ms,
+            meta.sample_rate,
+            meta.bits_per_sample,
+            meta.bitrate,
+            meta.has_embedded_cover as i64,
+            sidecars.cover_path,
+            sidecars.cover_source,
+            sidecars.external_cover,
+            sidecars.lyrics_path,
+            sidecars.lyrics_mtime_ns,
+            last_seen
+        ],
+    )
+    .map_err(|e| sql_err("migrate track", e))?;
     Ok(())
 }
 
@@ -870,6 +987,64 @@ mod tests {
         let report = scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
         assert_eq!(report.processed, 0);
         assert_eq!(report.skipped, 2);
+    }
+
+    #[test]
+    fn rename_and_move_keep_track_identity() {
+        let root = temp_dir("rename");
+        let file = root.join("Album").join("01.wav");
+        write_wav(&file);
+        let db_path = temp_dir("rename-state").join("library.db");
+        let mut db = LibraryDb::open(&db_path).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        let (id, first_seen): (i64, i64) = db
+            .conn()
+            .query_row("SELECT id, first_seen FROM tracks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+
+        // 同目录重命名：保留 id / first_seen，不产生缺失记录。
+        let renamed = root.join("Album").join("renamed.wav");
+        std::fs::rename(&file, &renamed).unwrap();
+        let report = scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        assert_eq!(report.processed, 1);
+        assert_eq!(report.missing_marked, 0);
+        assert_eq!(count_tracks(&db), 1);
+        let (new_id, new_first, missing, new_path): (i64, i64, Option<i64>, String) = db
+            .conn()
+            .query_row(
+                "SELECT id, first_seen, missing_since, path FROM tracks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(new_id, id);
+        assert_eq!(new_first, first_seen);
+        assert!(missing.is_none());
+        assert_eq!(new_path, path_string(&renamed));
+
+        // 移动到另一目录：仍复用同一行，专辑键随新父目录更新。
+        let moved = root.join("NewAlbum").join("02.wav");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&renamed, &moved).unwrap();
+        let report = scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        assert_eq!(report.processed, 1);
+        assert_eq!(report.missing_marked, 0);
+        assert_eq!(count_tracks(&db), 1);
+        let (moved_id, moved_missing, album_title): (i64, Option<i64>, String) = db
+            .conn()
+            .query_row(
+                "SELECT id, missing_since, album FROM tracks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(moved_id, id);
+        assert!(moved_missing.is_none());
+        assert_eq!(album_title, "NewAlbum");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
