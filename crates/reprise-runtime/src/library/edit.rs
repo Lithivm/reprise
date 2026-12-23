@@ -71,6 +71,101 @@ fn apply_to_tag(tag: &mut Tag, tags: &EditableTags) {
     }
 }
 
+/// 单字段批量编辑动作：不改 / 设为某值 / 清空。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FieldPatch<T> {
+    #[default]
+    Keep,
+    Set(T),
+    Clear,
+}
+
+/// 部分字段修订：只改非 `Keep` 的字段，其余标签保持原值。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagPatch {
+    pub title: FieldPatch<String>,
+    pub artist: FieldPatch<String>,
+    pub album_artist: FieldPatch<String>,
+    pub album: FieldPatch<String>,
+    pub year: FieldPatch<i32>,
+    pub genre: FieldPatch<String>,
+    pub track_no: FieldPatch<u32>,
+    pub disc_no: FieldPatch<u32>,
+}
+
+impl TagPatch {
+    pub fn is_empty(&self) -> bool {
+        self.title == FieldPatch::Keep
+            && self.artist == FieldPatch::Keep
+            && self.album_artist == FieldPatch::Keep
+            && self.album == FieldPatch::Keep
+            && self.year == FieldPatch::Keep
+            && self.genre == FieldPatch::Keep
+            && self.track_no == FieldPatch::Keep
+            && self.disc_no == FieldPatch::Keep
+    }
+}
+
+fn apply_text_patch(tag: &mut Tag, key: ItemKey, patch: &FieldPatch<String>) {
+    match patch {
+        FieldPatch::Keep => {}
+        FieldPatch::Set(value) => set_text(tag, key, value),
+        FieldPatch::Clear => tag.remove_key(key),
+    }
+}
+
+fn apply_to_tag_patch(tag: &mut Tag, patch: &TagPatch) {
+    apply_text_patch(tag, ItemKey::TrackTitle, &patch.title);
+    apply_text_patch(tag, ItemKey::TrackArtist, &patch.artist);
+    apply_text_patch(tag, ItemKey::AlbumArtist, &patch.album_artist);
+    apply_text_patch(tag, ItemKey::AlbumTitle, &patch.album);
+    apply_text_patch(tag, ItemKey::Genre, &patch.genre);
+    match &patch.year {
+        FieldPatch::Keep => {}
+        FieldPatch::Set(year) => set_year(tag, Some(*year)),
+        FieldPatch::Clear => set_year(tag, None),
+    }
+    match &patch.track_no {
+        FieldPatch::Keep => {}
+        FieldPatch::Set(n) => tag.set_track(*n),
+        FieldPatch::Clear => tag.remove_track(),
+    }
+    match &patch.disc_no {
+        FieldPatch::Keep => {}
+        FieldPatch::Set(n) => tag.set_disk(*n),
+        FieldPatch::Clear => tag.remove_disk(),
+    }
+}
+
+/// 批量编辑进度（与扫描进度同风格，回调给 GUI）。
+#[derive(Debug, Clone, Default)]
+pub struct BatchEditProgress {
+    pub total: usize,
+    pub processed: usize,
+    pub current_path: String,
+}
+
+pub struct BatchEditOptions<'a> {
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    pub progress: Option<&'a dyn Fn(&BatchEditProgress)>,
+}
+
+impl Default for BatchEditOptions<'_> {
+    fn default() -> Self {
+        Self {
+            cancel: None,
+            progress: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchEditReport {
+    pub updated: usize,
+    pub failures: Vec<(String, String)>,
+    pub cancelled: bool,
+}
+
 fn temp_path(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
@@ -142,6 +237,51 @@ pub fn read_editable(path: &Path) -> Result<EditableTags> {
 /// 写回单曲全部可编辑字段。
 pub fn write_track_tags(path: &Path, tags: &EditableTags) -> Result<()> {
     write_tags_atomic(path, tags)
+}
+
+/// 按部分字段修订写回单曲（只动被启用的字段）。
+pub fn write_track_patch(path: &Path, patch: &TagPatch) -> Result<()> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    edit_file_atomic(path, |tag| {
+        apply_to_tag_patch(tag, patch);
+        Ok(())
+    })
+}
+
+/// 批量按部分字段修订写回多首曲目：逐文件原子替换、失败隔离、可取消。
+pub fn edit_tracks(
+    paths: &[String],
+    patch: &TagPatch,
+    options: &BatchEditOptions<'_>,
+) -> BatchEditReport {
+    let mut report = BatchEditReport::default();
+    let total = paths.len();
+    if patch.is_empty() {
+        return report;
+    }
+    for (index, path) in paths.iter().enumerate() {
+        if options
+            .cancel
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            report.cancelled = true;
+            break;
+        }
+        match write_track_patch(Path::new(path), patch) {
+            Ok(()) => report.updated += 1,
+            Err(error) => report.failures.push((path.clone(), error.to_string())),
+        }
+        if let Some(callback) = options.progress {
+            callback(&BatchEditProgress {
+                total,
+                processed: index + 1,
+                current_path: path.clone(),
+            });
+        }
+    }
+    report
 }
 
 /// 写回 ReplayGain 四件套标签（保留其它标签/封面不变）。
@@ -407,6 +547,105 @@ mod tests {
         assert_eq!(tag.get_string(ItemKey::R128TrackGain), None);
         assert_eq!(r128_q7_8(-2.0), -512);
         assert_eq!(r128_q7_8(1.5), 384);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tag_patch_only_touches_selected_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "reprise-library-edit-patch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("01.wav");
+        write_wav(&path);
+        let base = EditableTags {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album_artist: "Old AA".into(),
+            album: "Old Album".into(),
+            year: Some(2001),
+            genre: "Rock".into(),
+            track_no: Some(3),
+            disc_no: Some(1),
+        };
+        write_track_tags(&path, &base).unwrap();
+
+        let patch = TagPatch {
+            album: FieldPatch::Set("Merge Album".into()),
+            album_artist: FieldPatch::Set("Various Artists".into()),
+            genre: FieldPatch::Clear,
+            ..TagPatch::default()
+        };
+        assert!(!patch.is_empty());
+        write_track_patch(&path, &patch).unwrap();
+        let read = read_editable(&path).unwrap();
+        assert_eq!(read.title, "Song");
+        assert_eq!(read.artist, "Artist");
+        assert_eq!(read.year, Some(2001));
+        assert_eq!(read.track_no, Some(3));
+        assert_eq!(read.disc_no, Some(1));
+        assert_eq!(read.album, "Merge Album");
+        assert_eq!(read.album_artist, "Various Artists");
+        assert_eq!(read.genre, "");
+        assert!(TagPatch::default().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_tracks_isolates_failures_and_honors_cancel() {
+        let dir = std::env::temp_dir().join(format!(
+            "reprise-library-edit-batch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        write_wav(&a);
+        write_wav(&b);
+        let a_str = a.to_string_lossy().into_owned();
+        let b_str = b.to_string_lossy().into_owned();
+        let missing = dir.join("missing.wav").to_string_lossy().into_owned();
+        let patch = TagPatch {
+            album: FieldPatch::Set("Mix".into()),
+            ..TagPatch::default()
+        };
+        let calls = std::cell::RefCell::new(Vec::new());
+        let progress = |p: &BatchEditProgress| calls.borrow_mut().push((p.processed, p.total));
+        let report = edit_tracks(
+            &[a_str.clone(), b_str.clone(), missing],
+            &patch,
+            &BatchEditOptions {
+                cancel: None,
+                progress: Some(&progress),
+            },
+        );
+        assert_eq!(report.updated, 2);
+        assert_eq!(report.failures.len(), 1);
+        assert!(!report.cancelled);
+        assert_eq!(*calls.borrow(), vec![(1, 3), (2, 3), (3, 3)]);
+        assert_eq!(read_editable(&a).unwrap().album, "Mix");
+        assert_eq!(read_editable(&b).unwrap().album, "Mix");
+
+        // 取消：一首都不写。
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let patch2 = TagPatch {
+            album: FieldPatch::Set("Never".into()),
+            ..TagPatch::default()
+        };
+        let report = edit_tracks(
+            &[a_str, b_str],
+            &patch2,
+            &BatchEditOptions {
+                cancel: Some(&cancel),
+                progress: None,
+            },
+        );
+        assert!(report.cancelled);
+        assert_eq!(report.updated, 0);
+        assert_eq!(read_editable(&a).unwrap().album, "Mix");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

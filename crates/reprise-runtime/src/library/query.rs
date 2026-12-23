@@ -460,6 +460,38 @@ mod tests {
     }
 
     #[test]
+    fn batch_tag_patch_merges_unknown_tracks_into_new_album() {
+        use crate::library::edit::{edit_tracks, BatchEditOptions, FieldPatch, TagPatch};
+
+        let root = temp_dir("unknown-merge");
+        write_wav(&root.join("orphan.wav"));
+        write_wav(&root.join("Solo").join("only.wav"));
+        let state = temp_dir("unknown-merge-state");
+        let mut db = LibraryDb::open(&state.join("library.db")).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+
+        let unknown = album_detail(&db, "unknown").unwrap().unwrap();
+        let paths: Vec<String> = unknown.tracks.iter().map(|t| t.path.clone()).collect();
+        let patch = TagPatch {
+            album: FieldPatch::Set("Merged".into()),
+            album_artist: FieldPatch::Set("Various Artists".into()),
+            ..TagPatch::default()
+        };
+        let report = edit_tracks(&paths, &patch, &BatchEditOptions::default());
+        assert_eq!(report.updated, 2);
+        assert!(report.failures.is_empty());
+
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        let albums = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].title, "Merged");
+        assert_eq!(albums[0].track_count, 2);
+        let merged = album_detail(&db, &albums[0].key).unwrap().unwrap();
+        assert_eq!(merged.tracks.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn album_detail_orders_tracks_and_hides_missing() {
         let (root, mut db, _state) = setup("detail");
         let key = list_albums(&db, AlbumSort::TitleAsc, None)

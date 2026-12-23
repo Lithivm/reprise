@@ -16,8 +16,9 @@ pub mod scan;
 pub use config::LibraryConfig;
 pub use db::{db_path, LibraryDb};
 pub use edit::{
-    r128_q7_8, read_editable, write_album_cover, write_replaygain_tags, write_track_cover,
-    write_track_tags, EditableTags, ReplayGainTags,
+    edit_tracks, r128_q7_8, read_editable, write_album_cover, write_replaygain_tags,
+    write_track_cover, write_track_patch, write_track_tags, BatchEditOptions, BatchEditProgress,
+    BatchEditReport, EditableTags, FieldPatch, ReplayGainTags, TagPatch,
 };
 pub use loudness::{gain_db, measure_album, AlbumLoudness, TrackLoudness};
 pub use lookup::{search_recordings, MbCandidate};
