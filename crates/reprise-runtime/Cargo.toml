@@ -22,5 +22,6 @@ notify = "9.0.1"
 [dev-dependencies]
 base64 = "0.23"
 
-[target.'cfg(windows)'.dev-dependencies]
+[target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
+rtrb = "0.3"

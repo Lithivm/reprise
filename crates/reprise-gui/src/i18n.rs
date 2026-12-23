@@ -28,6 +28,17 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
 
 fn zh(key: &str) -> &'static str {
     match key {
+        "player_play" => "播放",
+        "player_pause" => "暂停",
+        "player_resume" => "继续",
+        "player_stop" => "停止",
+        "player_devices" => "输出设备",
+        "player_shared_allowed" => "允许共享回退",
+        "player_exclusive_only" => "仅独占",
+        "player_exclusive" => "独占",
+        "player_shared" => "共享",
+        "player_device_missing" => "请选择播放设备",
+        "player_underruns" => "欠载",
         "tab_library" => "资料库",
         "tab_download" => "下载",
         "tab_queue" => "队列",
@@ -308,6 +319,17 @@ fn zh(key: &str) -> &'static str {
 
 fn en(key: &str) -> &'static str {
     match key {
+        "player_play" => "Play",
+        "player_pause" => "Pause",
+        "player_resume" => "Resume",
+        "player_stop" => "Stop",
+        "player_devices" => "Output devices",
+        "player_shared_allowed" => "Allow shared fallback",
+        "player_exclusive_only" => "Exclusive only",
+        "player_exclusive" => "Exclusive",
+        "player_shared" => "Shared",
+        "player_device_missing" => "Select an output device",
+        "player_underruns" => "Underruns",
         "tab_library" => "Library",
         "tab_download" => "Download",
         "tab_queue" => "Queue",

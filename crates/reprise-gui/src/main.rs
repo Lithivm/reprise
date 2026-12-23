@@ -20,6 +20,8 @@ mod view_devices;
 mod view_download;
 mod view_library;
 mod view_logs;
+#[cfg(windows)]
+mod view_player;
 mod view_queue;
 mod view_settings;
 mod view_update;
@@ -398,6 +400,8 @@ pub struct RepriseApp {
     pub open_drop: Option<widgets::Dropdown>,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
+    #[cfg(windows)]
+    pub player: view_player::PlayerUi,
     /// 资料库根目录文件监听句柄（根目录变化时重建）。
     pub library_watcher: Option<reprise_runtime::library::LibraryWatcher>,
     pub library_watched_roots: Vec<PathBuf>,
@@ -510,6 +514,8 @@ impl RepriseApp {
             update: view_update::UpdateState::default(),
             open_drop: None,
             library: view_library::LibraryUiState::new(cx),
+            #[cfg(windows)]
+            player: view_player::PlayerUi::default(),
             library_watcher: None,
             library_watched_roots: Vec::new(),
         };
@@ -1728,6 +1734,10 @@ impl Render for RepriseApp {
         if !logs.is_empty() {
             self.append_logs(logs);
         }
+        #[cfg(windows)]
+        if self.update_player() {
+            window.request_animation_frame();
+        }
         if self.has_activity() || drained || !self.toasts.is_empty() {
             // 有后台活动（搜索/账户/QR/队列）或本帧刚收到事件：请求下一帧继续轮询与重绘。
             window.request_animation_frame();
@@ -1836,6 +1846,10 @@ impl Render for RepriseApp {
             content_col = content_col.child(notice);
         }
         content_col = content_col.child(content);
+        #[cfg(windows)]
+        if let Some(player) = self.view_player(cx) {
+            content_col = content_col.child(player);
+        }
         let mut root = div()
             .size_full()
             .relative()

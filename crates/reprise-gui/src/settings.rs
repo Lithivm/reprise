@@ -55,6 +55,10 @@ pub struct Settings {
     pub replaygain_prevent_clipping: bool,
     /// 是否同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）。
     pub replaygain_write_r128: bool,
+    pub playback_endpoint_id: String,
+    pub playback_endpoint_name: String,
+    pub playback_shared: bool,
+    pub playback_volume: u8,
 }
 
 impl Default for Settings {
@@ -84,6 +88,10 @@ impl Default for Settings {
             replaygain_preamp_db: 0.0,
             replaygain_prevent_clipping: true,
             replaygain_write_r128: false,
+            playback_endpoint_id: String::new(),
+            playback_endpoint_name: String::new(),
+            playback_shared: true,
+            playback_volume: 100,
         }
     }
 }
@@ -198,6 +206,14 @@ impl Settings {
             );
             s.replaygain_write_r128 =
                 bool_val(gui, "replaygain_write_r128", s.replaygain_write_r128);
+            s.playback_endpoint_id = str_val(gui, "playback_endpoint_id", "");
+            s.playback_endpoint_name = str_val(gui, "playback_endpoint_name", "");
+            s.playback_shared = bool_val(gui, "playback_shared", true);
+            s.playback_volume = gui
+                .get("playback_volume")
+                .and_then(toml::Value::as_integer)
+                .filter(|volume| (0..=100).contains(volume))
+                .unwrap_or(100) as u8;
         }
         s.out_dir = resolve_out_dir(&s.out_dir);
         s
@@ -319,6 +335,10 @@ impl Settings {
             toml::Value::Boolean(self.replaygain_write_r128),
         );
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
+        gui.insert("playback_endpoint_id".into(), toml::Value::String(self.playback_endpoint_id.clone()));
+        gui.insert("playback_endpoint_name".into(), toml::Value::String(self.playback_endpoint_name.clone()));
+        gui.insert("playback_shared".into(), toml::Value::Boolean(self.playback_shared));
+        gui.insert("playback_volume".into(), toml::Value::Integer(i64::from(self.playback_volume)));
         gui.insert(
             "fetch_lyrics".into(),
             toml::Value::Boolean(self.fetch_lyrics),

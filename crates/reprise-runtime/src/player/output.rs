@@ -1,0 +1,335 @@
+use std::{fmt, marker::PhantomData, rc::Rc};
+
+use wasapi::{
+    AudioClient, AudioClock, AudioRenderClient, Device, DeviceEnumerator, DeviceState, Direction,
+    Handle, SampleType, ShareMode, StreamMode, WasapiError, WaveFormat,
+};
+
+use super::{SampleKind, SourceFormat};
+
+const BUFFER_SIZE_NOT_ALIGNED: u32 = 0x8889_0019;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputMode {
+    Exclusive,
+    Shared,
+}
+
+#[derive(Clone, Debug)]
+pub struct OutputPath {
+    pub mode: OutputMode,
+    pub source: SourceFormat,
+    pub container_bits: u16,
+    pub shared_mix_rate: Option<u32>,
+    pub shared_mix_channels: Option<u16>,
+    pub shared_mix_bits: Option<u16>,
+    pub shared_mix_float: Option<bool>,
+    pub fallback: Option<OutputError>,
+}
+
+impl OutputPath {
+    pub fn bit_perfect(&self, volume: u8) -> bool {
+        self.mode == OutputMode::Exclusive
+            && volume == 100
+            && self.source.samples != (SampleKind::Float { lossless: false })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputError {
+    MissingDevice,
+    DeviceInUse,
+    ExclusiveDisabled,
+    UnsupportedFormat,
+    DeviceInvalidated,
+    ServiceStopped,
+    EventTimeout,
+    Driver(Option<u32>),
+}
+
+impl fmt::Display for OutputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingDevice => f.write_str("播放端点不可用"),
+            Self::DeviceInUse => f.write_str("播放端点已被占用"),
+            Self::ExclusiveDisabled => f.write_str("播放端点禁用了独占模式"),
+            Self::UnsupportedFormat => f.write_str("播放端点不支持该格式"),
+            Self::DeviceInvalidated => f.write_str("播放端点已失效"),
+            Self::ServiceStopped => f.write_str("Windows 音频服务已停止"),
+            Self::EventTimeout => f.write_str("等待音频事件超时"),
+            Self::Driver(Some(code)) => write!(f, "音频驱动错误 0x{code:08x}"),
+            Self::Driver(None) => f.write_str("音频驱动错误"),
+        }
+    }
+}
+
+impl std::error::Error for OutputError {}
+
+impl From<WasapiError> for OutputError {
+    fn from(error: WasapiError) -> Self {
+        match error {
+            WasapiError::DeviceNotFound(_) => Self::MissingDevice,
+            WasapiError::UnsupportedFormat | WasapiError::UnsupportedSubformat(_) => {
+                Self::UnsupportedFormat
+            }
+            WasapiError::EventTimeout => Self::EventTimeout,
+            WasapiError::Windows(error) => match error.code().0 as u32 {
+                0x8007_0490 => Self::MissingDevice,
+                0x8889_0004 | 0x8889_0026 => Self::DeviceInvalidated,
+                0x8889_0008 => Self::UnsupportedFormat,
+                0x8889_000a => Self::DeviceInUse,
+                0x8889_000e => Self::ExclusiveDisabled,
+                0x8889_0010 => Self::ServiceStopped,
+                code => Self::Driver(Some(code)),
+            },
+            _ => Self::Driver(None),
+        }
+    }
+}
+
+struct Apartment(PhantomData<Rc<()>>);
+
+impl Apartment {
+    fn enter() -> Result<Self, OutputError> {
+        wasapi::initialize_mta()
+            .ok()
+            .map_err(|error| OutputError::from(WasapiError::Windows(error)))?;
+        Ok(Self(PhantomData))
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { wasapi::deinitialize() }
+    }
+}
+
+pub fn list_endpoints() -> Result<(Vec<Endpoint>, Option<String>), OutputError> {
+    let _apartment = Apartment::enter()?;
+    let enumerator = DeviceEnumerator::new()?;
+    let default = enumerator
+        .get_default_device(Direction::Render)
+        .and_then(|device| device.get_id())
+        .ok();
+    let mut endpoints = Vec::new();
+    for device in &enumerator.get_device_collection(Direction::Render)? {
+        let device = device?;
+        endpoints.push(Endpoint {
+            id: device.get_id()?,
+            name: device.get_friendlyname()?,
+        });
+    }
+    Ok((endpoints, default))
+}
+
+pub struct RenderStream {
+    render: AudioRenderClient,
+    clock: AudioClock,
+    client: AudioClient,
+    event: Handle,
+    _apartment: Apartment,
+    path: OutputPath,
+    frequency: u64,
+    block_align: usize,
+    capacity: usize,
+    started: bool,
+}
+
+impl RenderStream {
+    pub fn open(id: &str, source: SourceFormat, allow_shared: bool) -> Result<Self, OutputError> {
+        let apartment = Apartment::enter()?;
+        let enumerator = DeviceEnumerator::new()?;
+        let device = enumerator.get_device(id)?;
+        if device.get_state()? != DeviceState::Active {
+            return Err(OutputError::MissingDevice);
+        }
+        let format = source_wave_format(source)?;
+        let (client, selected, fallback, mix) = match open_exclusive(&device, &format) {
+            Ok((client, selected)) => (client, selected, None, None),
+            Err(
+                reason @ (OutputError::UnsupportedFormat
+                | OutputError::DeviceInUse
+                | OutputError::ExclusiveDisabled),
+            ) if allow_shared => {
+                let mut client = device.get_iaudioclient()?;
+                let mix = client.get_mixformat()?;
+                client.initialize_client(
+                    &format,
+                    Direction::Render,
+                    StreamMode::EventsShared {
+                        autoconvert: true,
+                        buffer_duration_hns: 0,
+                    },
+                    None,
+                )?;
+                (client, format, Some(reason), Some(mix))
+            }
+            Err(error) => return Err(error),
+        };
+        let event = client.set_get_eventhandle()?;
+        let render = client.get_audiorenderclient()?;
+        let clock = client.get_audioclock()?;
+        let capacity = client.get_buffer_size()? as usize;
+        let frequency = clock.get_frequency()?;
+        if capacity == 0 || frequency == 0 {
+            return Err(OutputError::Driver(None));
+        }
+        let path = OutputPath {
+            mode: if fallback.is_some() {
+                OutputMode::Shared
+            } else {
+                OutputMode::Exclusive
+            },
+            source,
+            container_bits: selected.get_bitspersample(),
+            shared_mix_rate: mix.as_ref().map(WaveFormat::get_samplespersec),
+            shared_mix_channels: mix.as_ref().map(WaveFormat::get_nchannels),
+            shared_mix_bits: mix.as_ref().map(WaveFormat::get_validbitspersample),
+            shared_mix_float: mix
+                .as_ref()
+                .and_then(|format| format.get_subformat().ok())
+                .map(|kind| matches!(kind, SampleType::Float)),
+            fallback,
+        };
+        Ok(Self {
+            render,
+            clock,
+            client,
+            event,
+            _apartment: apartment,
+            path,
+            frequency,
+            block_align: selected.get_blockalign() as usize,
+            capacity,
+            started: false,
+        })
+    }
+
+    pub fn path(&self) -> &OutputPath {
+        &self.path
+    }
+    pub fn block_align(&self) -> usize {
+        self.block_align
+    }
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn write(&self, data: &[u8]) -> Result<(), OutputError> {
+        Ok(self.render.write_to_device(data, None)?)
+    }
+
+    pub fn start(&mut self) -> Result<(), OutputError> {
+        self.client.start_stream()?;
+        self.started = true;
+        Ok(())
+    }
+
+    pub fn wait(&self, timeout_ms: u32) -> Result<(), OutputError> {
+        Ok(self.event.wait_for_event(timeout_ms)?)
+    }
+
+    pub fn available(&self) -> Result<usize, OutputError> {
+        match self.path.mode {
+            OutputMode::Exclusive => Ok(self.capacity),
+            OutputMode::Shared => Ok(self.client.get_available_space_in_frames()? as usize),
+        }
+    }
+
+    pub fn frames_consumed(&self) -> Result<u64, OutputError> {
+        let (ticks, _) = self.clock.get_position()?;
+        let frames = u128::from(ticks) * u128::from(self.path.source.signal.rate)
+            / u128::from(self.frequency);
+        Ok(frames.min(u128::from(u64::MAX)) as u64)
+    }
+
+    pub fn stop(&mut self) -> Result<(), OutputError> {
+        if self.started {
+            self.client.stop_stream()?;
+            self.started = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RenderStream {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+fn source_wave_format(source: SourceFormat) -> Result<WaveFormat, OutputError> {
+    let (container, valid, kind) = match source.samples {
+        SampleKind::Integer { valid_bits: 16 } => (16, 16, SampleType::Int),
+        SampleKind::Integer { valid_bits: 24 } => (32, 24, SampleType::Int),
+        SampleKind::Integer { valid_bits: 32 } => (32, 32, SampleType::Int),
+        SampleKind::Float { .. } => (32, 32, SampleType::Float),
+        _ => return Err(OutputError::UnsupportedFormat),
+    };
+    let channels = source.signal.channels.count();
+    let mask = source.signal.channels.bits();
+    if !matches!((channels, mask), (1, 1 | 4) | (2, 3)) {
+        return Err(OutputError::UnsupportedFormat);
+    }
+    Ok(WaveFormat::new(
+        container,
+        valid,
+        kind,
+        source.signal.rate as usize,
+        channels,
+        Some(mask),
+    ))
+}
+
+fn open_exclusive(
+    device: &Device,
+    format: &WaveFormat,
+) -> Result<(AudioClient, WaveFormat), OutputError> {
+    let mut client = device.get_iaudioclient()?;
+    let selected = match client.is_supported(format, ShareMode::Exclusive) {
+        Ok(_) => format.clone(),
+        Err(error) => {
+            let reason = OutputError::from(error);
+            if reason != OutputError::UnsupportedFormat
+                || !matches!(
+                    (format.get_nchannels(), format.get_dwchannelmask()),
+                    (1, 4) | (2, 3)
+                )
+            {
+                return Err(reason);
+            }
+            let basic = format.to_waveformatex()?;
+            client.is_supported(&basic, ShareMode::Exclusive)?;
+            basic
+        }
+    };
+    let (default_period, _) = client.get_device_period()?;
+    let period = client.calculate_aligned_period_near(default_period, Some(128), &selected)?;
+    let init = |client: &mut AudioClient, period_hns| {
+        client.initialize_client(
+            &selected,
+            Direction::Render,
+            StreamMode::EventsExclusive { period_hns },
+            None,
+        )
+    };
+    match init(&mut client, period) {
+        Err(WasapiError::Windows(error)) if error.code().0 as u32 == BUFFER_SIZE_NOT_ALIGNED => {
+            let period = wasapi::calculate_period_100ns(
+                i64::from(client.get_buffer_size()?),
+                i64::from(selected.get_samplespersec()),
+            );
+            drop(client);
+            client = device.get_iaudioclient()?;
+            init(&mut client, period)?;
+        }
+        result => result?,
+    }
+    Ok((client, selected))
+}

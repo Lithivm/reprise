@@ -3144,7 +3144,8 @@ impl RepriseApp {
                 cx,
                 move |this, _, cx| this.toggle_track_expand(track_id, cx),
             );
-            let row = div()
+            #[allow(unused_mut)]
+            let mut row = div()
                 .id(("lib-track", track_id as u64))
                 .flex()
                 .items_center()
@@ -3180,6 +3181,21 @@ impl RepriseApp {
                         .child(fmt_duration(track.duration_ms.unwrap_or(0))),
                 )
                 .child(toggle);
+            #[cfg(windows)]
+            {
+                let path = track.path.clone();
+                let title = track.title.clone();
+                row = row.child(widgets::text_button(
+                    ("lib-track-play", track_id as u64),
+                    None,
+                    self.t("player_play"),
+                    pal,
+                    widgets::ButtonKind::Secondary,
+                    false,
+                    cx,
+                    move |this, _, cx| this.play_library_track(&path, &title, cx),
+                ));
+            }
             rows = rows.child(row);
             if expanded {
                 rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref(), cx));

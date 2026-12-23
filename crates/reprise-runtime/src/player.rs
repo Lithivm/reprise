@@ -1,5 +1,18 @@
 //! Streaming PCM decoding for local playback.
 
+#[cfg(windows)]
+mod output;
+#[cfg(windows)]
+pub use output::{list_endpoints, Endpoint, OutputError, OutputMode, OutputPath, RenderStream};
+#[cfg(windows)]
+mod playback;
+#[cfg(windows)]
+pub use playback::{Playback, PlaybackSnapshot};
+#[cfg(windows)]
+mod controls;
+#[cfg(windows)]
+pub use controls::Player;
+
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -168,6 +181,10 @@ impl TrackDecoder {
 
     pub fn source_format(&self) -> SourceFormat {
         self.source
+    }
+
+    pub fn frame_count(&self) -> Option<u64> {
+        self.frame_count
     }
 
     pub fn read_block(&mut self) -> Result<Option<PcmBlock>> {
