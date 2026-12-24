@@ -1,13 +1,20 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    time::Instant,
 };
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use reprise_runtime::bg_isolation::{IsolationParams, render_isolation};
+use reprise_runtime::cover_visual::{
+    CoverPalette, CoverVisual, CoverVisualCache, CacheLookup, PALETTE_TRANSITION_MS, mix_palette,
+};
+use reprise_runtime::lyrics::Lyrics;
 use reprise_runtime::player::{
-    Endpoint, OutputError, OutputMode, OutputReason, Player, QueueTrack, RepeatMode, list_endpoints,
+    Endpoint, OutputError, OutputPreference, PlaybackSnapshot, Player, QueueTrack, RepeatMode,
+    list_endpoints,
 };
 
 use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
@@ -18,6 +25,52 @@ type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
 pub struct PlayerTrackInfo {
     pub subtitle: String,
     pub cover: Option<Arc<Image>>,
+    pub cover_path: Option<String>,
+}
+
+const FS_LINE_HEIGHT: f32 = 84.0;
+const FS_BG_FADE_SECS: f32 = 0.9;
+
+pub(crate) struct FullscreenCoverVisual {
+    palette: CoverPalette,
+    fields: [Arc<RenderImage>; 2],
+}
+
+impl FullscreenCoverVisual {
+    fn from_path(key: &str) -> Option<Self> {
+        let palette = CoverVisual::from_path(Path::new(key))?.palette;
+        let params = IsolationParams::from_seed(fs_seed_from_key(key));
+        let render_field = |time| {
+            let mut pixels =
+                render_isolation(256, 144, time, &palette.colors, &params, 0.0, false, true);
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let buffer = image::RgbaImage::from_raw(256, 144, pixels)?;
+            Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+        };
+        let fields = [render_field(0.0)?, render_field(4.0)?];
+        Some(Self { palette, fields })
+    }
+}
+
+#[derive(Default)]
+struct Spring {
+    value: f32,
+    velocity: f32,
+}
+
+impl Spring {
+    fn update(&mut self, dt: f32, target: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let stiffness = 150.0_f32;
+        let damping = 22.0_f32;
+        let accel = (target - self.value) * stiffness - self.velocity * damping;
+        self.velocity += accel * dt;
+        self.value += self.velocity * dt;
+    }
 }
 
 #[derive(Default)]
@@ -27,10 +80,42 @@ pub struct PlayerUi {
     endpoints: Vec<Endpoint>,
     scanning: Option<mpsc::Receiver<Endpoints>>,
     error: Option<String>,
-    initial_track: Option<(Arc<[QueueTrack]>, usize)>,
     queue_open: bool,
+    queue_scroll: ScrollHandle,
+    queue_scroll_selected: Option<usize>,
     last_audible_volume: Option<u8>,
     volume_drag_start: Option<u8>,
+    fullscreen: bool,
+    fs_lyrics_hidden: bool,
+    fs_opened: Option<Instant>,
+    fs_track: Option<PathBuf>,
+    fs_lyrics: Option<Lyrics>,
+    fs_spring: Spring,
+    fs_last_tick: Option<Instant>,
+    fs_bg_key: Option<String>,
+    fs_bg_pending: HashSet<String>,
+    fs_bg_cache: CoverVisualCache<FullscreenCoverVisual>,
+    fs_bg_current: Option<Arc<FullscreenCoverVisual>>,
+    fs_bg_previous: Option<Arc<FullscreenCoverVisual>>,
+    fs_bg_retired: Vec<Arc<FullscreenCoverVisual>>,
+    fs_bg_palette: CoverPalette,
+    fs_palette_from: CoverPalette,
+    fs_palette_changed: Option<Instant>,
+    fs_bg_changed: Option<Instant>,
+    fs_anim_elapsed: f32,
+    fs_anim_last: Option<Instant>,
+    fs_energy: f32,
+    fs_energy_last: Option<Instant>,
+    fs_progress_drag: Option<f32>,
+    fs_seek_preview: Option<(u64, u64, u32, f32)>,
+    fs_manual_scroll: Option<f32>,
+    fs_manual_until: Option<Instant>,
+    fs_active_line: Option<usize>,
+    fs_active_since: Option<Instant>,
+    fs_line_alphas: Vec<f32>,
+    fs_line_focus: Vec<f32>,
+    fs_rows_cache: Option<(Option<PathBuf>, usize, String, Vec<LyricVisualRow>)>,
+    fs_pane_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 
 impl RepriseApp {
@@ -46,6 +131,17 @@ impl RepriseApp {
         cx.notify();
     }
 
+    pub fn play_next_library_track(
+        &mut self,
+        track: QueueTrack,
+        info: PlayerTrackInfo,
+        cx: &mut Context<Self>,
+    ) {
+        self.player.track_info.insert(track.path.clone(), info);
+        self.player.player.enqueue_next(track);
+        cx.notify();
+    }
+
     pub fn play_library_track(
         &mut self,
         tracks: &[(QueueTrack, PlayerTrackInfo)],
@@ -58,16 +154,992 @@ impl RepriseApp {
             .collect();
         let queue = tracks.iter().map(|(track, _)| track.clone()).collect();
         self.player.error = None;
-        if self.settings.playback_endpoint_id.is_empty() {
-            self.player.initial_track = Some((queue, index));
-            self.scan_player_endpoints();
-        } else {
-            self.player.player.play(queue, index);
-        }
+        self.player.player.play(queue, index);
         cx.notify();
     }
 
-    fn scan_player_endpoints(&mut self) {
+    pub fn player_fullscreen_open(&self) -> bool {
+        self.player.fullscreen
+    }
+
+    pub fn player_fullscreen_needs_frame(&self) -> bool {
+        if !self.player.fullscreen {
+            return false;
+        }
+        if self.player.player.busy() {
+            return true;
+        }
+        if self.player.fs_energy > 0.002 {
+            return true;
+        }
+        if self
+            .player
+            .fs_manual_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return true;
+        }
+        if self.player.fs_spring.velocity.abs() > 0.5 {
+            return true;
+        }
+        if self
+            .player
+            .fs_bg_changed
+            .is_some_and(|changed| changed.elapsed().as_secs_f32() < FS_BG_FADE_SECS + 0.05)
+        {
+            return true;
+        }
+        if self
+            .player
+            .fs_palette_changed
+            .is_some_and(|changed| {
+                changed.elapsed().as_secs_f32() * 1000.0 < PALETTE_TRANSITION_MS + 50.0
+            })
+        {
+            return true;
+        }
+        if self
+            .player
+            .fs_active_since
+            .is_some_and(|since| since.elapsed().as_secs_f32() < 0.3)
+        {
+            return true;
+        }
+        self.player
+            .fs_opened
+            .is_some_and(|opened| opened.elapsed().as_secs_f32() < 0.3)
+    }
+
+    fn adjust_lyrics_offset(&mut self, delta: i64, cx: &mut Context<Self>) {
+        self.settings.lyrics_offset_ms =
+            (self.settings.lyrics_offset_ms + delta).clamp(-5000, 5000);
+        self.editing.lyrics_offset_ms = self.settings.lyrics_offset_ms;
+        let _ = self.settings.save(Path::new(CONFIG_PATH));
+        cx.notify();
+    }
+
+    fn open_fullscreen_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.player.fullscreen = true;
+        self.player.fs_track = None;
+        self.player.fs_manual_scroll = None;
+        self.player.fs_manual_until = None;
+        self.player.fs_active_line = None;
+        self.player.fs_active_since = None;
+        self.player.fs_opened = Some(Instant::now());
+        self.player.fs_last_tick = Some(Instant::now());
+        self.player.fs_anim_elapsed = 0.0;
+        self.player.fs_anim_last = Some(Instant::now());
+        self.player.fs_energy = 0.0;
+        self.player.fs_energy_last = None;
+        self.modal_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_fullscreen_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.player.fullscreen = false;
+        self.player.fs_progress_drag = None;
+        self.player.fs_seek_preview = None;
+        self.player.fs_manual_scroll = None;
+        self.player.fs_manual_until = None;
+        self.player.fs_anim_last = None;
+        window.blur(cx);
+        cx.notify();
+    }
+
+    pub fn fs_bg_pending(&self) -> bool {
+        !self.player.fs_bg_pending.is_empty()
+    }
+
+    pub fn fs_cover_visual_ready(
+        &mut self,
+        key: String,
+        visual: Option<Arc<FullscreenCoverVisual>>,
+    ) {
+        self.player.fs_bg_pending.remove(&key);
+        self.player.fs_bg_cache.insert(key.clone(), visual.clone());
+        if self.player.fs_bg_key.as_deref() == Some(key.as_str()) {
+            self.fs_set_visual(visual, Instant::now());
+        }
+    }
+
+    fn fs_displayed_palette(&self, now: Instant) -> CoverPalette {
+        let target = &self.player.fs_bg_palette;
+        let Some(changed) = self.player.fs_palette_changed else {
+            return target.clone();
+        };
+        let progress = (now.duration_since(changed).as_secs_f32() * 1000.0
+            / PALETTE_TRANSITION_MS)
+            .clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            return target.clone();
+        }
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        mix_palette(&self.player.fs_palette_from, target, eased)
+    }
+
+    fn fs_set_visual(&mut self, visual: Option<Arc<FullscreenCoverVisual>>, now: Instant) {
+        let current = self.fs_displayed_palette(now);
+        self.player.fs_palette_from = current;
+        self.player.fs_palette_changed = Some(now);
+        self.player.fs_bg_palette = visual
+            .as_ref()
+            .map(|visual| visual.palette.clone())
+            .unwrap_or_default();
+        if let Some(previous) = self.player.fs_bg_previous.take() {
+            self.player.fs_bg_retired.push(previous);
+        }
+        self.player.fs_bg_previous = std::mem::replace(&mut self.player.fs_bg_current, visual);
+        self.player.fs_bg_changed = Some(now);
+    }
+
+    fn fs_request_visual(&mut self, key: String) {
+        if !self.player.fs_bg_pending.insert(key.clone()) {
+            return;
+        }
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let visual = FullscreenCoverVisual::from_path(&key).map(Arc::new);
+            let _ = tx.send(crate::UiEvent::FsCoverVisualReady { key, visual });
+        });
+    }
+
+    fn sync_fullscreen(&mut self) {
+        let current = self.player.player.current().cloned();
+        let info = current
+            .as_ref()
+            .and_then(|track| self.player.track_info.get(&track.path).cloned());
+        if let Some(track) = &current {
+            if self.player.fs_track.as_ref() != Some(&track.path) {
+                self.player.fs_track = Some(track.path.clone());
+                self.player.fs_progress_drag = None;
+                self.player.fs_seek_preview = None;
+                self.player.fs_manual_scroll = None;
+                self.player.fs_manual_until = None;
+                self.player.fs_active_line = None;
+                self.player.fs_active_since = None;
+                self.player.fs_line_alphas.clear();
+                self.player.fs_line_focus.clear();
+                self.player.fs_rows_cache = None;
+                let artist = info
+                    .as_ref()
+                    .and_then(|info| info.subtitle.split(" — ").next())
+                    .unwrap_or("");
+                self.player.fs_lyrics =
+                    reprise_runtime::lyrics::load_for_track(&track.path, &track.title, artist);
+                self.player.fs_spring = Spring::default();
+                let key = info.as_ref().and_then(|info| info.cover_path.clone());
+                if self.player.fs_bg_key != key {
+                    self.player.fs_bg_key = key.clone();
+                    let now = Instant::now();
+                    match key {
+                        None => self.fs_set_visual(None, now),
+                        Some(key) => {
+                            match self.player.fs_bg_cache.get(&key) {
+                                CacheLookup::Hit(visual) => self.fs_set_visual(visual, now),
+                                CacheLookup::Miss => self.fs_request_visual(key),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn view_fullscreen_player(
+        &mut self,
+        viewport_width: f32,
+        viewport_height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !self.player.fullscreen
+            || self.player.fs_bg_changed.is_some_and(|changed| {
+                changed.elapsed().as_secs_f32() >= FS_BG_FADE_SECS
+            })
+        {
+            if let Some(previous) = self.player.fs_bg_previous.take() {
+                self.player.fs_bg_retired.push(previous);
+            }
+        }
+        for visual in self.player.fs_bg_retired.drain(..) {
+            let is_visible = [
+                self.player.fs_bg_current.as_ref(),
+                self.player.fs_bg_previous.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|active| Arc::ptr_eq(active, &visual));
+            if !is_visible {
+                for field in &visual.fields {
+                    let _ = window.drop_image(Arc::clone(field));
+                }
+            }
+        }
+        if !self.player.fullscreen {
+            return None;
+        }
+        self.sync_fullscreen();
+        let pal = self.pal();
+        let snapshot = self.player.player.snapshot();
+        let current = self.player.player.current().cloned();
+        let info = current
+            .as_ref()
+            .and_then(|track| self.player.track_info.get(&track.path).cloned());
+        let title = current.as_ref().map_or_else(
+            || self.t("player_idle").to_owned(),
+            |track| track.title.clone(),
+        );
+        let subtitle = info
+            .as_ref()
+            .map(|info| info.subtitle.clone())
+            .unwrap_or_default();
+        let cover = info.as_ref().and_then(|info| info.cover.clone());
+        if self.player.fs_seek_preview.is_some_and(|(generation, _, _, _)| {
+            !self.player.player.busy()
+                || snapshot.error.is_some()
+                || (snapshot.generation != generation && snapshot.duration.is_some())
+        }) {
+            self.player.fs_seek_preview = None;
+        }
+        let seek_preview = self.player.fs_seek_preview;
+        let duration = seek_preview
+            .map(|(_, duration, _, _)| duration)
+            .or(snapshot.duration)
+            .filter(|duration| *duration > 0);
+        let progress = duration.map_or(0.0, |duration| {
+            (snapshot.position as f32 / duration as f32).clamp(0.0, 1.0)
+        });
+        let now = Instant::now();
+        let playing = self.player.player.busy();
+        if playing {
+            let dt = self
+                .player
+                .fs_anim_last
+                .map(|last| now.duration_since(last).as_secs_f32().min(0.1))
+                .unwrap_or(0.0);
+            self.player.fs_anim_elapsed += dt;
+            self.player.fs_anim_last = Some(now);
+        } else {
+            self.player.fs_anim_last = None;
+        }
+        let elapsed = self.player.fs_anim_elapsed;
+        let energy_dt = self
+            .player
+            .fs_energy_last
+            .map(|last| now.duration_since(last).as_secs_f32().min(0.25))
+            .unwrap_or(0.0);
+        self.player.fs_energy_last = Some(now);
+        let target_energy = if playing {
+            snapshot.output_energy.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let energy_alpha = 1.0 - (-energy_dt / 0.12).exp();
+        self.player.fs_energy += (target_energy - self.player.fs_energy) * energy_alpha;
+        let energy = self.player.fs_energy.clamp(0.0, 1.0);
+        let palette = self.fs_displayed_palette(now);
+        let colors = palette.colors;
+        let top_color = mix_rgb(colors[0], colors[1], 0.5);
+        let bottom_color = mix_rgb(colors[2], colors[3], 0.5);
+        let mut background = div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgb(pack_rgb(top_color)), 0.0),
+                linear_color_stop(rgb(pack_rgb(bottom_color)), 1.0),
+            ));
+        let fade = self.player.fs_bg_changed.map_or(1.0, |changed| {
+            (now.duration_since(changed).as_secs_f32() / FS_BG_FADE_SECS).min(1.0)
+        });
+        let fade = fade * fade * (3.0 - 2.0 * fade);
+        let previous_opacity = if self.player.fs_bg_current.is_some() {
+            1.0
+        } else {
+            1.0 - fade
+        };
+        for (visual, opacity) in [
+            (self.player.fs_bg_previous.as_ref(), previous_opacity),
+            (self.player.fs_bg_current.as_ref(), fade),
+        ] {
+            let Some(visual) = visual.filter(|_| opacity > 0.0) else {
+                continue;
+            };
+            let blend = 0.5 - 0.5 * (elapsed * 0.29).cos();
+            for (index, field) in visual.fields.iter().enumerate() {
+                let angle = elapsed * (0.22 + index as f32 * 0.04) + index as f32 * 2.4;
+                let zoom = 1.24 + 0.06 * angle.sin() + 0.10 * energy;
+                let left = viewport_width * ((1.0 - zoom) * 0.5 + 0.07 * angle.cos());
+                let top = viewport_height * ((1.0 - zoom) * 0.5 + 0.07 * angle.sin());
+                let layer_opacity = if index == 0 { opacity } else { opacity * blend };
+                background = background.child(
+                    img(Arc::clone(field))
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(viewport_width * zoom))
+                        .h(px(viewport_height * zoom))
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(layer_opacity),
+                );
+            }
+        }
+        let overlay_alpha = (palette.overlay_alpha().clamp(0.0, 1.0) * 255.0).round() as u32;
+        background = background.child(div().absolute().inset_0().bg(rgba(overlay_alpha << 24)));
+        background = background.child(div().absolute().inset_0().bg(linear_gradient(
+            180.0,
+            linear_color_stop(rgba(0x00000000), 0.0),
+            linear_color_stop(rgba(0x0000005a), 1.0),
+        )));
+        background = background.child(div().absolute().inset_0().bg(linear_gradient(
+            0.0,
+            linear_color_stop(rgba(0x00000038), 0.0),
+            linear_color_stop(rgba(0x00000000), 1.0),
+        )));
+
+        let close = div()
+            .id(("fullscreen-close", 0u32))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(36.0))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .hover(move |s| s.opacity(0.7))
+            .child(crate::icons::icon("x-mark", pal.fg, 18.0));
+        let close = widgets::click(
+            widgets::attach_tooltip(close, self.t("close"), pal),
+            cx,
+            |this, window, cx| this.close_fullscreen_player(window, cx),
+        );
+        let busy = self.player.player.busy();
+        let paused = self.player.player.paused();
+        let can_prev = self.player.player.can_step(-1);
+        let can_next = self.player.player.can_step(1);
+        let toggle_icon = if busy { "player-pause" } else { "player-play" };
+        let toggle_label = self.t(if busy {
+            "player_pause"
+        } else {
+            "player_resume"
+        });
+        let control_button = |id: (&'static str, u32),
+                              icon_name: &'static str,
+                              tooltip: String,
+                              size: f32,
+                              icon_size: f32,
+                              disabled: bool,
+                              cx: &mut Context<Self>,
+                              handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let fg = if disabled { 0xffffff66 } else { 0xffffffff };
+            let btn = div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(size))
+                .rounded_full()
+                .border_1()
+                .border_color(rgba(if disabled { 0xffffff22 } else { 0xffffff44 }))
+                .bg(rgba(if disabled { 0xffffff12 } else { 0xffffff22 }))
+                .child(crate::icons::icon(icon_name, fg, icon_size));
+            let btn = widgets::attach_tooltip(btn, tooltip, pal);
+            if disabled {
+                btn
+            } else {
+                widgets::click(
+                    btn.hover(move |style| style.bg(rgba(0xffffff38))),
+                    cx,
+                    handler,
+                )
+            }
+        };
+        let (shuffle_button, repeat_button) = self.playback_mode_buttons(true, cx);
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(shuffle_button)
+            .child(control_button(
+                ("fullscreen-prev", 0u32),
+                "player-previous",
+                self.t("player_previous").to_owned(),
+                38.0,
+                16.0,
+                !can_prev,
+                cx,
+                |this, _, cx| {
+                    this.player.player.step(-1);
+                    cx.notify();
+                },
+            ))
+            .child(control_button(
+                ("fullscreen-toggle", 0u32),
+                toggle_icon,
+                toggle_label.to_owned(),
+                52.0,
+                22.0,
+                !busy && !paused && current.is_none(),
+                cx,
+                |this, _, cx| {
+                    if this.player.player.busy() {
+                        this.player.player.pause();
+                    } else {
+                        this.player.player.resume();
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(control_button(
+                ("fullscreen-next", 0u32),
+                "player-next",
+                self.t("player_next").to_owned(),
+                38.0,
+                16.0,
+                !can_next,
+                cx,
+                |this, _, cx| {
+                    this.player.player.step(1);
+                    cx.notify();
+                },
+            ))
+            .child(repeat_button);
+        let lyrics_available = self
+            .player
+            .fs_lyrics
+            .as_ref()
+            .is_some_and(|lyrics| !lyrics.lines.is_empty());
+        let lyrics_opt = self
+            .player
+            .fs_lyrics
+            .clone()
+            .filter(|_| lyrics_available && !self.player.fs_lyrics_hidden && !self.player.queue_open);
+        let has_lyrics = lyrics_opt.is_some();
+        let has_side_content = has_lyrics || self.player.queue_open;
+        let compact = has_side_content && (viewport_width < 900.0 || viewport_width < viewport_height);
+        let inset = if compact || !has_side_content { 24.0 } else { 48.0 };
+        let top_inset = if compact || !has_side_content { 56.0 } else { inset };
+        let inner_width = viewport_width - inset * 2.0;
+        let inner_height = viewport_height - top_inset - inset;
+        let left_width = (inner_width - 32.0) * 0.45;
+        let offset_height = if self.settings.lyrics_offset_ms != 0 { 20.0 } else { 0.0 };
+        let cover_size = if compact {
+            56.0
+        } else {
+            let available_width = if has_side_content { left_width } else { inner_width };
+            available_width
+                .min(inner_height - 222.0 - offset_height)
+                .clamp(1.0, 460.0)
+        };
+        let shown_progress = self.player.fs_progress_drag
+            .or(seek_preview.map(|(_, _, _, fraction)| fraction))
+            .unwrap_or(progress);
+        let rate = seek_preview
+            .map(|(_, _, rate, _)| rate)
+            .or_else(|| snapshot.output.as_ref().map(|output| output.source.signal.rate))
+            .unwrap_or(44_100)
+            .max(1);
+        let progress_bar = fullscreen_progress_slider(
+            shown_progress,
+            duration,
+            cx,
+            |this, fraction| {
+                this.player.fs_progress_drag = Some(fraction);
+            },
+            move |this, fraction| {
+                if let Some(duration) = duration {
+                    let generation = this.player.player.snapshot().generation;
+                    this.player
+                        .player
+                        .seek((duration as f64 * f64::from(fraction)).round() as u64);
+                    if this.player.player.busy() {
+                        this.player.fs_seek_preview = Some((generation, duration, rate, fraction));
+                    }
+                }
+            },
+        );
+        let base_position_ms = snapshot.position.saturating_mul(1000) / u64::from(rate);
+        let duration_ms = duration.map(|frames| frames.saturating_mul(1000) / u64::from(rate));
+        let displayed_ms = duration_ms
+            .filter(|_| self.player.fs_progress_drag.is_some() || seek_preview.is_some())
+            .map_or(base_position_ms, |total| (total as f64 * f64::from(shown_progress)).round() as u64);
+        let time_labels = div()
+            .w_full()
+            .h(px(16.0))
+            .flex()
+            .justify_between()
+            .text_size(px(12.0))
+            .text_color(rgba(0xffffff99))
+            .child(fmt_player_clock(displayed_ms))
+            .child(duration_ms.map_or_else(
+                || "–:––".to_owned(),
+                |total| format!("−{}", fmt_player_clock(total.saturating_sub(displayed_ms))),
+            ));
+        let control_palette = crate::Palette::for_theme("dark");
+        let view_buttons = div()
+            .flex()
+            .gap_2()
+            .child(player_icon_button(
+                "fullscreen-lyrics-toggle", "document-text", self.t("player_lyrics"),
+                16.0, has_lyrics, !lyrics_available, control_palette, cx,
+                |this, _, cx| {
+                    if this.player.queue_open {
+                        this.player.queue_open = false;
+                        this.player.fs_lyrics_hidden = false;
+                    } else {
+                        this.player.fs_lyrics_hidden = !this.player.fs_lyrics_hidden;
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(player_icon_button(
+                "fullscreen-queue-toggle", "queue-list", self.t("player_queue"),
+                17.0, self.player.queue_open, false, control_palette, cx, Self::toggle_playback_queue,
+            ));
+        let transport = div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(div().w_full().child(progress_bar).child(time_labels))
+            .child(controls)
+            .child(view_buttons)
+            .when(self.settings.lyrics_offset_ms != 0, |el| {
+                el.child(
+                    div()
+                        .h(px(12.0))
+                        .text_size(px(12.0))
+                        .text_color(rgba(0xffffff99))
+                        .child(format!("歌词偏移 {:+.0} ms", self.settings.lyrics_offset_ms)),
+                )
+            });
+        let cover_element = match cover {
+            Some(image) => div()
+                .size(px(cover_size))
+                .flex_shrink_0()
+                .rounded_lg()
+                .overflow_hidden()
+                .shadow_lg()
+                .child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            None => div()
+                .size(px(cover_size))
+                .flex_shrink_0()
+                .rounded_lg()
+                .bg(rgb(pal.card))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::icons::icon("musical-note", pal.muted, cover_size * 0.22)),
+        };
+        let metadata = div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .when(!compact, |el| el.items_center())
+            .child(
+                div()
+                    .max_w_full()
+                    .text_size(px(if compact { 18.0 } else { 22.0 }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xf5f5f7))
+                    .truncate()
+                    .child(title.clone()),
+            )
+            .child(
+                div()
+                    .max_w_full()
+                    .text_size(px(14.0))
+                    .text_color(rgba(0xffffffaa))
+                    .truncate()
+                    .child(subtitle.clone()),
+            );
+
+        let position_ms = (base_position_ms as i64 + self.settings.lyrics_offset_ms).max(0) as u64;
+        let pane_height = if compact {
+            inner_height - 56.0 - 134.0 - offset_height - 32.0
+        } else {
+            inner_height
+        }
+        .max(1.0);
+        let right_width = if compact {
+            inner_width
+        } else {
+            inner_width - left_width - 32.0
+        };
+        let max_chars = (right_width / 18.0).clamp(10.0, 80.0) as usize;
+        let bottom_text = if lyrics_opt.is_some() {
+            let mut bottom_parts = Vec::new();
+            if !title.trim().is_empty() && title != self.t("player_idle") {
+                bottom_parts.push(title.clone());
+            }
+            if !subtitle.trim().is_empty() {
+                bottom_parts.push(subtitle.clone());
+            }
+            bottom_parts.join(" · ")
+        } else {
+            String::new()
+        };
+        let compute_rows = |lyrics: &Option<Lyrics>| {
+            let mut rows = lyrics
+                .as_ref()
+                .map(|lyrics| wrap_lyric_lines(lyrics, max_chars))
+                .unwrap_or_default();
+            if let Some(lyrics) = lyrics {
+                if !bottom_text.is_empty() && !rows.is_empty() {
+                    rows.push(LyricVisualRow {
+                        source: lyrics.lines.len(),
+                        start: 0,
+                        end: bottom_text.len(),
+                        text: bottom_text.clone(),
+                        secondaries: Vec::new(),
+                    });
+                }
+            }
+            rows
+        };
+        let cache_hit = self.player.fs_rows_cache.as_ref().is_some_and(
+            |(track, chars, bottom, _)| {
+                *track == self.player.fs_track && *chars == max_chars && *bottom == bottom_text
+            },
+        );
+        let rows = if cache_hit {
+            self.player
+                .fs_rows_cache
+                .as_ref()
+                .map(|(_, _, _, rows)| rows.clone())
+                .unwrap_or_default()
+        } else {
+            let rows = compute_rows(&lyrics_opt);
+            self.player.fs_rows_cache = Some((
+                self.player.fs_track.clone(),
+                max_chars,
+                bottom_text.clone(),
+                rows.clone(),
+            ));
+            rows
+        };
+        let active_line = lyrics_opt
+            .as_ref()
+            .and_then(|lyrics| lyrics.active_line(position_ms));
+        let display_active = active_line.or_else(|| {
+            lyrics_opt
+                .as_ref()
+                .filter(|lyrics| lyrics.timed && !rows.is_empty())
+                .map(|_| 0)
+        });
+        let interlude = lyrics_opt
+            .as_ref()
+            .and_then(|lyrics| lyrics.interlude_at_with_lead(position_ms, 700));
+        let near_end = duration_ms
+            .is_some_and(|end| end > 0 && position_ms + 2_000 >= end);
+        let highlight = if near_end || interlude.is_some() {
+            None
+        } else {
+            display_active
+        };
+        let now = Instant::now();
+        let dt = self
+            .player
+            .fs_last_tick
+            .map(|last| now.duration_since(last).as_secs_f32())
+            .unwrap_or(0.0)
+            .clamp(0.0, 0.05);
+        self.player.fs_last_tick = Some(now);
+        if self.player.fs_active_line != display_active {
+            self.player.fs_active_line = display_active;
+            self.player.fs_active_since = Some(now);
+        }
+        let focus = if display_active.is_some() && self.player.fs_active_line == display_active {
+            let elapsed = self
+                .player
+                .fs_active_since
+                .map(|since| now.duration_since(since).as_secs_f32())
+                .unwrap_or(0.0);
+            let t = (elapsed / 0.22).clamp(0.0, 1.0);
+            1.0 - (1.0 - t) * (1.0 - t)
+        } else {
+            0.0
+        };
+        let line_count = lyrics_opt.as_ref().map_or(0, |lyrics| lyrics.lines.len());
+        if self.player.fs_line_alphas.len() != line_count {
+            self.player.fs_line_alphas = vec![0.5; line_count];
+        }
+        if self.player.fs_line_focus.len() != line_count {
+            self.player.fs_line_focus = vec![0.0; line_count];
+        }
+        let smoothing = 1.0 - (-dt * 14.0).exp();
+        for (index, alpha) in self.player.fs_line_alphas.iter_mut().enumerate() {
+            let target = if let Some(active) = display_active {
+                if index == active {
+                    1.0
+                } else {
+                    let distance = index.abs_diff(active) as f32;
+                    let future = lyrics_opt
+                        .as_ref()
+                        .and_then(|lyrics| lyrics.lines.get(index))
+                        .and_then(|line| line.start_ms)
+                        .is_some_and(|start| start > position_ms);
+                    if future {
+                        (0.48 - (distance - 1.0) * 0.09).clamp(0.16, 0.48)
+                    } else {
+                        (0.62 - (distance - 1.0) * 0.10).clamp(0.15, 0.62)
+                    }
+                }
+            } else if lyrics_opt.as_ref().is_some_and(|lyrics| !lyrics.timed) {
+                0.85
+            } else {
+                0.35
+            };
+            *alpha += (target - *alpha) * smoothing;
+        }
+        for (index, value) in self.player.fs_line_focus.iter_mut().enumerate() {
+            let target = if display_active == Some(index) { 1.0 } else { 0.0 };
+            *value += (target - *value) * smoothing;
+        }
+        let line_focus = self.player.fs_line_focus.clone();
+        let row_heights = lyric_row_heights(&rows, &line_focus);
+        let row_tops = lyric_row_tops(&row_heights);
+        let first_center = row_tops
+            .first()
+            .zip(row_heights.first())
+            .map(|(top, height)| top + height * 0.5)
+            .unwrap_or(FS_LINE_HEIGHT * 0.5);
+        let last_center = row_tops
+            .last()
+            .zip(row_heights.last())
+            .map(|(top, height)| top + height * 0.5)
+            .unwrap_or(FS_LINE_HEIGHT * 0.5);
+        let min_scroll = first_center - pane_height * 0.5 - 4.0;
+        let max_scroll = (last_center - pane_height * 0.5 + 4.0).max(min_scroll);
+        let target_scroll = if near_end && !rows.is_empty() {
+            last_center - pane_height * 0.5
+        } else if let Some((prev, next, _, _)) = interlude {
+            let prev_last = rows
+                .iter()
+                .rposition(|row| row.source == prev)
+                .map(|index| row_tops[index] + row_heights[index] * 0.5)
+                .unwrap_or(first_center);
+            let next_first = rows
+                .iter()
+                .position(|row| row.source == next)
+                .map(|index| row_tops[index] + row_heights[index] * 0.5)
+                .unwrap_or(prev_last);
+            (prev_last + next_first) * 0.5 - pane_height * 0.5
+        } else if let Some(line) = display_active {
+            let first = rows.iter().position(|row| row.source == line).unwrap_or(0);
+            let last = rows.iter().rposition(|row| row.source == line).unwrap_or(first);
+            let top = row_tops.get(first).copied().unwrap_or(0.0);
+            let bottom = row_tops
+                .get(last)
+                .zip(row_heights.get(last))
+                .map(|(top, height)| top + height)
+                .unwrap_or(top);
+            (top + bottom) * 0.5 - pane_height * 0.5
+        } else {
+            0.0
+        }
+        .clamp(min_scroll, max_scroll);
+        let manual_active = self
+            .player
+            .fs_manual_until
+            .is_some_and(|until| now < until);
+        if manual_active {
+            let value = self.player.fs_manual_scroll.unwrap_or(self.player.fs_spring.value);
+            self.player.fs_spring.value = value;
+            self.player.fs_spring.velocity = 0.0;
+        } else {
+            self.player.fs_manual_scroll = None;
+            self.player.fs_manual_until = None;
+            self.player.fs_spring.update(dt, target_scroll);
+        }
+        let scroll = self.player.fs_spring.value;
+        let line_alphas = self.player.fs_line_alphas.clone();
+        let lyrics_pane = if let Some(lyrics) = lyrics_opt {
+            let bounds = self.player.fs_pane_bounds.clone();
+            let click_rows = rows.clone();
+            let click_focus = line_focus.clone();
+            let click_lyrics = lyrics.clone();
+            let click_bounds = bounds.clone();
+            div()
+                .id("fullscreen-lyrics-pane")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let area = click_bounds.get();
+                        if area.size.height <= px(0.0) {
+                            return;
+                        }
+                        let scroll = this.player.fs_spring.value;
+                        let local_y =
+                            f32::from(event.position.y - area.top()) + scroll;
+                        let heights = lyric_row_heights(&click_rows, &click_focus);
+                        let tops = lyric_row_tops(&heights);
+                        let Some(row_index) = tops
+                            .iter()
+                            .zip(&heights)
+                            .position(|(top, height)| local_y >= *top && local_y < *top + *height)
+                        else {
+                            return;
+                        };
+                        let Some(row) = click_rows.get(row_index) else {
+                            return;
+                        };
+                        let Some(line) = click_lyrics.lines.get(row.source) else {
+                            return;
+                        };
+                        let Some(start_ms) = line.start_ms else {
+                            return;
+                        };
+                        let rate = this
+                            .player
+                            .player
+                            .snapshot()
+                            .output
+                            .as_ref()
+                            .map(|output| output.source.signal.rate)
+                            .unwrap_or(44_100)
+                            .max(1);
+                        let frame = start_ms.saturating_mul(u64::from(rate)) / 1000;
+                        this.player.player.seek(frame);
+                        this.player.fs_manual_scroll = None;
+                        this.player.fs_manual_until = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_scroll(cx.listener(
+                    move |this, event: &gpui::ScrollEvent, _, cx| {
+                        let delta = event.delta.pixel_delta(px(FS_LINE_HEIGHT));
+                        let dy = f32::from(delta.y);
+                        if dy == 0.0 {
+                            return;
+                        }
+                        let current = this
+                            .player
+                            .fs_manual_scroll
+                            .unwrap_or(this.player.fs_spring.value);
+                        let next = (current - dy).clamp(min_scroll, max_scroll);
+                        this.player.fs_manual_scroll = Some(next);
+                        this.player.fs_manual_until =
+                            Some(Instant::now() + std::time::Duration::from_secs(3));
+                        this.player.fs_spring.value = next;
+                        this.player.fs_spring.velocity = 0.0;
+                        cx.stop_propagation();
+                        cx.notify();
+                    },
+                ))
+                .child(lyrics_canvas(
+                    lyrics,
+                    rows,
+                    highlight,
+                    focus,
+                    scroll,
+                    position_ms,
+                    interlude.map(|(_, _, start, end)| (start, end)),
+                    line_alphas,
+                    line_focus,
+                    bounds,
+                ))
+        } else {
+            div()
+                .id("fullscreen-lyrics-none")
+                .relative()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .text_color(rgba(0xffffff88))
+                .child(self.t("player_lyrics_none"))
+        };
+        let side_content = if self.player.queue_open {
+            self.view_playback_queue(cx)
+        } else {
+            div().flex().flex_col().h_full().child(lyrics_pane)
+        };
+        let layout = div()
+            .relative()
+            .size_full()
+            .flex()
+            .px(px(inset))
+            .pt(px(top_inset))
+            .pb(px(inset));
+        let layout = if compact {
+            layout
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap_3()
+                        .child(cover_element)
+                        .child(metadata.flex_1()),
+                )
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(side_content))
+                .child(transport)
+        } else {
+            let info = div()
+                .w(px(if has_side_content { left_width } else { cover_size }))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .child(cover_element)
+                .child(metadata)
+                .child(transport);
+            if has_side_content {
+                layout.items_center().gap_8().child(info).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(side_content),
+                )
+            } else {
+                layout.items_center().justify_center().child(info)
+            }
+        };
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&self.modal_focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_fullscreen_player(window, cx);
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "[" {
+                        this.adjust_lyrics_offset(-50, cx);
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "]" {
+                        this.adjust_lyrics_offset(50, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(background)
+                .child(layout)
+                .child(div().absolute().top(px(18.0)).right(px(22.0)).child(close)),
+        )
+    }
+
+    pub fn scan_player_endpoints(&mut self) {
         if self.player.scanning.is_none() {
             let (tx, rx) = mpsc::sync_channel(1);
             std::thread::spawn(move || {
@@ -87,7 +1159,7 @@ impl RepriseApp {
     fn save_playback_settings(&mut self) {
         self.editing.playback_endpoint_id = self.settings.playback_endpoint_id.clone();
         self.editing.playback_endpoint_name = self.settings.playback_endpoint_name.clone();
-        self.editing.playback_shared = self.settings.playback_shared;
+        self.editing.playback_output = self.settings.playback_output;
         self.editing.playback_volume = self.settings.playback_volume;
         self.player.error = self
             .settings
@@ -105,36 +1177,32 @@ impl RepriseApp {
             };
             if let Some(result) = result {
                 self.player.scanning = None;
-                let track = self.player.initial_track.take();
                 match result {
-                    Ok((endpoints, default)) => {
-                        if self.settings.playback_endpoint_id.is_empty() {
-                            if let Some(endpoint) = endpoints
-                                .iter()
-                                .find(|endpoint| Some(&endpoint.id) == default.as_ref())
-                            {
-                                self.select_playback_endpoint(endpoint.clone());
-                            }
-                        }
+                    Ok((endpoints, _)) => {
                         self.player.endpoints = endpoints;
-                        if let Some((queue, index)) = track {
-                            if self.settings.playback_endpoint_id.is_empty() {
-                                self.player.error = Some(self.t("player_device_missing").into());
-                            } else {
-                                self.player.player.play(queue, index);
-                            }
-                        }
                     }
                     Err(error) => self.player.error = Some(error.to_string()),
                 }
             }
         }
-        self.player.player.update(
+        self.player
+            .player
+            .set_replaygain(self.settings.replaygain_settings());
+        self.player.player.update_output(
             &self.settings.playback_endpoint_id,
-            self.settings.playback_shared,
+            self.settings.playback_output,
             self.settings.playback_volume,
         );
         self.player.scanning.is_some() || self.player.player.busy()
+    }
+
+    pub fn sidebar_player_state(&self) -> (PlaybackSnapshot, Option<String>, bool) {
+        let snapshot = self.player.player.snapshot().clone();
+        let visible = self.player.player.busy()
+            || self.player.player.paused()
+            || snapshot.active;
+        let error = snapshot.error.clone().or_else(|| self.player.error.clone());
+        (snapshot, error, visible)
     }
 
     pub fn view_player(&self, cx: &mut Context<Self>) -> Div {
@@ -143,12 +1211,7 @@ impl RepriseApp {
         let snapshot = player.snapshot();
         let paused = player.paused();
         let busy = player.busy();
-        let current = self
-            .player
-            .initial_track
-            .as_ref()
-            .map(|(tracks, index)| &tracks[*index])
-            .or_else(|| player.current());
+        let current = player.current();
         let info = current.and_then(|track| self.player.track_info.get(&track.path));
         let title =
             current.map_or_else(|| self.t("player_idle").into(), |track| track.title.clone());
@@ -184,16 +1247,62 @@ impl RepriseApp {
         .right_0();
 
         let cover = div()
+            .id("player-cover-fullscreen")
+            .group("player-cover")
+            .relative()
             .size(px(crate::TITLEBAR_HEIGHT))
             .flex_shrink_0()
             .overflow_hidden()
             .bg(rgb(palette.card))
             .flex()
             .items_center()
-            .justify_center();
+            .justify_center()
+            .cursor_pointer();
         let cover = match info.and_then(|info| info.cover.as_ref()) {
             Some(image) => cover.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)),
             None => cover.child(crate::icons::icon("musical-note", palette.muted, 17.0)),
+        };
+        let cover = cover.child(
+            div()
+                .absolute()
+                .inset_0()
+                .invisible()
+                .group_hover("player-cover", |style| style.visible())
+                .bg(rgba(0x00000099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::icons::icon("arrows-pointing-out", 0xffffff, 18.0)),
+        );
+        let cover = widgets::click(cover, cx, |this, window, cx| {
+            this.open_fullscreen_player(window, cx);
+        });
+        let sample_rate = snapshot
+            .output
+            .as_ref()
+            .map(|output| output.source.signal.rate)
+            .unwrap_or(0);
+        let sample_text = if sample_rate > 0 {
+            let khz = sample_rate as f32 / 1000.0;
+            if (khz - khz.round()).abs() < 0.05 {
+                format!("{:.0}kHz", khz)
+            } else {
+                format!("{:.1}kHz", khz)
+            }
+        } else {
+            String::new()
+        };
+        let time_text = if let Some(duration) = snapshot.duration {
+            let rate = sample_rate.max(1);
+            let position_ms = snapshot.position.saturating_mul(1000) / u64::from(rate);
+            let duration_ms = duration.saturating_mul(1000) / u64::from(rate);
+            format!(
+                "{}/{}",
+                fmt_player_time(position_ms),
+                fmt_player_time(duration_ms)
+            )
+        } else {
+            "0m00s/0m00s".to_owned()
         };
         let now_playing = div()
             .flex()
@@ -233,78 +1342,45 @@ impl RepriseApp {
                         )
                     })
                     .child(track_bar),
-            );
-        let button =
-            |id,
-             glyph,
-             label,
-             size,
-             active,
-             disabled,
-             cx: &mut Context<Self>,
-             handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                let color = if active {
-                    palette.focus_accent()
-                } else if disabled {
-                    palette.muted
-                } else {
-                    palette.fg
-                };
-                let button = div()
-                    .id(id)
+            )
+            .child(
+                div()
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .items_end()
                     .justify_center()
-                    .w(px(26.0))
-                    .h(px(30.0))
+                    .gap_1()
                     .flex_shrink_0()
-                    .rounded_sm()
-                    .child(crate::icons::icon(glyph, color, size));
-                let button = widgets::attach_tooltip(button, label, palette);
-                if disabled {
-                    button
-                } else {
-                    widgets::click(
-                        button
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgb(palette.card_hover))),
-                        cx,
-                        handler,
-                    )
-                }
-            };
-        let repeat = player.repeat();
+                    .pr(px(10.0))
+                    .text_size(px(11.0))
+                    .line_height(px(13.0))
+                    .text_color(rgb(palette.muted))
+                    .when(!sample_text.is_empty(), |el| {
+                        el.child(div().child(sample_text.clone()))
+                    })
+                    .child(div().child(time_text.clone())),
+            );
+        let (shuffle_button, repeat_button) = self.playback_mode_buttons(false, cx);
         let transport = div()
             .flex()
             .items_center()
             .flex_shrink_0()
-            .child(button(
-                "player-shuffle",
-                "player-shuffle",
-                self.t("player_shuffle"),
-                15.0,
-                player.shuffle_enabled(),
-                false,
-                cx,
-                |this, _, cx| {
-                    this.player.player.toggle_shuffle();
-                    cx.notify();
-                },
-            ))
-            .child(button(
+            .child(shuffle_button)
+            .child(player_icon_button(
                 "player-prev",
                 "player-previous",
                 self.t("player_previous"),
                 19.0,
                 false,
                 !player.can_step(-1),
+                palette,
                 cx,
                 |this, _, cx| {
                     this.player.player.step(-1);
                     cx.notify();
                 },
             ))
-            .child(button(
+            .child(player_icon_button(
                 "player-toggle",
                 if busy { "player-pause" } else { "player-play" },
                 self.t(if busy {
@@ -315,6 +1391,7 @@ impl RepriseApp {
                 24.0,
                 false,
                 !busy && !paused && player.current().is_none(),
+                palette,
                 cx,
                 |this, _, cx| {
                     if this.player.player.busy() {
@@ -325,40 +1402,21 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(button(
+            .child(player_icon_button(
                 "player-next",
                 "player-next",
                 self.t("player_next"),
                 19.0,
                 false,
                 !player.can_step(1),
+                palette,
                 cx,
                 |this, _, cx| {
                     this.player.player.step(1);
                     cx.notify();
                 },
             ))
-            .child(button(
-                "player-repeat",
-                if repeat == RepeatMode::One {
-                    "player-repeat-one"
-                } else {
-                    "player-repeat"
-                },
-                self.t(match repeat {
-                    RepeatMode::Off => "player_repeat_off",
-                    RepeatMode::All => "player_repeat_all",
-                    RepeatMode::One => "player_repeat_one",
-                }),
-                15.0,
-                repeat != RepeatMode::Off,
-                false,
-                cx,
-                |this, _, cx| {
-                    this.player.player.cycle_repeat();
-                    cx.notify();
-                },
-            ));
+            .child(repeat_button);
         let volume = player_slider(
             "player-volume-slider",
             f32::from(self.settings.playback_volume) / 100.0,
@@ -389,7 +1447,7 @@ impl RepriseApp {
             .child(drag_space())
             .child(now_playing)
             .child(drag_space())
-            .child(button(
+            .child(player_icon_button(
                 "player-mute",
                 match self.settings.playback_volume {
                     0 => "player-volume-muted",
@@ -405,6 +1463,7 @@ impl RepriseApp {
                 20.0,
                 false,
                 false,
+                palette,
                 cx,
                 |this, _, cx| {
                     let volume = if this.settings.playback_volume == 0 {
@@ -419,332 +1478,1416 @@ impl RepriseApp {
             ))
             .child(volume)
             .child(drag_space())
-            .child(button(
+            .child(player_icon_button(
                 "player-queue",
                 "queue-list",
                 self.t("player_queue"),
                 17.0,
                 self.player.queue_open,
                 false,
+                palette,
                 cx,
-                |this, _, cx| {
-                    this.player.queue_open = !this.player.queue_open;
-                    cx.notify();
-                },
+                Self::toggle_playback_queue,
             ))
             .child(drag_space())
     }
 
-    pub fn view_player_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let panel = if self.player.queue_open {
-            self.view_playback_queue(cx)
-        } else {
+    pub fn view_player_panel(
+        &mut self,
+        viewport_width: f32,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !self.player.queue_open || self.player.fullscreen {
             return None;
-        };
-        let palette = self.pal();
+        }
+        let panel_height = (viewport_height * 0.6).clamp(260.0, 560.0);
+        let panel_width = (viewport_height * 0.5)
+            .clamp(260.0, 400.0)
+            .min((viewport_width - 240.0).max(260.0));
+        let body = self.view_playback_queue(cx);
         Some(
             div()
                 .absolute()
                 .top(px(crate::TITLEBAR_HEIGHT + 4.0))
                 .right(px(8.0))
-                .w(px(420.0))
-                .max_w(relative(0.95))
+                .w(px(panel_width))
+                .h(px(panel_height))
                 .occlude()
-                .rounded_md()
+                .rounded_xl()
+                .overflow_hidden()
                 .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.card))
+                .border_color(rgba(0xffffff1f))
+                .bg(rgba(0x141417ee))
                 .shadow_lg()
-                .child(panel),
+                .child(body),
         )
     }
 
-    fn view_playback_queue(&self, cx: &mut Context<Self>) -> Div {
-        let palette = self.pal();
+    fn toggle_playback_queue(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.player.queue_open = !self.player.queue_open;
+        self.player.queue_scroll_selected = None;
+        cx.notify();
+    }
+
+    fn playback_mode_buttons(
+        &self,
+        fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> (Stateful<Div>, Stateful<Div>) {
+        let palette = if fullscreen {
+            crate::Palette {
+                accent: 0xffffff,
+                fg: 0xb8b8b8,
+                ..crate::Palette::for_theme("dark")
+            }
+        } else {
+            self.pal()
+        };
+        let shuffle = self.player.player.shuffle_enabled();
+        let repeat = self.player.player.repeat();
+        (
+            player_icon_button(
+                if fullscreen { "fullscreen-shuffle" } else { "player-shuffle" },
+                "player-shuffle",
+                self.t("player_shuffle"),
+                15.0,
+                shuffle,
+                false,
+                palette,
+                cx,
+                |this, _, cx| {
+                    this.player.player.toggle_shuffle();
+                    cx.notify();
+                },
+            )
+            .when(fullscreen && shuffle, |button| button.bg(rgba(0xffffff33))),
+            player_icon_button(
+                if fullscreen { "fullscreen-repeat" } else { "player-repeat" },
+                if repeat == RepeatMode::One { "player-repeat-one" } else { "player-repeat" },
+                self.t(match repeat {
+                    RepeatMode::Off => "player_repeat_off",
+                    RepeatMode::All => "player_repeat_all",
+                    RepeatMode::One => "player_repeat_one",
+                }),
+                15.0,
+                repeat != RepeatMode::Off,
+                false,
+                palette,
+                cx,
+                |this, _, cx| {
+                    this.player.player.cycle_repeat();
+                    cx.notify();
+                },
+            )
+            .when(fullscreen && repeat != RepeatMode::Off, |button| {
+                button.bg(rgba(0xffffff33))
+            }),
+        )
+    }
+
+    fn view_playback_queue(&mut self, cx: &mut Context<Self>) -> Div {
+        let palette = crate::Palette::for_theme("dark");
         let tracks = self.player.player.queue();
         let selected = self.player.player.selected();
-        let mut rows = widgets::scroll("player-queue-list").max_h(px(180.0));
-        for (index, track) in tracks.iter().enumerate() {
-            let up = widgets::icon_button(
-                ("player-queue-up", index),
-                "chevron-up",
-                self.t("player_queue_up"),
-                palette,
-                false,
-                index == 0,
+        let order = self.player.player.play_order();
+        let shuffle = self.player.player.shuffle_enabled();
+        let selected_display = selected.and_then(|selected| {
+            order
+                .iter()
+                .position(|index| *index == selected)
+        });
+        if self.player.queue_scroll_selected != selected_display {
+            if let Some(index) = selected_display {
+                self.player.queue_scroll.scroll_to_item(index);
+            }
+            self.player.queue_scroll_selected = selected_display;
+        }
+        let mut rows = widgets::scroll("player-queue-list")
+            .track_scroll(&self.player.queue_scroll)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(8.0));
+        for (display_index, &index) in order.iter().enumerate() {
+            let Some(track) = tracks.get(index) else {
+                continue;
+            };
+            let current = selected == Some(index);
+            let info = self.player.track_info.get(&track.path);
+            let subtitle = info.map(|info| info.subtitle.clone()).unwrap_or_default();
+            let cover = match info.and_then(|info| info.cover.clone()) {
+                Some(image) => div()
+                    .size(px(42.0))
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                None => widgets::cover(palette, "musical-note", 42.0),
+            };
+            let group: SharedString = format!("player-queue-row-{display_index}").into();
+            let group_hover = group.clone();
+            let up = widgets::click(
+                div()
+                    .id(("player-queue-up", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .rounded_md()
+                    .hover(move |style| style.bg(rgb(palette.card_hover)))
+                    .child(crate::icons::icon(
+                        "chevron-up",
+                        if index == 0 { palette.muted } else { palette.fg },
+                        14.0,
+                    )),
                 cx,
                 move |this, _, cx| {
-                    this.player
-                        .player
-                        .move_track(index, index.saturating_sub(1));
+                    if index > 0 {
+                        this.player.player.move_track(index, index - 1);
+                    }
                     cx.notify();
                 },
             );
-            let down = widgets::icon_button(
-                ("player-queue-down", index),
-                "chevron-down",
-                self.t("player_queue_down"),
-                palette,
-                false,
-                index + 1 == tracks.len(),
+            let down = widgets::click(
+                div()
+                    .id(("player-queue-down", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .rounded_md()
+                    .hover(move |style| style.bg(rgb(palette.card_hover)))
+                    .child(crate::icons::icon(
+                        "chevron-down",
+                        if index + 1 == tracks.len() {
+                            palette.muted
+                        } else {
+                            palette.fg
+                        },
+                        14.0,
+                    )),
                 cx,
                 move |this, _, cx| {
-                    this.player.player.move_track(index, index + 1);
+                    if index + 1 < this.player.player.queue().len() {
+                        this.player.player.move_track(index, index + 1);
+                    }
                     cx.notify();
                 },
             );
-            let remove = widgets::icon_button(
-                ("player-queue-remove", index),
-                "x-mark",
-                self.t("player_queue_remove"),
-                palette,
-                false,
-                false,
+            let remove = widgets::click(
+                div()
+                    .id(("player-queue-remove", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .rounded_md()
+                    .hover(move |style| style.bg(rgb(palette.card_hover)))
+                    .child(crate::icons::icon("x-mark", palette.muted, 14.0)),
                 cx,
                 move |this, _, cx| {
                     this.player.player.remove(index);
                     cx.notify();
                 },
             );
-            let play = widgets::icon_button(
-                ("player-queue-play", index),
-                "player-play",
-                self.t("player_play"),
-                palette,
-                selected == Some(index),
-                false,
-                cx,
-                move |this, _, cx| {
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .invisible()
+                .group_hover(group_hover, |style| style.visible());
+            if !shuffle {
+                actions = actions.child(up).child(down);
+            }
+            actions = actions.child(remove);
+            let row_group = group.clone();
+            let mut row = div()
+                .id(("player-queue-row", index))
+                .group(row_group)
+                .relative()
+                .w_full()
+                .h(px(56.0))
+                .flex()
+                .items_center()
+                .gap_3()
+                .px(px(8.0))
+                .rounded_md()
+                .cursor_pointer()
+                .when(current, |el| el.bg(rgba(0xffffff12)))
+                .hover(move |style| style.bg(rgb(palette.card_hover)))
+                .child(
+                    div().relative().child(cover).when(current, |el| {
+                        el.child(div()
+                            .absolute().inset_0().rounded_md()
+                            .bg(rgba(0x00000066))
+                            .flex().items_center().justify_center()
+                            .child(crate::icons::icon("player-play", 0xffffffff, 15.0)))
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if current {
+                                    palette.accent_text
+                                } else {
+                                    palette.fg
+                                }))
+                                .child(track.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.0))
+                                .text_color(rgb(palette.muted))
+                                .child(subtitle),
+                        ),
+                )
+                .child(actions);
+            row = row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
                     this.activate_queue_track(index);
                     cx.notify();
-                },
-            );
-            rows = rows.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px(px(4.0))
-                    .when(selected == Some(index), |el| {
-                        el.bg(rgb(palette.accent_soft))
-                    })
-                    .child(play)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(track.title.clone()),
-                    )
-                    .child(up)
-                    .child(down)
-                    .child(remove),
-            );
+                }
+            }));
+            rows = rows.child(row);
         }
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .px(px(14.0))
-            .py(px(7.0))
-            .when(tracks.is_empty(), |el| {
-                el.child(div().text_sm().child(self.t("player_queue_empty")))
-            })
-            .child(rows)
-    }
-
-    fn activate_queue_track(&mut self, index: usize) {
-        if self.settings.playback_endpoint_id.is_empty() {
-            self.player.initial_track = Some((self.player.player.queue().to_vec().into(), index));
-            self.scan_player_endpoints();
-        } else {
-            self.player.player.select(index);
-        }
-    }
-
-    pub fn view_playback_settings(&self, cx: &mut Context<Self>) -> Div {
-        let palette = self.pal();
-        let paused = self.player.player.paused();
-        let busy = self.player.player.busy();
-        let snapshot = self.player.player.snapshot();
-        let path = snapshot.output.as_ref();
-        let rate = path.map(|path| path.source.signal.rate).unwrap_or(0);
-        let diagnostics = path.map(|path| {
-            let mode = match path.mode {
-                OutputMode::Exclusive => self.t("player_exclusive"),
-                OutputMode::Shared => self.t("player_shared"),
-            };
-            let mut format = format!("{mode} · {rate} Hz");
-            if let Some(mix_rate) = path.shared_mix_rate.filter(|mix_rate| *mix_rate != rate) {
-                format.push_str(&format!(" → {mix_rate} Hz"));
-            }
-            if let Some(reason) = path.fallback {
-                format.push_str(&format!(" · {reason}"));
-            }
-            if snapshot.active && path.bit_perfect(snapshot.volume) {
-                format.push_str(" · bit-perfect");
-            }
-            for reason in path.reasons(snapshot.volume) {
-                let key = match reason {
-                    OutputReason::SharedMode => continue,
-                    OutputReason::LossySource => "player_lossy",
-                    OutputReason::VolumeApplied => "player_volume_applied",
-                    OutputReason::Resampled => "player_resampled",
-                    OutputReason::SampleFormatConverted => "player_sample_converted",
-                    OutputReason::BitDepthConverted => "player_bits_converted",
-                    OutputReason::ChannelMapped => "player_channels_mapped",
-                };
-                format.push_str(" · ");
-                format.push_str(self.t(key));
-            }
-            format
-        });
-        let button =
-            |id,
-             label: SharedString,
-             disabled,
-             cx: &mut Context<Self>,
-             handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                widgets::text_button(
-                    id,
-                    None,
-                    label,
-                    palette,
-                    widgets::ButtonKind::Secondary,
-                    disabled,
-                    cx,
-                    handler,
-                )
-            };
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(button(
-                "player-stop",
-                self.t("player_stop").into(),
-                !busy && !paused,
-                cx,
-                |this, _, cx| {
-                    this.player.player.stop();
-                    cx.notify();
-                },
-            ))
-            .child(button(
-                "player-back",
-                "−5 s".into(),
-                rate == 0 || (!busy && !paused),
-                cx,
-                |this, _, cx| {
-                    let snapshot = this.player.player.snapshot();
-                    if let Some(output) = &snapshot.output {
-                        this.player.player.seek(
-                            snapshot
-                                .position
-                                .saturating_sub(u64::from(output.source.signal.rate) * 5),
-                        );
-                    }
-                    cx.notify();
-                },
-            ))
-            .child(button(
-                "player-forward",
-                "+5 s".into(),
-                rate == 0 || (!busy && !paused),
-                cx,
-                |this, _, cx| {
-                    let snapshot = this.player.player.snapshot();
-                    if let Some(output) = &snapshot.output {
-                        this.player.player.seek(
-                            snapshot
-                                .position
-                                .saturating_add(u64::from(output.source.signal.rate) * 5),
-                        );
-                    }
-                    cx.notify();
-                },
-            ))
-            .child(button(
-                "player-devices",
-                self.t("player_devices").into(),
-                self.player.scanning.is_some(),
-                cx,
-                |this, _, cx| {
-                    this.scan_player_endpoints();
-                    cx.notify();
-                },
-            ))
-            .child(button(
-                "player-shared",
-                self.t(if self.settings.playback_shared {
-                    "player_shared_allowed"
-                } else {
-                    "player_exclusive_only"
-                })
-                .into(),
-                false,
-                cx,
-                |this, _, cx| {
-                    this.settings.playback_shared = !this.settings.playback_shared;
-                    this.save_playback_settings();
-                    cx.notify();
-                },
-            ));
-        let mut endpoints = div().flex().flex_wrap().gap_2();
-        for endpoint in &self.player.endpoints {
-            let endpoint = endpoint.clone();
-            endpoints = endpoints.child(widgets::text_button(
-                SharedString::from(format!("player-device-{}", endpoint.id)),
-                None,
-                endpoint.name.clone(),
-                palette,
-                if endpoint.id == self.settings.playback_endpoint_id {
-                    widgets::ButtonKind::Primary
-                } else {
-                    widgets::ButtonKind::Secondary
-                },
-                false,
-                cx,
-                move |this, _, cx| {
-                    this.select_playback_endpoint(endpoint.clone());
-                    cx.notify();
-                },
-            ));
-        }
-        let mut footer = widgets::panel(palette)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .flex_shrink_0()
-            .p(px(16.0))
+            .w_full()
+            .h_full()
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .flex_shrink_0()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .text_size(px(20.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("player_details")),
+                            .text_color(rgb(0xf5f5f7))
+                            .child(self.t("player_queue")),
                     )
-                    .child(self.settings.playback_endpoint_name.clone()),
-            );
-        if let Some(diagnostics) = diagnostics {
-            footer = footer.child(format!(
-                "{diagnostics} · {} {}",
-                self.t("player_underruns"),
-                snapshot.underruns
-            ));
-        }
-        if let Some(error) = self.player.error.as_ref().or(snapshot.error.as_ref()) {
-            footer = footer.child(div().text_sm().child(error.clone()));
-        }
-        footer.child(controls).child(endpoints)
+                    .child(
+                        player_icon_button(
+                            "player-queue-close", "x-mark", self.t("close"),
+                            16.0, false, false, palette, cx, Self::toggle_playback_queue,
+                        ),
+                    ),
+            )
+            .when(tracks.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(self.t("player_queue_empty")),
+                )
+            })
+            .when(!tracks.is_empty(), |el| el.child(rows))
     }
+
+    fn activate_queue_track(&mut self, index: usize) {
+        self.player.player.select(index);
+    }
+
+    pub fn view_playback_settings(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.pal();
+        let selected_id = &self.settings.playback_endpoint_id;
+        let label = |mode: OutputPreference, name: &str| {
+            let mode_label = self.t(match mode {
+                OutputPreference::Exclusive => "player_wasapi_exclusive",
+                OutputPreference::Shared => "player_wasapi_shared",
+                OutputPreference::ExclusiveWithFallback => "player_wasapi_auto",
+            });
+            format!("{mode_label}: {name}")
+        };
+        let mut options = vec![(
+            "shared:".to_owned(),
+            label(OutputPreference::Shared, self.t("player_system_default")),
+        )];
+        let mut current = if selected_id.is_empty() && self.settings.playback_output == OutputPreference::Shared {
+            "shared:".to_owned()
+        } else {
+            label(
+                self.settings.playback_output,
+                if selected_id.is_empty() {
+                    self.t("player_system_default")
+                } else {
+                    &self.settings.playback_endpoint_name
+                },
+            )
+        };
+        for endpoint in &self.player.endpoints {
+            for (key, mode) in [
+                ("exclusive", OutputPreference::Exclusive),
+                ("shared", OutputPreference::Shared),
+            ] {
+                let key = format!("{key}:{}", endpoint.id);
+                if &endpoint.id == selected_id && mode == self.settings.playback_output {
+                    current.clone_from(&key);
+                }
+                options.push((key, label(mode, &endpoint.name)));
+            }
+        }
+
+        let mut panel = widgets::panel(palette)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(16.0))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.t("player_devices")),
+            );
+        if self.player.endpoints.is_empty() {
+            let status = self.t(if self.player.scanning.is_some() {
+                "player_scanning_outputs"
+            } else {
+                "player_device_missing"
+            });
+            panel = panel.child(div().text_sm().text_color(rgb(palette.muted)).child(status));
+        }
+        panel = panel.child(widgets::dropdown_owned(
+                cx,
+                palette,
+                "playback-output",
+                &current,
+                options,
+                |this, _, key| {
+                    let Some((mode, endpoint_id)) = key.split_once(':') else {
+                        return;
+                    };
+                    let mode = match mode {
+                        "exclusive" => OutputPreference::Exclusive,
+                        "shared" => OutputPreference::Shared,
+                        _ => return,
+                    };
+                    if endpoint_id.is_empty() && mode == OutputPreference::Shared {
+                        this.settings.playback_output = mode;
+                        this.select_playback_endpoint(Endpoint {
+                            id: String::new(),
+                            name: String::new(),
+                        });
+                        return;
+                    }
+                    if let Some(endpoint) = this
+                        .player
+                        .endpoints
+                        .iter()
+                        .find(|endpoint| endpoint.id == endpoint_id)
+                        .cloned()
+                    {
+                        this.settings.playback_output = mode;
+                        this.select_playback_endpoint(endpoint);
+                    }
+                },
+        ));
+        if let Some(error) =
+            self.player
+                .error
+                .as_ref()
+                .or(self.player.player.snapshot().error.as_ref())
+        {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.danger))
+                    .child(error.clone()),
+            );
+        }
+        panel
+    }
+}
+
+#[derive(Clone)]
+struct LyricSecondaryRow {
+    text: String,
+    size: f32,
+}
+
+impl LyricSecondaryRow {
+    fn advance(&self) -> f32 {
+        if self.size >= 15.0 { 20.0 } else { 18.0 }
+    }
+}
+
+#[derive(Clone)]
+struct LyricVisualRow {
+    source: usize,
+    start: usize,
+    end: usize,
+    text: String,
+    secondaries: Vec<LyricSecondaryRow>,
+}
+
+fn wrap_plain_text(text: &str, max_chars: usize) -> Vec<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let max_chars = max_chars.max(4);
+    let total_chars = text.chars().count();
+    if total_chars <= max_chars {
+        return vec![text.to_owned()];
+    }
+    let row_count = (total_chars + max_chars - 1) / max_chars;
+    let target = ((total_chars as f32) / row_count as f32).ceil() as usize;
+    let mut rows = Vec::with_capacity(row_count);
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        let chars = remaining.chars().count();
+        if chars <= target {
+            let piece = remaining.trim();
+            if !piece.is_empty() {
+                rows.push(piece.to_owned());
+            }
+            break;
+        }
+        let mut cut = 0usize;
+        let mut count = 0usize;
+        let mut last_space = None;
+        for (offset, ch) in remaining.char_indices() {
+            if count >= target {
+                break;
+            }
+            cut = offset + ch.len_utf8();
+            count += 1;
+            if ch.is_whitespace() {
+                last_space = Some(cut);
+            }
+        }
+        if let Some(space) = last_space {
+            if space > 0 && space < remaining.len() {
+                cut = space;
+            }
+        }
+        let piece = remaining[..cut].trim();
+        if !piece.is_empty() {
+            rows.push(piece.to_owned());
+        }
+        remaining = remaining[cut..].trim_start();
+    }
+    rows
+}
+
+fn attach_secondaries(
+    rows: &mut Vec<LyricVisualRow>,
+    source: usize,
+    line: &reprise_runtime::lyrics::LyricLine,
+    max_chars: usize,
+) {
+    let Some(last) = rows.last_mut() else {
+        return;
+    };
+    if last.source != source {
+        return;
+    }
+    let translation_chars = ((max_chars as f32) * 18.0 / 15.0).floor() as usize;
+    for text in wrap_plain_text(&line.translation, translation_chars) {
+        last.secondaries.push(LyricSecondaryRow { text, size: 15.0 });
+    }
+    let transliteration_chars = ((max_chars as f32) * 18.0 / 13.0).floor() as usize;
+    for text in wrap_plain_text(&line.transliteration, transliteration_chars) {
+        last.secondaries.push(LyricSecondaryRow { text, size: 13.0 });
+    }
+}
+
+fn row_secondaries_height(secondaries: &[LyricSecondaryRow]) -> f32 {
+    if secondaries.is_empty() {
+        return 0.0;
+    }
+    44.0 + secondaries.iter().map(LyricSecondaryRow::advance).sum::<f32>() + 4.0
+}
+
+fn lyric_row_heights(
+    rows: &[LyricVisualRow],
+    line_focus: &[f32],
+) -> Vec<f32> {
+    let mut heights = Vec::with_capacity(rows.len());
+    for row in rows {
+        let focus = line_focus.get(row.source).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let extra = if row.secondaries.is_empty() || focus <= 0.0 {
+            0.0
+        } else {
+            (row_secondaries_height(&row.secondaries) - FS_LINE_HEIGHT).max(0.0) * focus
+        };
+        heights.push(FS_LINE_HEIGHT + extra);
+    }
+    heights
+}
+
+fn lyric_row_tops(heights: &[f32]) -> Vec<f32> {
+    let mut tops = Vec::with_capacity(heights.len());
+    let mut y = 0.0;
+    for height in heights {
+        tops.push(y);
+        y += *height;
+    }
+    tops
+}
+
+fn push_trimmed_row(
+    rows: &mut Vec<LyricVisualRow>,
+    source: usize,
+    text: &str,
+    mut start: usize,
+    mut end: usize,
+) {
+    while start < end {
+        let Some(ch) = text[start..].chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            start += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    while end > start {
+        let Some(ch) = text[..end].chars().next_back() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if start >= end {
+        if !rows.last().is_some_and(|row| row.source == source) {
+            rows.push(LyricVisualRow {
+                source,
+                start,
+                end: start,
+                text: String::new(),
+                secondaries: Vec::new(),
+            });
+        }
+        return;
+    }
+    rows.push(LyricVisualRow {
+        source,
+        start,
+        end,
+        text: text[start..end].to_owned(),
+        secondaries: Vec::new(),
+    });
+}
+
+fn wrap_lyric_lines(lyrics: &Lyrics, max_chars: usize) -> Vec<LyricVisualRow> {
+    let max_chars = max_chars.max(4);
+    let mut rows = Vec::new();
+    let push_row = |rows: &mut Vec<LyricVisualRow>, source, start, end, text: &str| {
+        rows.push(LyricVisualRow {
+            source,
+            start,
+            end,
+            text: text.to_owned(),
+            secondaries: Vec::new(),
+        });
+    };
+    for (source, line) in lyrics.lines.iter().enumerate() {
+        let text = &line.text;
+        if text.trim().is_empty() {
+            push_row(&mut rows, source, 0, text.len(), text);
+            attach_secondaries(&mut rows, source, line, max_chars);
+            continue;
+        }
+        if !line.words.is_empty() {
+            let mut row_start = 0usize;
+            let mut row_end = 0usize;
+            let mut chars = 0usize;
+            for word in &line.words {
+                let word_chars = word.text.chars().count();
+                if chars > 0 && chars + word_chars > max_chars {
+                    push_trimmed_row(&mut rows, source, text, row_start, row_end);
+                    row_start = row_end;
+                    chars = 0;
+                }
+                row_end += word.text.len();
+                chars += word_chars;
+            }
+            if row_end > row_start {
+                push_trimmed_row(&mut rows, source, text, row_start, row_end);
+            }
+            if !rows.last().is_some_and(|row| row.source == source) {
+                push_row(&mut rows, source, 0, text.len(), text);
+            }
+            attach_secondaries(&mut rows, source, line, max_chars);
+            continue;
+        }
+        let total_chars = text.chars().count();
+        if total_chars <= max_chars {
+            push_trimmed_row(&mut rows, source, text, 0, text.len());
+            attach_secondaries(&mut rows, source, line, max_chars);
+            continue;
+        }
+        let row_count = (total_chars + max_chars - 1) / max_chars;
+        let target = ((total_chars as f32) / row_count as f32).ceil() as usize;
+        let mut start = 0usize;
+        let mut remaining_rows = row_count;
+        while start < text.len() {
+            let remaining_chars = text[start..].chars().count();
+            if remaining_rows <= 1 || remaining_chars <= target {
+                push_trimmed_row(&mut rows, source, text, start, text.len());
+                break;
+            }
+            let mut cut = start;
+            let mut chars = 0usize;
+            let mut last_space = None;
+            for (offset, ch) in text[start..].char_indices() {
+                if chars >= target {
+                    break;
+                }
+                cut = start + offset + ch.len_utf8();
+                chars += 1;
+                if ch.is_whitespace() {
+                    last_space = Some(cut);
+                }
+            }
+            if let Some(space) = last_space {
+                if space > start && space < text.len() {
+                    cut = space;
+                }
+            }
+            push_trimmed_row(&mut rows, source, text, start, cut);
+            let mut next = cut;
+            while next < text.len() {
+                let Some(ch) = text[next..].chars().next() else {
+                    break;
+                };
+                if ch.is_whitespace() {
+                    next += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            start = next;
+            remaining_rows = remaining_rows.saturating_sub(1);
+        }
+        if !rows.last().is_some_and(|row| row.source == source) {
+            push_row(&mut rows, source, 0, text.len(), text);
+        }
+        attach_secondaries(&mut rows, source, line, max_chars);
+    }
+    rows
+}
+
+#[derive(Clone, Copy)]
+enum WordVisualState {
+    Future,
+    Current(f32),
+    Completed,
+}
+
+struct WordPaintItem {
+    shape: ShapedLine,
+    state: WordVisualState,
+    y_offset: f32,
+}
+
+struct ShapedSecondary {
+    shape: ShapedLine,
+    height: f32,
+    advance: f32,
+}
+
+struct LyricPaintItem {
+    row_index: usize,
+    row_height: f32,
+    active: bool,
+    align: TextAlign,
+    base: Option<ShapedLine>,
+    base_color: u32,
+    secondaries: Vec<ShapedSecondary>,
+    sweep_x: Option<f32>,
+    words: Option<Vec<WordPaintItem>>,
+}
+
+fn player_icon_button(
+    id: &'static str,
+    glyph: &'static str,
+    label: &str,
+    size: f32,
+    active: bool,
+    disabled: bool,
+    palette: crate::Palette,
+    cx: &mut Context<RepriseApp>,
+    handler: fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>),
+) -> Stateful<Div> {
+    let color = if active {
+        palette.focus_accent()
+    } else if disabled {
+        palette.muted
+    } else {
+        palette.fg
+    };
+    let button = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(26.0))
+        .h(px(30.0))
+        .flex_shrink_0()
+        .rounded_sm()
+        .child(crate::icons::icon(glyph, color, size));
+    let button = widgets::attach_tooltip(button, label.to_owned(), palette);
+    if disabled {
+        button
+    } else {
+        widgets::click(
+            button
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(palette.card_hover))),
+            cx,
+            handler,
+        )
+    }
+}
+
+fn fmt_player_clock(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn fmt_player_time(ms: u64) -> String {
+    let total_seconds = ms / 1000;
+    format!("{}m{:02}s", total_seconds / 60, total_seconds % 60)
+}
+
+fn lyric_font(weight: FontWeight) -> Font {
+    Font {
+        family: "Inter".into(),
+        fallbacks: Some(FontFallbacks::from_fonts(vec![
+            "Microsoft YaHei UI".into(),
+            "Microsoft YaHei".into(),
+        ])),
+        weight,
+        ..Default::default()
+    }
+}
+
+fn shape_lyric_text(
+    text: SharedString,
+    size: f32,
+    weight: FontWeight,
+    color: u32,
+    window: &mut Window,
+) -> ShapedLine {
+    let font = lyric_font(weight);
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: rgba(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, px(size), std::slice::from_ref(&run), None)
+}
+
+fn lyrics_canvas(
+    lyrics: Lyrics,
+    rows: Vec<LyricVisualRow>,
+    active: Option<usize>,
+    focus: f32,
+    scroll: f32,
+    position_ms: u64,
+    interlude: Option<(u64, u64)>,
+    line_alphas: Vec<f32>,
+    line_focus: Vec<f32>,
+    pane_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let row_heights = lyric_row_heights(&rows, &line_focus);
+    let row_tops = lyric_row_tops(&row_heights);
+    let paint_tops = row_tops.clone();
+    canvas(
+        move |bounds, window, _cx| {
+            pane_bounds.set(bounds);
+            let height = f32::from(bounds.size.height);
+            let active_font_size = 24.0 + 10.0 * focus.clamp(0.0, 1.0);
+            let mut agents: Vec<String> = Vec::new();
+            for line in &lyrics.lines {
+                if !line.agent.is_empty() && !agents.contains(&line.agent) {
+                    agents.push(line.agent.clone());
+                }
+            }
+            let mut items: Vec<LyricPaintItem> = Vec::new();
+            for (row_index, row) in rows.iter().enumerate() {
+                let row_top = -scroll + row_tops[row_index];
+                let row_height = row_heights[row_index];
+                if row_top + row_height < 0.0 || row_top > height {
+                    continue;
+                }
+                let Some(line) = lyrics.lines.get(row.source) else {
+                    let base = shape_lyric_text(
+                        row.text.clone().into(),
+                        13.0,
+                        FontWeight::NORMAL,
+                        0xffffff66,
+                        window,
+                    );
+                    items.push(LyricPaintItem {
+                        row_index,
+                        row_height,
+                        active: false,
+                        align: TextAlign::Left,
+                        base: Some(base),
+                        base_color: 0xffffff66,
+                        secondaries: Vec::new(),
+                        sweep_x: None,
+                        words: None,
+                    });
+                    continue;
+                };
+                let is_active = active == Some(row.source);
+                let is_background = line.background;
+                let highlight_active = is_active && !is_background;
+                let align = if line.agent.is_empty() {
+                    TextAlign::Left
+                } else {
+                    match agents.iter().position(|agent| *agent == line.agent) {
+                        Some(1) => TextAlign::Right,
+                        _ => TextAlign::Left,
+                    }
+                };
+                let smooth_alpha = line_alphas.get(row.source).copied().unwrap_or(0.5);
+                let is_future = !is_active
+                    && line
+                        .start_ms
+                        .is_some_and(|start| start > position_ms);
+                let base_color = if is_background {
+                    let alpha = (smooth_alpha * 0.55 * 255.0) as u32;
+                    0xffffff00 | alpha.min(255)
+                } else if is_active {
+                    0xffffff66
+                } else if active.is_none() && !lyrics.timed {
+                    0xffffffcc
+                } else {
+                    let alpha = (smooth_alpha.clamp(0.08, 1.0) * 255.0) as u32;
+                    0xffffff00 | alpha.min(255)
+                };
+                let future_distance = active
+                    .map(|active| row.source.saturating_sub(active))
+                    .unwrap_or(0);
+                let font_size = if is_background {
+                    18.0
+                } else if is_active {
+                    active_font_size
+                } else if is_future {
+                    match future_distance {
+                        1 => 21.0,
+                        2 => 19.0,
+                        _ => 17.5,
+                    }
+                } else {
+                    24.0
+                };
+                let weight = if highlight_active {
+                    FontWeight::BOLD
+                } else if is_future {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                };
+                let is_last_source_row = rows
+                    .get(row_index + 1)
+                    .is_none_or(|next| next.source != row.source);
+                let mut secondaries = Vec::new();
+                if highlight_active && is_last_source_row {
+                    for secondary in &row.secondaries {
+                        let (height, color) = if secondary.size >= 15.0 {
+                            (20.0, 0xffffffaa)
+                        } else {
+                            (17.0, 0xffffff80)
+                        };
+                        secondaries.push(ShapedSecondary {
+                            shape: shape_lyric_text(
+                                secondary.text.clone().into(),
+                                secondary.size,
+                                FontWeight::NORMAL,
+                                color,
+                                window,
+                            ),
+                            height,
+                            advance: secondary.advance(),
+                        });
+                    }
+                }
+                let mut word_items = None;
+                let mut base = None;
+                let mut sweep_x = None;
+                if highlight_active && !line.words.is_empty() {
+                    let mut built = Vec::new();
+                    let mut offset = 0usize;
+                    let mut covered = 0usize;
+                    let mut valid = true;
+                    for word in &line.words {
+                        let wstart = offset;
+                        let wend = offset + word.text.len();
+                        offset = wend;
+                        if wend <= row.start || wstart >= row.end {
+                            continue;
+                        }
+                        if wstart < row.start || wend > row.end {
+                            valid = false;
+                            break;
+                        }
+                        let local_start = wstart - row.start;
+                        let local_end = wend - row.start;
+                        if local_end > row.text.len() {
+                            valid = false;
+                            break;
+                        }
+                        covered += local_end - local_start;
+                        let text = row.text[local_start..local_end].to_owned();
+                        let duration = word.end_ms.saturating_sub(word.start_ms);
+                        let emphasis = if duration >= 700 { 1.0 } else { 0.55 };
+                        let (state, scale, y_offset) = if position_ms >= word.end_ms {
+                            (WordVisualState::Completed, 1.0, 0.0)
+                        } else if position_ms < word.start_ms {
+                            (WordVisualState::Future, 1.0, 0.0)
+                        } else {
+                            let progress = word.progress(position_ms);
+                            let curve = (std::f32::consts::PI * progress).sin();
+                            (
+                                WordVisualState::Current(progress),
+                                1.0 + 0.10 * emphasis * curve,
+                                -5.0 * emphasis * curve,
+                            )
+                        };
+                        let shaped = shape_lyric_text(
+                            text.into(),
+                            active_font_size * scale,
+                            FontWeight::BOLD,
+                            0xffffffff,
+                            window,
+                        );
+                        built.push(WordPaintItem {
+                            shape: shaped,
+                            state,
+                            y_offset,
+                        });
+                    }
+                    if valid && covered == row.text.len() && !built.is_empty() {
+                        word_items = Some(built);
+                    }
+                }
+                if word_items.is_none() {
+                    let text: SharedString = row.text.clone().into();
+                    let shaped = shape_lyric_text(text, font_size, weight, base_color, window);
+                    if highlight_active {
+                        sweep_x = Some(if !line.words.is_empty() {
+                            let row_len = row.text.len();
+                            let row_start_global = row.start;
+                            let row_end_global = row.end;
+                            let mut word_start = 0usize;
+                            let mut word_end = 0usize;
+                            let mut found = false;
+                            let state = line.word_progress(position_ms);
+                            if let Some((word_index, _)) = state {
+                                let mut offset = 0usize;
+                                for (index, word) in line.words.iter().enumerate() {
+                                    if index == word_index {
+                                        word_start = offset;
+                                        word_end = offset + word.text.len();
+                                        found = true;
+                                        break;
+                                    }
+                                    offset += word.text.len();
+                                }
+                            }
+                            let width = f32::from(shaped.width());
+                            if !found {
+                                0.0
+                            } else if word_end <= row_start_global {
+                                0.0
+                            } else if word_start >= row_end_global {
+                                width
+                            } else {
+                                let progress = state.map(|(_, progress)| progress).unwrap_or(1.0);
+                                let local_start = word_start
+                                    .saturating_sub(row_start_global)
+                                    .min(row_len);
+                                let local_end = word_end
+                                    .saturating_sub(row_start_global)
+                                    .min(row_len);
+                                let xs = f32::from(shaped.x_for_index(local_start));
+                                let xe = f32::from(shaped.x_for_index(local_end));
+                                xs + (xe - xs) * progress
+                            }
+                        } else {
+                            let progress = line.progress(position_ms);
+                            let swept = (progress * line.text.len() as f32).round() as usize;
+                            let local = swept
+                                .saturating_sub(row.start)
+                                .min(row.text.len());
+                            f32::from(shaped.x_for_index(local))
+                        });
+                    }
+                    base = Some(shaped);
+                }
+                items.push(LyricPaintItem {
+                    row_index,
+                    row_height,
+                    active: highlight_active,
+                    align,
+                    base,
+                    base_color,
+                    secondaries,
+                    sweep_x,
+                    words: word_items,
+                });
+            }
+            items
+        },
+        move |bounds, items, window, cx| {
+            let line_height = px(FS_LINE_HEIGHT);
+            let content_left = bounds.left() + px(28.0);
+            let content_width = (bounds.size.width - px(56.0)).max(px(40.0));
+            let width = f32::from(content_width);
+            for item in items {
+                let y = bounds.top() + px(paint_tops[item.row_index] - scroll);
+                let row_height = px(item.row_height);
+                if y + row_height <= bounds.top() || y >= bounds.bottom() {
+                    continue;
+                }
+                let has_words = item.words.is_some();
+                let main_height = if item.active && (!item.secondaries.is_empty() || has_words) {
+                    px(48.0)
+                } else {
+                    line_height
+                };
+                if let Some(words) = &item.words {
+                    let total: f32 = words.iter().map(|word| f32::from(word.shape.width())).sum();
+                    let mut cursor = match item.align {
+                        TextAlign::Left => 0.0,
+                        TextAlign::Right => width - total,
+                        _ => (width - total) * 0.5,
+                    };
+                    for word in words {
+                        let w = f32::from(word.shape.width());
+                        let origin = point(content_left + px(cursor), y + px(word.y_offset));
+                        let paint_word = |window: &mut Window,
+                                          cx: &mut App,
+                                          color: u32,
+                                          clip: Option<f32>| {
+                            let run = DecorationRun {
+                                len: word.shape.len() as u32,
+                                color: rgba(color).into(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let runs = [run];
+                            if let Some(clip) = clip {
+                                let clip = clip.max(0.0);
+                                if clip <= 0.0 {
+                                    return;
+                                }
+                                let mask = Bounds::new(origin, size(px(clip), main_height));
+                                window.with_content_mask(
+                                    Some(ContentMask { bounds: mask }),
+                                    |window| {
+                                        let _ = gpui::LineLayout::paint(
+                                            &word.shape,
+                                            origin,
+                                            main_height,
+                                            TextAlign::Left,
+                                            Some(px(w)),
+                                            &runs,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                );
+                            } else {
+                                let _ = gpui::LineLayout::paint(
+                                    &word.shape,
+                                    origin,
+                                    main_height,
+                                    TextAlign::Left,
+                                    Some(px(w)),
+                                    &runs,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        };
+                        match word.state {
+                            WordVisualState::Future => {
+                                paint_word(window, cx, item.base_color, None);
+                            }
+                            WordVisualState::Completed => {
+                                paint_word(window, cx, 0xffffffff, None);
+                            }
+                            WordVisualState::Current(progress) => {
+                                paint_word(window, cx, item.base_color, None);
+                                let edge = progress * w;
+                                let feather = (w * 0.35).clamp(4.0, 18.0);
+                                paint_word(window, cx, 0xffffff60, Some(edge));
+                                paint_word(window, cx, 0xffffffb0, Some(edge - feather * 0.5));
+                                paint_word(window, cx, 0xffffffff, Some(edge - feather));
+                            }
+                        }
+                        cursor += w;
+                    }
+                } else if let Some(base) = &item.base {
+                    let origin = point(content_left, y);
+                    let base_width = f32::from(base.width());
+                    let text_left = match item.align {
+                        TextAlign::Left => 0.0,
+                        TextAlign::Right => width - base_width,
+                        _ => (width - base_width) * 0.5,
+                    };
+                    let paint_layout = |window: &mut Window,
+                                        cx: &mut App,
+                                        color: u32,
+                                        clip: Option<f32>| {
+                        let run = DecorationRun {
+                            len: base.len() as u32,
+                            color: rgba(color).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let runs = [run];
+                        if let Some(clip) = clip {
+                            let clip = clip.max(0.0);
+                            if clip <= 0.0 {
+                                return;
+                            }
+                            let mask = Bounds::new(origin, size(px(clip), main_height));
+                            window.with_content_mask(
+                                Some(ContentMask { bounds: mask }),
+                                |window| {
+                                    let _ = gpui::LineLayout::paint(
+                                        base,
+                                        origin,
+                                        main_height,
+                                        item.align,
+                                        Some(content_width),
+                                        &runs,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            );
+                        } else {
+                            let _ = gpui::LineLayout::paint(
+                                base,
+                                origin,
+                                main_height,
+                                item.align,
+                                Some(content_width),
+                                &runs,
+                                window,
+                                cx,
+                            );
+                        }
+                    };
+                    paint_layout(window, cx, item.base_color, None);
+                    if item.active {
+                        if let Some(sweep_x) = item.sweep_x {
+                            let edge = (text_left + sweep_x).max(0.0);
+                            let feather = 20.0_f32;
+                            paint_layout(window, cx, 0xffffff60, Some(edge));
+                            paint_layout(window, cx, 0xffffffb0, Some(edge - feather * 0.5));
+                            paint_layout(window, cx, 0xffffffff, Some(edge - feather));
+                        }
+                    }
+                }
+                let mut secondary_y = 44.0;
+                for secondary in &item.secondaries {
+                    let _ = secondary.shape.paint(
+                        point(content_left, y + px(secondary_y)),
+                        px(secondary.height),
+                        item.align,
+                        Some(content_width),
+                        window,
+                        cx,
+                    );
+                    secondary_y += secondary.advance;
+                }
+            }
+            if let Some((start, end)) = interlude {
+                let appear_start = start.saturating_sub(700);
+                if position_ms >= appear_start && position_ms < end {
+                    let center_y = bounds.top() + bounds.size.height * 0.5;
+                    let fade_in =
+                        ((position_ms.saturating_sub(appear_start) as f32) / 450.0).clamp(0.0, 1.0);
+                    let fade_out =
+                        ((end.saturating_sub(position_ms) as f32) / 350.0).clamp(0.0, 1.0);
+                    let fade = fade_in * fade_out;
+                    let elapsed = position_ms.saturating_sub(appear_start) as f32 / 1000.0;
+                    for index in 0..3u64 {
+                        let phase = elapsed * 4.2 - index as f32 * 0.8;
+                        let breath = (phase.sin() * 0.5 + 0.5).powf(1.6);
+                        let alpha = ((0.22 + 0.72 * breath) * fade * 255.0).min(255.0) as u32;
+                        let color = (0xffffff00u32) | alpha;
+                        let dot = Bounds::new(
+                            point(
+                                content_left + px(8.0 + index as f32 * 20.0),
+                                center_y - px(4.0),
+                            ),
+                            size(px(8.0), px(8.0)),
+                        );
+                        window.paint_quad(fill(dot, rgba(color)).corner_radii(px(4.0)));
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn fullscreen_progress_slider(
+    fraction: f32,
+    seekable: Option<u64>,
+    cx: &mut Context<RepriseApp>,
+    preview: impl Fn(&mut RepriseApp, f32) + 'static,
+    commit: impl Fn(&mut RepriseApp, f32) + 'static,
+) -> Stateful<Div> {
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let measure = bounds.clone();
+    let enabled = seekable.is_some();
+    let preview = std::rc::Rc::new(preview);
+    let commit = std::rc::Rc::new(commit);
+    let fraction_at = |track: Bounds<Pixels>, x: Pixels| {
+        let width = f32::from(track.size.width);
+        if width > 0.0 {
+            (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let move_listener = {
+        let preview = preview.clone();
+        let bounds = bounds.clone();
+        cx.listener(move |this: &mut RepriseApp, event: &MouseMoveEvent, window, cx| {
+            if this.player.fs_progress_drag.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
+                    let fraction = fraction_at(bounds.get(), event.position.x);
+                    preview(this, fraction);
+                } else {
+                    this.player.fs_progress_drag = None;
+                }
+                cx.notify();
+            }
+        })
+    };
+    let up_listener = {
+        let commit = commit.clone();
+        cx.listener(move |this: &mut RepriseApp, event: &MouseUpEvent, _, cx| {
+            if event.button == MouseButton::Left {
+                if let Some(fraction) = this.player.fs_progress_drag.take() {
+                    commit(this, fraction);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+        })
+    };
+    let measure_bounds = bounds;
+    div()
+        .id("fullscreen-progress")
+        .relative()
+        .w_full()
+        .h(px(20.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .when(enabled, |el| el.cursor_pointer())
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(rgba(0xffffff33))
+                .child(
+                    div()
+                        .w(relative(fraction))
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(0xffffffee)),
+                ),
+        )
+        .child(
+            canvas(
+                move |track, _, _| measure_bounds.set(track),
+                move |_, _, window, _| {
+                    if enabled {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                move_listener(event, window, cx);
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                up_listener(event, window, cx);
+                            }
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if seekable.is_some() {
+                    let fraction = fraction_at(measure.get(), event.position.x);
+                    this.player.fs_progress_drag = Some(fraction);
+                    preview(this, fraction);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }),
+        )
+}
+
+fn fs_seed_from_key(key: &str) -> u32 {
+    let mut hash = 0x811c_9dc5u32;
+    for byte in key.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+fn pack_rgb(color: [u8; 3]) -> u32 {
+    (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 
 fn player_slider(
@@ -802,6 +2945,7 @@ fn player_slider(
         .flex()
         .items_center()
         .when(!thumb, |el| el.items_end())
+        .when(thumb, |el| el.px(px(6.0)).occlude())
         .when(enabled, |el| el.cursor_pointer())
         .child(
             div()
@@ -823,28 +2967,32 @@ fn player_slider(
                             .border_color(rgb(palette.muted))
                             .bg(rgb(palette.card_hover)),
                     )
-                }),
-        )
-        .child(
-            canvas(
-                move |bounds, _, _| measure.set(bounds),
-                move |_, _, window, _| {
-                    if thumb {
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                move_slider(event, window, cx);
+                })
+                .child(
+                    canvas(
+                        move |bounds, _, _| measure.set(bounds),
+                        move |_, _, window, _| {
+                            if thumb {
+                                window.on_mouse_event(
+                                    move |event: &MouseMoveEvent, phase, window, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            move_slider(event, window, cx);
+                                        }
+                                    },
+                                );
+                                window.on_mouse_event(
+                                    move |event: &MouseUpEvent, phase, window, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            release_slider(event, window, cx);
+                                        }
+                                    },
+                                );
                             }
-                        });
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                release_slider(event, window, cx);
-                            }
-                        });
-                    }
-                },
-            )
-            .absolute()
-            .inset_0(),
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
         )
         .on_mouse_down(
             MouseButton::Left,

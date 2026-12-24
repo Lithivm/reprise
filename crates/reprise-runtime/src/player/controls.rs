@@ -6,7 +6,9 @@ use std::{
     time::Duration,
 };
 
-use super::{Playback, PlaybackSnapshot};
+use crate::library::replaygain::ReplayGainSettings;
+
+use super::{OutputPreference, Playback, PlaybackSnapshot};
 
 #[derive(Clone)]
 pub struct QueueTrack {
@@ -84,6 +86,7 @@ pub struct Player {
     order: QueueOrder,
     generation: u64,
     edited_track: Option<usize>,
+    replaygain: ReplayGainSettings,
 }
 
 impl Player {
@@ -108,6 +111,14 @@ impl Player {
         self.selected
     }
 
+    /// 当前实际播放顺序（乱序时返回洗牌后的索引序列）。
+    pub fn play_order(&self) -> Vec<usize> {
+        match &self.order {
+            QueueOrder::Sequential(_) => (0..self.queue.len()).collect(),
+            QueueOrder::Shuffle(order) => order.to_vec(),
+        }
+    }
+
     pub fn select(&mut self, index: usize) {
         if index < self.queue.len() {
             self.selected = Some(index);
@@ -117,6 +128,13 @@ impl Player {
 
     pub fn enqueue(&mut self, track: QueueTrack) {
         self.edit_queue(|queue, _| queue.push(track));
+    }
+
+    pub fn enqueue_next(&mut self, track: QueueTrack) {
+        self.edit_queue(|queue, selected| {
+            let index = selected.map_or(queue.len(), |index| (index + 1).min(queue.len()));
+            queue.insert(index, track);
+        });
     }
 
     pub fn remove(&mut self, index: usize) {
@@ -210,13 +228,33 @@ impl Player {
     }
 
     pub fn can_step(&self, offset: isize) -> bool {
-        self.step_index(offset).is_some()
+        offset != 0 && self.selected.is_some() && !self.queue.is_empty()
     }
 
     pub fn step(&mut self, offset: isize) {
-        if let Some(index) = self.step_index(offset) {
+        if let Some(index) = self.cyclic_step_index(offset) {
             self.selected = Some(index);
             self.restart(0);
+        }
+    }
+
+    /// 手动上一曲/下一曲：按队列循环，首曲的上一曲回到末曲，末曲的下一曲回到首曲。
+    fn cyclic_step_index(&self, offset: isize) -> Option<usize> {
+        let selected = self.selected?;
+        let len = self.queue.len();
+        if len == 0 {
+            return None;
+        }
+        match &self.order {
+            QueueOrder::Sequential(_) => {
+                Some((selected as isize + offset).rem_euclid(len as isize) as usize)
+            }
+            QueueOrder::Shuffle(order) => {
+                let position = order.iter().position(|index| *index == selected)?;
+                let next = (position as isize + offset)
+                    .rem_euclid(order.len() as isize) as usize;
+                order.get(next).copied()
+            }
         }
     }
 
@@ -263,6 +301,13 @@ impl Player {
             self.last.position = frame;
         } else if self.worker.is_some() {
             self.restart(frame);
+        } else if self.selected.is_some() {
+            self.last.position = frame;
+            self.pending = Some(frame);
+            self.paused = false;
+            self.pausing = false;
+            self.reopen = false;
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
@@ -293,7 +338,18 @@ impl Player {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    pub fn set_replaygain(&mut self, settings: ReplayGainSettings) {
+        self.replaygain = settings;
+        if let Some(worker) = &self.worker {
+            worker.set_replaygain(settings);
+        }
+    }
+
     pub fn update(&mut self, endpoint: &str, shared: bool, volume: u8) {
+        self.update_output(endpoint, shared.into(), volume);
+    }
+
+    pub fn update_output(&mut self, endpoint: &str, preference: OutputPreference, volume: u8) {
         if let Some(worker) = &self.worker {
             worker.set_volume(volume);
             let mut snapshot = worker.snapshot();
@@ -338,10 +394,11 @@ impl Player {
                 self.queue.clone(),
                 index,
                 endpoint.to_owned(),
-                shared,
+                preference,
                 frame,
                 volume,
                 self.order.clone(),
+                self.replaygain,
             ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
@@ -397,6 +454,21 @@ mod tests {
         player.remove(2);
         assert!(player.selected().is_none());
         assert!(!player.busy());
+    }
+
+    #[test]
+    fn play_next_inserts_after_current_track() {
+        let mut player = Player::default();
+        player.play([track("一"), track("二")].into(), 0);
+        player.enqueue_next(track("插"));
+        assert_eq!(
+            player
+                .queue()
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["一", "插", "二"]
+        );
     }
 
     #[test]

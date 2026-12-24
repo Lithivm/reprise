@@ -1,4 +1,4 @@
-# Incremental release build of the GUI, update dist\reprise-gui.exe, and launch it
+# Incremental release build of the GUI, update dist\Reprise.exe, and launch it
 # with the repo root as cwd (state/reprise.toml/downloads are cwd-relative).
 
 $ErrorActionPreference = "Stop"
@@ -38,7 +38,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $src = Join-Path $root "target\release\reprise-gui.exe"
 $distDir = Join-Path $root "dist"
-$dst = Join-Path $distDir "reprise-gui.exe"
+$dst = Join-Path $distDir "Reprise.exe"
 if (-not (Test-Path -LiteralPath $distDir)) {
     New-Item -ItemType Directory -Path $distDir | Out-Null
 }

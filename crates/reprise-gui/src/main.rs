@@ -64,6 +64,8 @@ use reprise_runtime::sources::netease::session::Session;
 use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient, ResolveSource};
 use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession};
 use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceResult};
+#[cfg(windows)]
+use reprise_runtime::player::{OutputMode, SampleKind, SourceFormat};
 
 /// 左侧 tab 顺序即定稿顺序。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ pub enum JobParams {
         quality: String,
         out_dir: String,
         embed_cover: bool,
+        write_lyrics: bool,
         concurrency: u32,
     },
     Netease {
@@ -148,6 +151,7 @@ pub struct TrackProgress {
     total: u64,
     speed: f64,
     sample: Option<(u64, Instant)>,
+    byte_sample: Option<(u64, Instant)>,
     result: Option<bool>,
 }
 
@@ -160,6 +164,7 @@ pub struct QueueItem {
     pub bytes_total: u64,
     /// 最近一次字节采样（算速度用）。
     pub sample: Option<(u64, Instant)>,
+    pub byte_sample: Option<(u64, Instant)>,
     pub speed_bps: f64,
     pub error: Option<String>,
     pub out_paths: Vec<String>,
@@ -261,6 +266,12 @@ pub enum UiEvent {
     CoverLoaded {
         url: String,
         bytes: Option<Vec<u8>>,
+    },
+    #[cfg(windows)]
+    /// 全屏背景素材后台生成完成。
+    FsCoverVisualReady {
+        key: String,
+        visual: Option<Arc<view_player::FullscreenCoverVisual>>,
     },
     Progress {
         idx: usize,
@@ -599,6 +610,8 @@ impl RepriseApp {
         self.open_drop = None;
         if tab == Tab::Settings {
             self.ensure_apple_devices_loaded(cx);
+            #[cfg(windows)]
+            self.scan_player_endpoints();
         }
         if tab == Tab::Library {
             self.library_reload(cx);
@@ -607,6 +620,10 @@ impl RepriseApp {
     }
 
     pub fn has_activity(&self) -> bool {
+        #[cfg(windows)]
+        if self.fs_bg_pending() {
+            return true;
+        }
         self.searching
             || self.acct.busy.iter().any(|b| *b)
             || self.qr_polling
@@ -632,7 +649,7 @@ impl RepriseApp {
     }
 
     pub fn lang(&self) -> Lang {
-        Lang::from_str(&self.settings.language)
+        self.settings.language.unwrap_or_else(Lang::from_system)
     }
     pub fn t(&self, key: &str) -> &'static str {
         i18n::t(self.lang(), key)
@@ -776,6 +793,7 @@ impl RepriseApp {
                     quality: chain.first().cloned().unwrap_or_else(|| "best".into()),
                     out_dir: s.out_dir.clone(),
                     embed_cover: s.embed_cover,
+                    write_lyrics: s.fetch_lyrics,
                     concurrency,
                 }
             }
@@ -795,10 +813,7 @@ impl RepriseApp {
                 embed_cover: s.embed_cover,
                 write_lyrics: s.fetch_lyrics,
                 concurrency,
-                resolve_source: ResolveSource::from_setting(
-                    &s.netease_source,
-                    netease_logged_in(),
-                ),
+                resolve_source: ResolveSource::from_setting(&s.netease_source, netease_logged_in()),
             },
         };
         let label = format!("{} — {}", hit.title, hit.artist);
@@ -811,6 +826,7 @@ impl RepriseApp {
             bytes_done: 0,
             bytes_total: 0,
             sample: None,
+            byte_sample: None,
             speed_bps: 0.0,
             error: None,
             out_paths: Vec::new(),
@@ -839,13 +855,19 @@ impl RepriseApp {
         item.bytes_total = 0;
         item.speed_bps = 0.0;
         item.sample = None;
+        item.byte_sample = None;
         item.error = None;
         item.out_paths.clear();
         item.tracks.clear();
         item.track_total = 0;
         item.last_activity = Instant::now();
         let params = item.params.clone();
-        spawn_worker(idx, params, self.settings.proxy.clone(), self.events_tx.clone());
+        spawn_worker(
+            idx,
+            params,
+            self.settings.proxy.clone(),
+            self.events_tx.clone(),
+        );
     }
 
     pub fn apply(&mut self, event: UiEvent, cx: &mut Context<Self>) {
@@ -898,6 +920,11 @@ impl RepriseApp {
                 }
                 self.cover_failed.insert(url);
             }
+            #[cfg(windows)]
+            UiEvent::FsCoverVisualReady { key, visual } => {
+                self.fs_cover_visual_ready(key, visual);
+                cx.notify();
+            }
             UiEvent::Progress { idx, event } => {
                 let Some(item) = self.queue.get_mut(idx) else {
                     return;
@@ -923,7 +950,11 @@ impl RepriseApp {
                             })
                             .collect();
                     }
-                    ProgressEvent::TrackStarted { index, total, label } => {
+                    ProgressEvent::TrackStarted {
+                        index,
+                        total,
+                        label,
+                    } => {
                         if item.album {
                             item.track_total = total;
                         }
@@ -949,6 +980,31 @@ impl RepriseApp {
                             }
                             track.done = done;
                             track.total = total;
+                        }
+                    }
+                    ProgressEvent::TrackTransferred { index, bytes } => {
+                        if let Some(track) = item.tracks.get_mut(&index) {
+                            let now = Instant::now();
+                            if let Some((previous, time)) = track.byte_sample {
+                                let elapsed = now.duration_since(time).as_secs_f64();
+                                if elapsed >= 0.2 {
+                                    track.speed = bytes.saturating_sub(previous) as f64 / elapsed;
+                                    track.byte_sample = Some((bytes, now));
+                                }
+                            } else {
+                                track.byte_sample = Some((bytes, now));
+                            }
+                        } else if !item.album {
+                            let now = Instant::now();
+                            if let Some((previous, time)) = item.byte_sample {
+                                let elapsed = now.duration_since(time).as_secs_f64();
+                                if elapsed >= 0.2 {
+                                    item.speed_bps = bytes.saturating_sub(previous) as f64 / elapsed;
+                                    item.byte_sample = Some((bytes, now));
+                                }
+                            } else {
+                                item.byte_sample = Some((bytes, now));
+                            }
                         }
                     }
                     ProgressEvent::TrackFinished { index, ok } => {
@@ -1484,6 +1540,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, proxy: String, tx: Sender<UiE
                             store_state: Some(STATE_DIR.to_owned()),
                             embed_artwork: embed_cover,
                             fetch_lyrics,
+                            lyrics_format: "ttml".to_owned(),
                             song_concurrency: concurrency,
                             ..Default::default()
                         },
@@ -1496,6 +1553,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, proxy: String, tx: Sender<UiE
                 quality,
                 out_dir,
                 embed_cover,
+                write_lyrics,
                 concurrency,
             } => {
                 let Some(client) = qobuz_client(http.clone()) else {
@@ -1519,6 +1577,7 @@ pub fn spawn_worker(idx: usize, params: JobParams, proxy: String, tx: Sender<UiE
                             quality,
                             overwrite: true,
                             embed_cover,
+                            write_lyrics,
                             naming: NamingTemplates {
                                 name_template: None,
                                 dir_template: None,
@@ -1632,6 +1691,34 @@ fn qr_request_error(error: &reprise_runtime::sources::netease::Error) -> String 
     }
 }
 
+#[cfg(windows)]
+fn format_source_format(source: &SourceFormat) -> String {
+    let rate = source.signal.rate;
+    let rate_label = if rate % 1000 == 0 {
+        format!("{}k", rate / 1000)
+    } else {
+        format!("{:.1}k", rate as f64 / 1000.0)
+    };
+    match source.samples {
+        SampleKind::Integer { valid_bits } => format!("{rate_label}/{valid_bits}-bit"),
+        SampleKind::Float { .. } => format!("{rate_label}/f32"),
+    }
+}
+
+#[cfg(windows)]
+fn format_container(source: &SourceFormat, container_bits: u16) -> String {
+    match source.samples {
+        SampleKind::Float { .. } => "f32".to_owned(),
+        SampleKind::Integer { valid_bits } => {
+            if valid_bits == u32::from(container_bits) {
+                format!("{valid_bits}-bit")
+            } else {
+                format!("{valid_bits}-in-{container_bits}")
+            }
+        }
+    }
+}
+
 pub fn fmt_speed(bps: f64) -> String {
     if bps <= 0.0 {
         return String::new();
@@ -1647,12 +1734,181 @@ const WINDOW_BUTTON_HEIGHT: f32 = 38.0;
 const TITLEBAR_HEIGHT: f32 = 57.0;
 
 impl RepriseApp {
-    fn window_titlebar(
-        &self,
-        pal: Palette,
-        maximized: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    #[cfg(windows)]
+    fn view_sidebar_monitor(&self, pal: Palette) -> gpui::Div {
+        let row = |label: &str, value: String, color: u32| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(pal.muted))
+                        .child(label.to_owned()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(color))
+                        .child(value),
+                )
+        };
+        let (snapshot, error, visible) = self.sidebar_player_state();
+        let mut card = div().flex().flex_col().gap_1().text_size(px(11.0));
+        if visible {
+            let output = snapshot.output.as_ref();
+            let mode = output.map_or_else(
+                || "—".to_owned(),
+                |output| {
+                    if output.fallback.is_some() {
+                        self.t("monitor_mode_fallback").to_owned()
+                    } else if output.mode == OutputMode::Exclusive {
+                        self.t("player_exclusive").to_owned()
+                    } else {
+                        self.t("player_shared").to_owned()
+                    }
+                },
+            );
+            let source = output.map_or_else(
+                || "—".to_owned(),
+                |output| format_source_format(&output.source),
+            );
+            let container = output.map_or_else(
+                || "—".to_owned(),
+                |output| format_container(&output.source, output.container_bits),
+            );
+            let codec = output.map_or_else(|| "—".to_owned(), |output| {
+                output.source.codec_label().to_owned()
+            });
+            let replaygain = if let Some(gain) = snapshot.replaygain_gain_db {
+                format!("{gain:+.1} dB")
+            } else if self.settings.replaygain_mode == "off" {
+                self.t("monitor_rg_off").to_owned()
+            } else {
+                "—".to_owned()
+            };
+            let buffer = if snapshot.ring_target > 0 {
+                let pct = (snapshot.ring_filled as f64 / snapshot.ring_target as f64 * 100.0)
+                    .min(100.0) as u32;
+                format!("{pct}%")
+            } else {
+                "—".to_owned()
+            };
+            let underrun_color = if snapshot.underruns > 0 {
+                pal.danger
+            } else {
+                pal.fg
+            };
+            card = card
+                .child(row("Output", mode, pal.fg))
+                .child(row("Source", source, pal.fg))
+                .child(row("Container", container, pal.fg))
+                .child(row("Codec", codec, pal.fg))
+                .child(row("ReplayGain", replaygain, pal.fg))
+                .child(row("Buffer", buffer, pal.fg))
+                .child(row("Underruns", snapshot.underruns.to_string(), underrun_color));
+            if let Some(error) = error {
+                card = card.child(row("Error", error, pal.danger));
+            }
+        } else {
+            card = card.child(div().text_color(rgb(pal.muted)).child(self.t("player_idle")));
+        }
+
+        let running: Vec<&QueueItem> = self
+            .queue
+            .iter()
+            .filter(|item| item.status == ItemStatus::Running)
+            .collect();
+        let failed = self
+            .queue
+            .iter()
+            .filter(|item| item.status == ItemStatus::Failed)
+            .count();
+        if !running.is_empty() || failed > 0 {
+            let speed: f64 = running
+                .iter()
+                .map(|item| {
+                    if item.tracks.is_empty() {
+                        item.speed_bps
+                    } else {
+                        item.tracks
+                            .values()
+                            .filter(|track| {
+                                track.result.is_none()
+                                    && track
+                                        .sample
+                                        .or(track.byte_sample)
+                                        .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
+                            })
+                            .map(|track| track.speed)
+                            .sum()
+                    }
+                })
+                .sum();
+            let mut done = 0.0f64;
+            let mut weight = 0.0f64;
+            for item in &running {
+                if item.album && !item.tracks.is_empty() && item.track_total > 0 {
+                    let item_done: f64 = item
+                        .tracks
+                        .values()
+                        .map(|track| {
+                            if track.result.is_some() {
+                                1.0
+                            } else if track.total > 0 {
+                                (track.done as f64 / track.total as f64).min(1.0)
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum();
+                    done += item_done;
+                    weight += item.track_total as f64;
+                } else if item.bytes_total > 0 {
+                    done += (item.bytes_done as f64 / item.bytes_total as f64).min(1.0);
+                    weight += 1.0;
+                }
+            }
+            let progress = if weight > 0.0 {
+                format!("{}%", (done / weight * 100.0) as u32)
+            } else {
+                "—".to_owned()
+            };
+            let speed_label = {
+                let value = fmt_speed(speed);
+                if value.is_empty() {
+                    "—".to_owned()
+                } else {
+                    value
+                }
+            };
+            let mut downloads = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .mt(px(4.0))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal.muted))
+                        .child("Downloads"),
+                )
+                .child(row("Active", running.len().to_string(), pal.fg));
+            if failed > 0 {
+                downloads = downloads.child(row("Failed", failed.to_string(), pal.danger));
+            }
+            downloads = downloads
+                .child(row("Speed", speed_label, pal.fg))
+                .child(row("Progress", progress, pal.fg));
+            card = card.child(downloads);
+        }
+        div().flex_shrink_0().child(card)
+    }
+
+    fn window_titlebar(&self, pal: Palette, maximized: bool, cx: &mut Context<Self>) -> gpui::Div {
         let ctrl = |name: &'static str, color: u32, hover_bg: u32| {
             div()
                 .flex()
@@ -1739,6 +1995,10 @@ impl Render for RepriseApp {
         if self.update_player() {
             window.request_animation_frame();
         }
+        #[cfg(windows)]
+        if self.player_fullscreen_needs_frame() {
+            window.request_animation_frame();
+        }
         if self.has_activity() || drained || !self.toasts.is_empty() {
             // 有后台活动（搜索/账户/QR/队列）或本帧刚收到事件：请求下一帧继续轮询与重绘。
             window.request_animation_frame();
@@ -1820,8 +2080,16 @@ impl Render for RepriseApp {
                     ))
                 });
             tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
+                if t == Tab::Library && this.tab == Tab::Library {
+                    this.library_close_album();
+                }
                 this.select_tab(t, cx);
             }));
+        }
+        tab_bar = tab_bar.child(div().flex_1());
+        #[cfg(windows)]
+        {
+            tab_bar = tab_bar.child(div().pt(px(12.0)).child(self.view_sidebar_monitor(pal)));
         }
 
         let content = match self.tab {
@@ -1848,7 +2116,11 @@ impl Render for RepriseApp {
         }
         content_col = content_col.child(content);
         #[cfg(windows)]
-        if let Some(panel) = self.view_player_panel(cx) {
+        if let Some(panel) = self.view_player_panel(
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+            cx,
+        ) {
             content_col = content_col.child(panel);
         }
         let mut root = div()
@@ -1860,12 +2132,24 @@ impl Render for RepriseApp {
             .font(gpui::Font {
                 family: "Inter".into(),
                 fallbacks: Some(gpui::FontFallbacks::from_fonts(
-                    UI_FONT_FALLBACKS.iter().map(|name| (*name).to_owned()).collect(),
+                    UI_FONT_FALLBACKS
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
                 )),
                 ..Default::default()
             })
             .child(tab_bar)
             .child(content_col);
+        #[cfg(windows)]
+        if let Some(fullscreen) = self.view_fullscreen_player(
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+            window,
+            cx,
+        ) {
+            root = root.child(fullscreen);
+        }
         if self.modal.is_some() {
             root = root.child(self.render_modal(cx));
         }
@@ -1888,6 +2172,9 @@ impl Render for RepriseApp {
             root = root.child(confirm);
         }
         if let Some(menu) = self.dropdown_overlay(cx) {
+            root = root.child(menu);
+        }
+        if let Some(menu) = self.render_track_menu(cx) {
             root = root.child(menu);
         }
         if let Some(dialog) = self.render_dialog(cx) {

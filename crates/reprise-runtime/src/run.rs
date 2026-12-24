@@ -109,6 +109,11 @@ pub enum TrackProgress {
         done: u64,
         total: u64,
     },
+    /// 曲内已写入字节数（用于速度统计）。
+    Transferred {
+        index: usize,
+        bytes: u64,
+    },
     /// 曲目结束：`ok` 为成功。
     Finished {
         index: usize,
@@ -156,7 +161,7 @@ pub struct RunOptions {
     pub faststart: bool,
     /// 下载 segment 并发（hiro `DEFAULT_CONCURRENCY = 4`）。
     pub concurrency: u32,
-    /// 曲目级并发（hiro `song_concurrency`；默认 1 = 串行。多并发暂时搁置——待 E2E 下载停滞问题查清，见 TODO.md）。
+    /// 曲目级并发（hiro `song_concurrency`；默认 4）。
     pub song_concurrency: u32,
     pub relogin: bool,
     pub email: Option<String>,
@@ -215,7 +220,7 @@ impl Default for RunOptions {
             ffmpeg_verify: false,
             faststart: true,
             concurrency: 4,
-            song_concurrency: 1,
+            song_concurrency: 4,
             relogin: false,
             email: None,
             password_file: None,
@@ -1490,6 +1495,15 @@ impl Runtime {
                     prefetched: prefetched_streams.get(&pos),
                     cover_position,
                     segment_progress: None,
+                    byte_progress: options.track_progress.as_ref().map(|cb| {
+                        let cb = cb.clone();
+                        Arc::new(move |bytes| {
+                            (cb)(TrackProgress::Transferred {
+                                index: pos,
+                                bytes,
+                            });
+                        }) as Arc<dyn Fn(u64) + Send + Sync>
+                    }),
                 };
                 // 每曲 segment 进度覆盖：归因到当前曲（index=pos），同时保留原回调
                 // （FileSteps 语义，供单曲/总体进度条使用）。
@@ -1815,6 +1829,12 @@ impl Runtime {
                 prefetched: None,
                 cover_position: None,
                 segment_progress: None,
+                byte_progress: options.track_progress.as_ref().map(|cb| {
+                    let cb = cb.clone();
+                    Arc::new(move |bytes| {
+                        (cb)(TrackProgress::Transferred { index: 0, bytes });
+                    }) as Arc<dyn Fn(u64) + Send + Sync>
+                }),
             };
             self.execute_with_fallback(ctx, base_options, validated.quality_priority)
                 .map_err(|error| Error::new(error.to_string()))
@@ -2434,6 +2454,7 @@ impl Runtime {
                     prefetched: batch_prefetched.get(&index),
                     cover_position,
                     segment_progress: None,
+                    byte_progress: None,
                 };
                 match self.execute_with_fallback(&mut ctx, base_options, validated.quality_priority) {
                     Ok(result) => succeeded.push(batch_success_payload(
@@ -2572,8 +2593,7 @@ impl Runtime {
             "succeeded": succeeded,
             "failed": failed,
             "concurrency": validated.concurrency,
-            // B3c 顺序执行；B3b 接入 scoped 线程后报真实值。
-            "song_concurrency": 1,
+            "song_concurrency": options.song_concurrency,
             "relogged_in": relogged_in,
             "precheck": ctx.precheck,
             "lease": lease_summary.unwrap_or(Value::Null),

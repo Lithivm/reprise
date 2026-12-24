@@ -18,13 +18,34 @@ const ICONS: &[(&str, &str)] = &[
     ("player-pause", r"M8 5v14m8-14v14"),
     ("player-previous", r"M12 5 2 12l10 7Zm10 0-10 7 10 7Z"),
     ("player-next", r"M2 5l10 7-10 7Zm10 0 10 7-10 7Z"),
-    ("player-shuffle", r"M3 6h2c5 0 7 12 12 12h4m-3-3 3 3-3 3M3 18h2c2 0 3-2 4-4m6-6c1-1 1-2 3-2h3m-3-3 3 3-3 3"),
-    ("player-repeat", r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3"),
-    ("player-repeat-one", r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3m4-11 2-2v6"),
-    ("player-volume-muted", r"M3 9h3l5-4v14l-5-4H3Zm12 0 6 6m0-6-6 6"),
-    ("player-volume-low", r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6"),
-    ("player-volume-medium", r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10"),
-    ("player-volume-high", r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10M19 5a10 10 0 0 1 0 14"),
+    (
+        "player-shuffle",
+        r"M3 6h2c5 0 7 12 12 12h4m-3-3 3 3-3 3M3 18h2c2 0 3-2 4-4m6-6c1-1 1-2 3-2h3m-3-3 3 3-3 3",
+    ),
+    (
+        "player-repeat",
+        r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3",
+    ),
+    (
+        "player-repeat-one",
+        r"M3 11V8a3 3 0 0 1 3-3h15m-3-3 3 3-3 3m3 5v3a3 3 0 0 1-3 3H3m3-3-3 3 3 3m4-11 2-2v6",
+    ),
+    (
+        "player-volume-muted",
+        r"M3 9h3l5-4v14l-5-4H3Zm12 0 6 6m0-6-6 6",
+    ),
+    (
+        "player-volume-low",
+        r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6",
+    ),
+    (
+        "player-volume-medium",
+        r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10",
+    ),
+    (
+        "player-volume-high",
+        r"M3 9h3l5-4v14l-5-4H3Zm11 0a4.5 4.5 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10M19 5a10 10 0 0 1 0 14",
+    ),
     (
         "magnifying-glass",
         r"m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z",
@@ -59,9 +80,22 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("x-mark", r"M6 18 18 6M6 6l12 12"),
     ("plus", r"M12 4.5v15m7.5-7.5h-15"),
-    ("arrows-up-down", r"M3 7.5 7.5 3m0 0L12 7.5M7.5 3v13.5m13.5 0L16.5 21m0 0L12 16.5m4.5 4.5V7.5"),
-    ("bars-arrow-up", r"M3 4.5h14.25M3 9h9.75M3 13.5h5.25m5.25-.75L17.25 9m0 0L21 12.75M17.25 9v12"),
-    ("bars-arrow-down", r"M3 19.5h14.25M3 15h9.75M3 10.5h5.25m11.25 3.75-3.75 3.75m0 0-3.75-3.75m3.75 3.75V3"),
+    (
+        "arrows-up-down",
+        r"M3 7.5 7.5 3m0 0L12 7.5M7.5 3v13.5m13.5 0L16.5 21m0 0L12 16.5m4.5 4.5V7.5",
+    ),
+    (
+        "arrows-pointing-out",
+        r"M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15",
+    ),
+    (
+        "bars-arrow-up",
+        r"M3 4.5h14.25M3 9h9.75M3 13.5h5.25m5.25-.75L17.25 9m0 0L21 12.75M17.25 9v12",
+    ),
+    (
+        "bars-arrow-down",
+        r"M3 19.5h14.25M3 15h9.75M3 10.5h5.25m11.25 3.75-3.75 3.75m0 0-3.75-3.75m3.75 3.75V3",
+    ),
     ("chevron-left", r"M15.75 19.5 8.25 12l7.5-7.5"),
     ("chevron-right", r"m8.25 4.5 7.5 7.5-7.5 7.5"),
     (

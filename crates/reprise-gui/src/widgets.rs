@@ -15,7 +15,7 @@ use crate::view_download::quality_label;
 pub struct Dropdown {
     id: &'static str,
     bounds: gpui::Bounds<Pixels>,
-    options: Vec<(&'static str, String)>,
+    options: Vec<(String, String)>,
     current: String,
     select: fn(&mut RepriseApp, &str, &str),
 }
@@ -26,6 +26,27 @@ pub fn dropdown(
     id: &'static str,
     current: &str,
     options: Vec<(&'static str, String)>,
+    select: fn(&mut RepriseApp, &str, &str),
+) -> Stateful<Div> {
+    dropdown_owned(
+        cx,
+        pal,
+        id,
+        current,
+        options
+            .into_iter()
+            .map(|(key, label)| (key.to_owned(), label))
+            .collect(),
+        select,
+    )
+}
+
+pub fn dropdown_owned(
+    cx: &mut Context<RepriseApp>,
+    pal: Palette,
+    id: &'static str,
+    current: &str,
+    options: Vec<(String, String)>,
     select: fn(&mut RepriseApp, &str, &str),
 ) -> Stateful<Div> {
     let display = options
@@ -89,8 +110,8 @@ impl RepriseApp {
             .iter()
             .enumerate()
             .map(|(index, (key, label))| {
-                let key = *key;
-                let selected = key == menu.current;
+                let selected = key == &menu.current;
+                let key = key.clone();
                 let row = div()
                     .id((id, index))
                     .flex()
@@ -108,7 +129,7 @@ impl RepriseApp {
                         el.child(icon("check", pal.accent_text, 13.0))
                     });
                 click(row, cx, move |this, window, cx| {
-                    select(this, id, key);
+                    select(this, id, &key);
                     this.close_dropdown(window, cx);
                 })
             });
@@ -119,7 +140,7 @@ impl RepriseApp {
             .flex_col()
             .text_sm()
             .shadow_lg()
-            .children(rows);
+            .child(scroll(id).max_h(px(220.0)).children(rows));
         let anchored = gpui::anchored()
             .attach(menu.bounds, gpui::Anchor::BottomLeft)
             .offset(gpui::point(px(0.0), px(4.0)))
@@ -397,8 +418,12 @@ pub fn icon_button(
     } else {
         click(
             btn.hover(move |s| {
-                s.bg(rgb(if primary { pal.focus_accent() } else { pal.border }))
-                    .border_color(rgb(pal.focus_accent()))
+                s.bg(rgb(if primary {
+                    pal.focus_accent()
+                } else {
+                    pal.border
+                }))
+                .border_color(rgb(pal.focus_accent()))
             })
             .cursor_pointer(),
             cx,
@@ -473,9 +498,9 @@ pub fn checkbox(
         box_el = box_el.child(icon("check", pal.accent_fg, 12.0));
     }
     click(
-        box_el.cursor_pointer().hover(move |s| {
-            s.border_color(rgb(pal.focus_accent()))
-        }),
+        box_el
+            .cursor_pointer()
+            .hover(move |s| s.border_color(rgb(pal.focus_accent()))),
         cx,
         handler,
     )

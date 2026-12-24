@@ -1560,11 +1560,46 @@ impl Engine {
             } else {
                 None
             };
-            let lyrics = if opts.write_lyrics {
-                self.api.lyrics(track.id).ok().and_then(|l| l.lrc)
+            let lyrics_doc = if opts.write_lyrics {
+                self.api.lyrics(track.id).ok()
             } else {
                 None
             };
+            let lyrics = lyrics_doc.as_ref().and_then(|l| l.lrc.clone());
+            if let Some(yrc) = lyrics_doc
+                .as_ref()
+                .and_then(|l| l.word_by_word.as_deref())
+                .filter(|text| !text.trim().is_empty())
+            {
+                let sidecar = final_path.with_extension("yrc");
+                if let Err(e) = std::fs::write(&sidecar, yrc) {
+                    warnings.push(format!("write yrc failed: {e}"));
+                }
+            }
+            let stem = final_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("");
+            if !stem.is_empty() {
+                let dir = final_path.parent().unwrap_or_else(|| std::path::Path::new(""));
+                if let Some(translation) = lyrics_doc
+                    .as_ref()
+                    .and_then(|l| l.translation.as_deref())
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    let _ = std::fs::write(
+                        dir.join(format!("{stem}.translation.lrc")),
+                        translation,
+                    );
+                }
+                if let Some(romaji) = lyrics_doc
+                    .as_ref()
+                    .and_then(|l| l.romaji.as_deref())
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    let _ = std::fs::write(dir.join(format!("{stem}.romaji.lrc")), romaji);
+                }
+            }
             let cover_mime = track
                 .album
                 .pic_url

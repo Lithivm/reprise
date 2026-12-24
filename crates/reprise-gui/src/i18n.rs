@@ -7,17 +7,39 @@ pub enum Lang {
 }
 
 impl Lang {
-    pub fn from_str(s: &str) -> Self {
-        if s.eq_ignore_ascii_case("en") {
-            Lang::En
-        } else {
-            Lang::Zh
+    /// 跟随系统界面语言：所有中文变体 → 中文，其余任何语言 → 英文。
+    pub fn from_system() -> Self {
+        #[cfg(windows)]
+        {
+            let langid = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+            return Self::from_langid(langid);
+        }
+        #[cfg(not(windows))]
+        {
+            let locale = std::env::var("LC_ALL")
+                .or_else(|_| std::env::var("LC_MESSAGES"))
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default();
+            Self::from_locale(&locale)
         }
     }
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Lang::Zh => "zh",
-            Lang::En => "en",
+
+    fn from_langid(langid: u16) -> Self {
+        // Windows LANGID 低 10 位为主语言 ID；0x04 = LANG_CHINESE（含简/繁各变体）。
+        if langid & 0x03ff == 0x04 {
+            Lang::Zh
+        } else {
+            Lang::En
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn from_locale(locale: &str) -> Self {
+        let locale = locale.to_ascii_lowercase();
+        if locale == "zh" || locale.starts_with("zh_") || locale.starts_with("zh-") {
+            Lang::Zh
+        } else {
+            Lang::En
         }
     }
 }
@@ -33,6 +55,12 @@ fn zh(key: &str) -> &'static str {
         "player_resume" => "继续",
         "player_stop" => "停止",
         "player_devices" => "输出设备",
+        "player_choose_output" => "选择输出设备",
+        "player_system_default" => "系统默认设备",
+        "player_scanning_outputs" => "正在查找输出设备…",
+        "player_wasapi_exclusive" => "WASAPI（独占）",
+        "player_wasapi_shared" => "WASAPI（共享）",
+        "player_wasapi_auto" => "WASAPI（独占优先）",
         "player_shared_allowed" => "允许共享回退",
         "player_exclusive_only" => "仅独占",
         "player_exclusive" => "独占",
@@ -42,15 +70,23 @@ fn zh(key: &str) -> &'static str {
         "player_previous" => "上一曲",
         "player_next" => "下一曲",
         "player_idle" => "未在播放",
+        "monitor_mode_fallback" => "共享（回退）",
+        "monitor_rg_off" => "关闭",
         "player_details" => "播放输出与信号路径",
         "player_mute" => "静音",
         "player_unmute" => "取消静音",
         "player_queue" => "播放队列",
+        "player_queue_title" => "当前播放列表",
         "player_enqueue" => "加入播放队列",
+        "player_play_next" => "插播",
+        "player_play_last" => "最后播放",
         "player_queue_up" => "上移",
         "player_queue_down" => "下移",
         "player_queue_remove" => "移出队列",
         "player_queue_empty" => "队列为空",
+        "player_lyrics_none" => "暂无歌词",
+        "player_lyrics" => "显示或隐藏歌词",
+        "player_open_fullscreen" => "全屏播放",
         "player_shuffle" => "乱序播放",
         "player_repeat_off" => "不循环",
         "player_repeat_all" => "队列循环",
@@ -110,6 +146,14 @@ fn zh(key: &str) -> &'static str {
         "loudness_true_peak" => "True Peak",
         "loudness_album_summary" => "专辑",
         "loudness_clip_warning" => "应用增益可能削波",
+        "replaygain_group" => "ReplayGain",
+        "replaygain_hint" => "按曲目或专辑响度标签调整播放电平",
+        "replaygain_mode" => "响度标准化",
+        "replaygain_off" => "关闭",
+        "replaygain_track" => "按曲目",
+        "replaygain_album" => "按专辑",
+        "replaygain_preamp" => "预增益",
+        "replaygain_prevent_clipping" => "防止削波",
         "mb_search" => "MusicBrainz 搜索",
         "mb_searching" => "搜索中",
         "mb_no_results" => "无匹配结果",
@@ -268,8 +312,12 @@ fn zh(key: &str) -> &'static str {
         "netease_source_gd" => "GD Studio API（免登录）",
         "netease_source_auto" => "自动（未登录用 GD Studio）",
         "netease_source_badge_gd" => "GD Studio",
-        "netease_gd_notice" => "取自 GD音乐台（music.gdstudio.xyz）公共 API，遵循 CC BY-NC 4.0：仅供学习交流、禁止商用；第三方服务随时可能限流或失效。",
-        "netease_gd_search_note" => "搜索、歌单、专辑、歌词与封面仍由网易云官方匿名接口提供；仅音频直链由 GD Studio API 解析。",
+        "netease_gd_notice" => {
+            "取自 GD音乐台（music.gdstudio.xyz）公共 API，遵循 CC BY-NC 4.0：仅供学习交流、禁止商用；第三方服务随时可能限流或失效。"
+        }
+        "netease_gd_search_note" => {
+            "搜索、歌单、专辑、歌词与封面仍由网易云官方匿名接口提供；仅音频直链由 GD Studio API 解析。"
+        }
         "account_working" => "处理中",
         "logs_subtitle" => "查看最近 500 条运行记录与错误详情。",
         "log_search" => "搜索模块或消息",
@@ -288,9 +336,13 @@ fn zh(key: &str) -> &'static str {
         "transfer_hint" => "分别设置段级与曲目级并发；不同平台使用适用的设置。",
         "network_group" => "网络",
         "network_hint" => "下载与登录使用的网络代理。留空时跟随系统代理，填写自定义代理则优先。",
-        "quality_hint" => "Apple Music 和网易云按顺序匹配；Qobuz 选择一个音质；网易云取流源决定直链来自官方账号还是 GD Studio。",
+        "quality_hint" => {
+            "Apple Music 和网易云按顺序匹配；Qobuz 选择一个音质；网易云取流源决定直链来自官方账号还是 GD Studio。"
+        }
         "devices_group" => "Apple ID 设备管理",
-        "devices_hint" => "查看当前 Apple ID 绑定的设备槽位；移除旧设备可释放授权名额，当前设备和冷却中的设备不可移除。",
+        "devices_hint" => {
+            "查看当前 Apple ID 绑定的设备槽位；移除旧设备可释放授权名额，当前设备和冷却中的设备不可移除。"
+        }
         "devices_login_hint" => "请先在账户页登录 Apple ID。",
         "devices_loading" => "正在读取设备槽位…",
         "devices_removing" => "正在移除…",
@@ -314,8 +366,12 @@ fn zh(key: &str) -> &'static str {
         "copy_error" => "复制错误",
         "error_copied" => "已复制",
         "devices_relogin" => "重新登录",
-        "devices_reauth_hint" => "Apple 要求最近完成一次身份验证后才能管理设备。请在下方重新输入 Apple ID 与密码登录后再操作。",
-        "devices_login_required" => "Apple 设备管理要求每次使用前重新验证身份（重启软件后不会复用登录态）。请输入 Apple ID 与密码登录后查看设备槽位；本次运行期间登录后可直接刷新/解绑。",
+        "devices_reauth_hint" => {
+            "Apple 要求最近完成一次身份验证后才能管理设备。请在下方重新输入 Apple ID 与密码登录后再操作。"
+        }
+        "devices_login_required" => {
+            "Apple 设备管理要求每次使用前重新验证身份（重启软件后不会复用登录态）。请输入 Apple ID 与密码登录后查看设备槽位；本次运行期间登录后可直接刷新/解绑。"
+        }
         "devices_login_and_load" => "登录并加载设备",
         "settings_save_hint" => "保存后写入 reprise.toml。",
         "update_group" => "关于",
@@ -346,6 +402,12 @@ fn en(key: &str) -> &'static str {
         "player_resume" => "Resume",
         "player_stop" => "Stop",
         "player_devices" => "Output devices",
+        "player_choose_output" => "Select an output device",
+        "player_system_default" => "System default device",
+        "player_scanning_outputs" => "Finding output devices…",
+        "player_wasapi_exclusive" => "WASAPI (Exclusive)",
+        "player_wasapi_shared" => "WASAPI (Shared)",
+        "player_wasapi_auto" => "WASAPI (Exclusive preferred)",
         "player_shared_allowed" => "Allow shared fallback",
         "player_exclusive_only" => "Exclusive only",
         "player_exclusive" => "Exclusive",
@@ -355,15 +417,23 @@ fn en(key: &str) -> &'static str {
         "player_previous" => "Previous",
         "player_next" => "Next",
         "player_idle" => "Not playing",
+        "monitor_mode_fallback" => "Shared (fallback)",
+        "monitor_rg_off" => "Off",
         "player_details" => "Playback output and signal path",
         "player_mute" => "Mute",
         "player_unmute" => "Unmute",
         "player_queue" => "Playback queue",
+        "player_queue_title" => "Current playlist",
         "player_enqueue" => "Add to playback queue",
+        "player_play_next" => "Play next",
+        "player_play_last" => "Play last",
         "player_queue_up" => "Move up",
         "player_queue_down" => "Move down",
         "player_queue_remove" => "Remove from queue",
         "player_queue_empty" => "Queue is empty",
+        "player_lyrics_none" => "No lyrics",
+        "player_lyrics" => "Toggle lyrics",
+        "player_open_fullscreen" => "Full screen player",
         "player_shuffle" => "Shuffle",
         "player_repeat_off" => "Repeat off",
         "player_repeat_all" => "Repeat queue",
@@ -423,6 +493,14 @@ fn en(key: &str) -> &'static str {
         "loudness_true_peak" => "True Peak",
         "loudness_album_summary" => "Album",
         "loudness_clip_warning" => "Gain may clip",
+        "replaygain_group" => "ReplayGain",
+        "replaygain_hint" => "Adjust playback level from track or album loudness tags",
+        "replaygain_mode" => "Loudness normalization",
+        "replaygain_off" => "Off",
+        "replaygain_track" => "Track",
+        "replaygain_album" => "Album",
+        "replaygain_preamp" => "Preamp",
+        "replaygain_prevent_clipping" => "Prevent clipping",
         "mb_search" => "MusicBrainz search",
         "mb_searching" => "Searching",
         "mb_no_results" => "No matches",
@@ -438,14 +516,18 @@ fn en(key: &str) -> &'static str {
         "lib_album_meta" => "Album info",
         "lib_edit_track_title" => "Edit track metadata",
         "lib_batch_edit_title" => "Batch edit track metadata",
-        "lib_batch_edit_hint" => "To merge into one album, enable and fill in both Album and Album Artist.",
+        "lib_batch_edit_hint" => {
+            "To merge into one album, enable and fill in both Album and Album Artist."
+        }
         "lib_batch_edit_none" => "Select at least one field to edit",
         "lib_batch_edit" => "Batch edit",
         "lib_select_all" => "Select all",
         "edit_failed" => "Edit failed",
         "edit_invalid" => "Invalid field value",
         "lib_delete_title" => "Delete album",
-        "lib_delete_body" => "Moves {n} files of this album (audio, cover and lyric sidecars) to the Recycle Bin.",
+        "lib_delete_body" => {
+            "Moves {n} files of this album (audio, cover and lyric sidecars) to the Recycle Bin."
+        }
         "lib_delete_confirm" => "Delete",
         "lib_meta_title" => "Title",
         "lib_meta_artist" => "Artist",
@@ -561,9 +643,7 @@ fn en(key: &str) -> &'static str {
         "album_tracks_retry" => "Retry",
         "workspace" => "WORKSPACE",
         "source_netease" => "NetEase Cloud Music",
-        "download_subtitle" => {
-            "Search for songs or albums to compare versions across providers."
-        }
+        "download_subtitle" => "Search for songs or albums to compare versions across providers.",
         "search_ready" => "Find music",
         "searching_hint" => "Waiting for the selected providers to respond.",
         "search_retry_hint" => "Try a different query or select other providers.",
@@ -585,14 +665,20 @@ fn en(key: &str) -> &'static str {
         "netease_source_gd" => "GD Studio API (no login)",
         "netease_source_auto" => "Auto (GD Studio when logged out)",
         "netease_source_badge_gd" => "GD Studio",
-        "netease_gd_notice" => "Resolved via GD Music Studio (music.gdstudio.xyz) public API under CC BY-NC 4.0: for study only, no commercial use; the third-party service may throttle or stop at any time.",
-        "netease_gd_search_note" => "Search, playlists, albums, lyrics and covers still use NetEase's anonymous API; only audio stream URLs are resolved by GD Studio.",
+        "netease_gd_notice" => {
+            "Resolved via GD Music Studio (music.gdstudio.xyz) public API under CC BY-NC 4.0: for study only, no commercial use; the third-party service may throttle or stop at any time."
+        }
+        "netease_gd_search_note" => {
+            "Search, playlists, albums, lyrics and covers still use NetEase's anonymous API; only audio stream URLs are resolved by GD Studio."
+        }
         "account_working" => "Working",
         "logs_subtitle" => "Inspect the latest 500 log records and error details.",
         "log_search" => "Search modules or messages",
         "log_copy" => "Copy filtered logs",
         "log_level" => "Filter",
-        "log_file_hint" => "Logs are not written to disk; the latest 500 entries stay in memory and are also written to stderr.",
+        "log_file_hint" => {
+            "Logs are not written to disk; the latest 500 entries stay in memory and are also written to stderr."
+        }
         "log_all" => "All",
         "log_empty_hint" => "Log records will appear here as the app runs.",
         "log_filter_empty" => "No records match the current filters.",
@@ -606,10 +692,16 @@ fn en(key: &str) -> &'static str {
         "transfer_group" => "Connection and concurrency",
         "transfer_hint" => "Segment and track concurrency are configured separately.",
         "network_group" => "Network",
-        "network_hint" => "Network proxy for downloads and logins. Empty follows the system proxy; a custom value takes precedence.",
-        "quality_hint" => "Apple Music and NetEase match in order. Qobuz uses a single quality. The NetEase audio source picks official account or GD Studio for stream URLs.",
+        "network_hint" => {
+            "Network proxy for downloads and logins. Empty follows the system proxy; a custom value takes precedence."
+        }
+        "quality_hint" => {
+            "Apple Music and NetEase match in order. Qobuz uses a single quality. The NetEase audio source picks official account or GD Studio for stream URLs."
+        }
         "devices_group" => "Apple ID devices",
-        "devices_hint" => "View devices bound to this Apple ID. Removing an old device frees a slot; current and cooling-down devices cannot be removed.",
+        "devices_hint" => {
+            "View devices bound to this Apple ID. Removing an old device frees a slot; current and cooling-down devices cannot be removed."
+        }
         "devices_login_hint" => "Log in with your Apple ID on the Account page first.",
         "devices_loading" => "Loading device slots…",
         "devices_removing" => "Removing…",
@@ -624,17 +716,25 @@ fn en(key: &str) -> &'static str {
         "devices_registered" => "Registered",
         "devices_remove" => "Remove",
         "devices_confirm_title" => "Remove device?",
-        "devices_confirm_body" => "This will unbind the following device from your Apple ID. This cannot be undone:",
+        "devices_confirm_body" => {
+            "This will unbind the following device from your Apple ID. This cannot be undone:"
+        }
         "devices_confirm_action" => "Remove device",
-        "devices_current_warning" => "This is the current device using this Apple ID. Removing it may require signing in again.",
+        "devices_current_warning" => {
+            "This is the current device using this Apple ID. Removing it may require signing in again."
+        }
         "devices_removed" => "Device removed",
         "devices_copy_error" => "Copy error",
         "devices_error_copied" => "Error copied",
         "copy_error" => "Copy error",
         "error_copied" => "Copied",
         "devices_relogin" => "Sign in again",
-        "devices_reauth_hint" => "Apple requires a recent authentication before device slots can be managed. Re-enter your Apple ID and password below to sign in again.",
-        "devices_login_required" => "Apple device management requires a fresh authentication before each use (login state is not reused after an app restart). Enter your Apple ID and password to load device slots; after signing in once, refresh/unbind work for this session.",
+        "devices_reauth_hint" => {
+            "Apple requires a recent authentication before device slots can be managed. Re-enter your Apple ID and password below to sign in again."
+        }
+        "devices_login_required" => {
+            "Apple device management requires a fresh authentication before each use (login state is not reused after an app restart). Enter your Apple ID and password to load device slots; after signing in once, refresh/unbind work for this session."
+        }
         "devices_login_and_load" => "Sign in and load devices",
         "settings_save_hint" => "Save to write changes to reprise.toml.",
         "update_group" => "About",

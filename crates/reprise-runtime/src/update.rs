@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 pub const REPO: &str = "Lithivm/reprise";
 pub const ASSET_NAME: &str = "reprise-windows-x64.zip";
-pub const EXE_NAME: &str = "reprise-gui.exe";
+pub const EXE_NAME: &str = "Reprise.exe";
 const UPDATE_DIR: &str = "update";
 const MAX_ZIP_BYTES: usize = 256 * 1024 * 1024;
 const MAX_EXE_BYTES: u64 = 256 * 1024 * 1024;
@@ -403,7 +403,7 @@ fn extract_exe_from_zip(zip: &[u8]) -> Result<Vec<u8>, String> {
         let name = String::from_utf8_lossy(raw_name);
         let base = name.rsplit(['/', '\\']).next().unwrap_or("");
 
-        if base == EXE_NAME {
+        if base.eq_ignore_ascii_case(EXE_NAME) {
             if uncompressed_size as u64 > MAX_EXE_BYTES {
                 return Err("更新程序过大，已拒绝".to_owned());
             }

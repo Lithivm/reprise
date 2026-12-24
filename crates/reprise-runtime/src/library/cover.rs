@@ -120,13 +120,17 @@ fn sanitize_lrc_part(value: &str) -> String {
         .collect()
 }
 
-/// 找同目录歌词：同名 `.lrc` 优先，其次 `曲名 - 艺人.lrc`、`艺人 - 曲名.lrc`。
+/// 找同目录歌词：同名优先（.ttml/.yrc 逐词优先于 .lrc/.txt），
+/// 其次 `曲名 - 艺人.*`、`艺人 - 曲名.*`。
 pub fn find_lyrics(audio_path: &Path, title: &str, artist: &str) -> Option<PathBuf> {
+    const EXTENSIONS: [&str; 4] = ["ttml", "yrc", "lrc", "txt"];
     let dir = audio_path.parent()?;
     if let Some(stem) = audio_path.file_stem().and_then(|s| s.to_str()) {
-        let direct = dir.join(format!("{stem}.lrc"));
-        if direct.is_file() {
-            return Some(direct);
+        for extension in EXTENSIONS {
+            let direct = dir.join(format!("{stem}.{extension}"));
+            if direct.is_file() {
+                return Some(direct);
+            }
         }
     }
     let title = sanitize_lrc_part(title);
@@ -135,9 +139,11 @@ pub fn find_lyrics(audio_path: &Path, title: &str, artist: &str) -> Option<PathB
         if first.is_empty() || second.is_empty() {
             continue;
         }
-        let candidate = dir.join(format!("{first} - {second}.lrc"));
-        if candidate.is_file() {
-            return Some(candidate);
+        for extension in EXTENSIONS {
+            let candidate = dir.join(format!("{first} - {second}.{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     // Windows 文件系统大小写不敏感，直接命中；大小写不一致的情况由同名路径已覆盖。

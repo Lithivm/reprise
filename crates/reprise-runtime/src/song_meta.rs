@@ -595,8 +595,32 @@ impl Runtime {
             match (dev_tok, mut_token) {
                 (Some(_dev), Some(_mut)) => {
                     let storefront = resolve_storefront(ctx, options.link);
-                    let mut lyric_doc =
-                        fetch_amp_lyrics(&ctx.traced_http, options.adam_id, Some(&storefront), &_dev, &_mut);
+                    let mut lyric_doc = match fetch_amp_lyrics(
+                        &ctx.traced_http,
+                        options.adam_id,
+                        Some(&storefront),
+                        &_dev,
+                        &_mut,
+                    ) {
+                        Ok(None) => {
+                            let session_storefront = storefront_country_code(
+                                Some(&lock_mutex(&ctx.session_core).session.storefront),
+                                "",
+                            );
+                            if !session_storefront.is_empty() && session_storefront != storefront {
+                                fetch_amp_lyrics(
+                                    &ctx.traced_http,
+                                    options.adam_id,
+                                    Some(&session_storefront),
+                                    &_dev,
+                                    &_mut,
+                                )
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        other => other,
+                    };
                     // hiro retries once with refreshed tokens when the cached
                     // media-user token was rejected mid-flight. reprised errors
                     // carry no type, so any failure triggers the refresh when a

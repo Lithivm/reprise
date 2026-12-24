@@ -301,9 +301,9 @@ impl RepriseApp {
         let is_album = first.kind.is_album();
         let is_artist = first.kind.is_artist();
         let cover = if is_artist {
-            widgets::cover(pal, "user-circle", 52.0).into_any_element()
+            widgets::cover(pal, "user-circle", 88.0).into_any_element()
         } else {
-            self.cover_tile(cover_url, 52.0, cx)
+            self.cover_tile(cover_url, 88.0, cx)
         };
         let kind_colors = if is_album || is_artist {
             (pal.accent_soft, pal.accent_text)
@@ -348,17 +348,20 @@ impl RepriseApp {
                             .child(widgets::badge(kind_colors.0, kind_colors.1, kind_label))
                             .child(
                                 div()
-                                    .truncate()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(18.0))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .whitespace_normal()
                                     .child(first.title.clone()),
                             ),
                     )
                     .when(!first.artist.is_empty(), |el| {
                         el.child(
                             div()
-                                .truncate()
-                                .text_sm()
+                                .text_size(px(16.0))
                                 .text_color(rgb(pal.muted))
+                                .whitespace_normal()
                                 .child(first.artist.clone()),
                         )
                     }),

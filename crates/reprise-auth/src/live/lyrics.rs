@@ -42,6 +42,13 @@ pub struct TtmlLine {
     pub key: String,
     pub translation: String,
     pub transliteration: String,
+    /// 对唱/角色属性（`ttm:agent`）。
+    pub agent: String,
+    /// 背景人声（`ttm:role="x-bg"`）。
+    pub background: bool,
+    /// 主行内嵌的背景人声文本（`<span ttm:role="x-bg">`）。
+    pub background_text: String,
+    pub background_segments: Vec<TtmlSegment>,
 }
 
 /// A parsed TTML lyric document grouped into stanzas (one per `<div>`).
@@ -327,7 +334,11 @@ fn collect_lyrics_extras(
     (translations, transliterations, translation_type)
 }
 
-fn collect_segments(element: &XmlNode, parts: &mut Vec<TtmlSegment>) {
+fn collect_segments_into(
+    element: &XmlNode,
+    parts: &mut Vec<TtmlSegment>,
+    background: &mut Vec<TtmlSegment>,
+) {
     let timed = element.name == "span";
     let begin = if timed {
         parse_ttml_attr_ms(element, "begin")
@@ -353,8 +364,10 @@ fn collect_segments(element: &XmlNode, parts: &mut Vec<TtmlSegment>) {
                 begin_ms: None,
                 end_ms: None,
             });
+        } else if attr(child, "role") == "x-bg" {
+            collect_segments_into(child, background, &mut Vec::new());
         } else {
-            collect_segments(child, parts);
+            collect_segments_into(child, parts, background);
         }
         if !child.tail.is_empty() {
             if let Some(previous) = parts.last_mut() {
@@ -376,7 +389,12 @@ fn parse_ttml_line(
     transliterations: &BTreeMap<String, String>,
 ) -> TtmlLine {
     let mut parts: Vec<TtmlSegment> = Vec::new();
-    collect_segments(paragraph, &mut parts);
+    let mut background_segments: Vec<TtmlSegment> = Vec::new();
+    collect_segments_into(paragraph, &mut parts, &mut background_segments);
+    let background_text = background_segments
+        .iter()
+        .map(|part| part.text.as_str())
+        .collect::<String>();
     let key = attr(paragraph, "key");
     let text = parts.iter().map(|part| part.text.as_str()).collect::<String>();
     let translation = if key.is_empty() {
@@ -389,6 +407,8 @@ fn parse_ttml_line(
     } else {
         transliterations.get(&key).cloned().unwrap_or_default()
     };
+    let agent = attr(paragraph, "agent");
+    let background = attr(paragraph, "role") == "x-bg";
     TtmlLine {
         text,
         begin_ms: parse_ttml_attr_ms(paragraph, "begin"),
@@ -397,6 +417,10 @@ fn parse_ttml_line(
         key,
         translation,
         transliteration,
+        agent,
+        background,
+        background_text,
+        background_segments,
     }
 }
 

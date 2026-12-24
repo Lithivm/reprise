@@ -187,6 +187,7 @@ impl RepriseApp {
                         track.result.is_none()
                             && track
                                 .sample
+                                .or(track.byte_sample)
                                 .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
                     })
                     .map(|track| track.speed)

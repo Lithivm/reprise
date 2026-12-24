@@ -805,6 +805,9 @@ pub struct QobuzDownloadArgs {
     /// 不嵌入封面
     #[arg(long)]
     pub no_cover: bool,
+    /// 不抓取歌词（缺省尽力获取 Qobuz 歌词并写入同名 `.lrc`）
+    #[arg(long)]
+    pub no_lyrics: bool,
     /// 覆盖已存在文件（缺省断点续传）
     #[arg(long)]
     pub overwrite: bool,

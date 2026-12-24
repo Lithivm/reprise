@@ -14,7 +14,7 @@ use wasapi::{
     WasapiError, WaveFormat, GUID,
 };
 
-use super::{SampleKind, SourceFormat};
+use super::{OutputPreference, SampleKind, SourceFormat};
 
 const BUFFER_SIZE_NOT_ALIGNED: u32 = 0x8889_0019;
 
@@ -212,36 +212,55 @@ pub struct RenderStream {
 
 impl RenderStream {
     pub fn open(id: &str, source: SourceFormat, allow_shared: bool) -> Result<Self, OutputError> {
+        Self::open_with_preference(id, source, allow_shared.into())
+    }
+
+    pub fn open_with_preference(
+        id: &str,
+        source: SourceFormat,
+        preference: OutputPreference,
+    ) -> Result<Self, OutputError> {
         let apartment = Apartment::enter()?;
         let enumerator = DeviceEnumerator::new()?;
-        let device = enumerator.get_device(id)?;
+        let device = if id.is_empty() {
+            enumerator.get_default_device(Direction::Render)?
+        } else {
+            enumerator.get_device(id)?
+        };
         if device.get_state()? != DeviceState::Active {
             return Err(OutputError::MissingDevice);
         }
         let invalidated = Arc::new(AtomicBool::new(false));
-        let notifications = watch_endpoint(&enumerator, id, &invalidated)?;
+        let notifications = watch_endpoint(&enumerator, &device.get_id()?, &invalidated)?;
         let format = source_wave_format(source)?;
-        let (client, selected, fallback, mix) = match open_exclusive(&device, &format) {
-            Ok((client, selected)) => (client, selected, None, None),
-            Err(
-                reason @ (OutputError::UnsupportedFormat
-                | OutputError::DeviceInUse
-                | OutputError::ExclusiveDisabled),
-            ) if allow_shared => {
-                let mut client = device.get_iaudioclient()?;
-                let mix = client.get_mixformat()?;
-                client.initialize_client(
-                    &format,
-                    Direction::Render,
-                    StreamMode::EventsShared {
-                        autoconvert: true,
-                        buffer_duration_hns: 0,
-                    },
-                    None,
-                )?;
-                (client, format, Some(reason), Some(mix))
+        let open_shared = |fallback| {
+            let mut client = device.get_iaudioclient()?;
+            let mix = client.get_mixformat()?;
+            client.initialize_client(
+                &format,
+                Direction::Render,
+                StreamMode::EventsShared {
+                    autoconvert: true,
+                    buffer_duration_hns: 0,
+                },
+                None,
+            )?;
+            Ok::<_, OutputError>((client, format.clone(), fallback, Some(mix)))
+        };
+        let (client, selected, fallback, mix) = if preference == OutputPreference::Shared {
+            open_shared(None)?
+        } else {
+            match open_exclusive(&device, &format) {
+                Ok((client, selected)) => (client, selected, None, None),
+                Err(
+                    reason @ (OutputError::UnsupportedFormat
+                    | OutputError::DeviceInUse
+                    | OutputError::ExclusiveDisabled),
+                ) if preference == OutputPreference::ExclusiveWithFallback => {
+                    open_shared(Some(reason))?
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
         };
         let event = client.set_get_eventhandle()?;
         let render = client.get_audiorenderclient()?;
@@ -252,7 +271,7 @@ impl RenderStream {
             return Err(OutputError::Driver(None));
         }
         let path = OutputPath {
-            mode: if fallback.is_some() {
+            mode: if mix.is_some() {
                 OutputMode::Shared
             } else {
                 OutputMode::Exclusive

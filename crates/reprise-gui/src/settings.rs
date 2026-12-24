@@ -5,6 +5,8 @@
 //! - GUI 私有键（theme/language/每供应商质量链/cover/lyrics）写在 `[gui]` 段，
 //!   CLI 解析时跳过该段（见 reprise-cli config.rs）。
 
+use reprise_runtime::library::{ReplayGainMode, ReplayGainSettings};
+use reprise_runtime::player::OutputPreference;
 use std::path::Path;
 
 pub const CONFIG_PATH: &str = "reprise.toml";
@@ -21,9 +23,9 @@ pub fn resolve_out_dir(raw: &str) -> String {
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
+    pub language: Option<crate::i18n::Lang>,
     pub theme: String,
     pub theme_family: String,
-    pub language: String, // zh | en
     pub out_dir: String,
     pub proxy: String,
     pub concurrency: u32,
@@ -57,20 +59,21 @@ pub struct Settings {
     pub replaygain_write_r128: bool,
     pub playback_endpoint_id: String,
     pub playback_endpoint_name: String,
-    pub playback_shared: bool,
+    pub playback_output: OutputPreference,
     pub playback_volume: u8,
+    pub lyrics_offset_ms: i64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: None,
             theme: "system".into(),
             theme_family: "nethub".into(),
-            language: "zh".into(),
             out_dir: "downloads".into(),
             proxy: String::new(),
             concurrency: 4,
-            song_concurrency: 1,
+            song_concurrency: 4,
             name_template: String::new(),
             dir_template: String::new(),
             overwrite: false,
@@ -90,8 +93,9 @@ impl Default for Settings {
             replaygain_write_r128: false,
             playback_endpoint_id: String::new(),
             playback_endpoint_name: String::new(),
-            playback_shared: true,
+            playback_output: OutputPreference::Shared,
             playback_volume: 100,
+            lyrics_offset_ms: 0,
         }
     }
 }
@@ -135,6 +139,14 @@ fn str_list(table: &toml::Table, key: &str, fallback: Vec<String>) -> Vec<String
 }
 
 impl Settings {
+    pub fn replaygain_settings(&self) -> ReplayGainSettings {
+        ReplayGainSettings {
+            mode: ReplayGainMode::parse(&self.replaygain_mode),
+            preamp_db: self.replaygain_preamp_db,
+            prevent_clipping: self.replaygain_prevent_clipping,
+        }
+    }
+
     /// 读取 `reprise.toml`（不存在则全默认）。解析失败不致命：回默认值。
     pub fn load(path: &Path) -> Self {
         let mut s = Settings::default();
@@ -156,9 +168,13 @@ impl Settings {
             s.overwrite = bool_val(defaults, "overwrite", s.overwrite);
         }
         if let Some(gui) = doc.get("gui").and_then(|v| v.as_table()) {
+            s.language = match gui.get("language").and_then(toml::Value::as_str) {
+                Some("zh") => Some(crate::i18n::Lang::Zh),
+                Some("en") => Some(crate::i18n::Lang::En),
+                _ => None,
+            };
             s.theme = str_val(gui, "theme", &s.theme);
             s.theme_family = str_val(gui, "theme_family", &s.theme_family);
-            s.language = str_val(gui, "language", &s.language);
             s.embed_cover = bool_val(gui, "embed_cover", s.embed_cover);
             s.fetch_lyrics = bool_val(gui, "fetch_lyrics", s.fetch_lyrics);
             s.chain_apple = str_list(gui, "chain_apple", s.chain_apple);
@@ -197,8 +213,7 @@ impl Settings {
                 "off" | "track" | "album" => rg_mode,
                 _ => "off".into(),
             };
-            s.replaygain_preamp_db =
-                float_val(gui, "replaygain_preamp_db", s.replaygain_preamp_db);
+            s.replaygain_preamp_db = float_val(gui, "replaygain_preamp_db", s.replaygain_preamp_db);
             s.replaygain_prevent_clipping = bool_val(
                 gui,
                 "replaygain_prevent_clipping",
@@ -208,12 +223,25 @@ impl Settings {
                 bool_val(gui, "replaygain_write_r128", s.replaygain_write_r128);
             s.playback_endpoint_id = str_val(gui, "playback_endpoint_id", "");
             s.playback_endpoint_name = str_val(gui, "playback_endpoint_name", "");
-            s.playback_shared = bool_val(gui, "playback_shared", true);
+            s.playback_output = match gui.get("playback_output").and_then(toml::Value::as_str) {
+                Some("exclusive") => OutputPreference::Exclusive,
+                Some("shared") => OutputPreference::Shared,
+                Some("exclusive_with_fallback") => OutputPreference::ExclusiveWithFallback,
+                _ => gui
+                    .get("playback_shared")
+                    .and_then(toml::Value::as_bool)
+                    .map_or(OutputPreference::Shared, OutputPreference::from),
+            };
             s.playback_volume = gui
                 .get("playback_volume")
                 .and_then(toml::Value::as_integer)
                 .filter(|volume| (0..=100).contains(volume))
                 .unwrap_or(100) as u8;
+            s.lyrics_offset_ms = gui
+                .get("lyrics_offset_ms")
+                .and_then(toml::Value::as_integer)
+                .map(|value| value.clamp(-5000, 5000))
+                .unwrap_or(s.lyrics_offset_ms);
         }
         s.out_dir = resolve_out_dir(&s.out_dir);
         s
@@ -297,14 +325,19 @@ impl Settings {
             .and_then(|v| v.as_table())
             .cloned()
             .unwrap_or_default();
+        if let Some(language) = self.language {
+            let code = match language {
+                crate::i18n::Lang::Zh => "zh",
+                crate::i18n::Lang::En => "en",
+            };
+            gui.insert("language".into(), toml::Value::String(code.into()));
+        } else {
+            gui.remove("language");
+        }
         gui.insert("theme".into(), toml::Value::String(self.theme.clone()));
         gui.insert(
             "theme_family".into(),
             toml::Value::String(self.theme_family.clone()),
-        );
-        gui.insert(
-            "language".into(),
-            toml::Value::String(self.language.clone()),
         );
         gui.insert(
             "netease_source".into(),
@@ -335,10 +368,32 @@ impl Settings {
             toml::Value::Boolean(self.replaygain_write_r128),
         );
         gui.insert("embed_cover".into(), toml::Value::Boolean(self.embed_cover));
-        gui.insert("playback_endpoint_id".into(), toml::Value::String(self.playback_endpoint_id.clone()));
-        gui.insert("playback_endpoint_name".into(), toml::Value::String(self.playback_endpoint_name.clone()));
-        gui.insert("playback_shared".into(), toml::Value::Boolean(self.playback_shared));
-        gui.insert("playback_volume".into(), toml::Value::Integer(i64::from(self.playback_volume)));
+        gui.insert(
+            "playback_endpoint_id".into(),
+            toml::Value::String(self.playback_endpoint_id.clone()),
+        );
+        gui.insert(
+            "playback_endpoint_name".into(),
+            toml::Value::String(self.playback_endpoint_name.clone()),
+        );
+        gui.remove("playback_shared");
+        let playback_output = match self.playback_output {
+            OutputPreference::Exclusive => "exclusive",
+            OutputPreference::Shared => "shared",
+            OutputPreference::ExclusiveWithFallback => "exclusive_with_fallback",
+        };
+        gui.insert(
+            "playback_output".into(),
+            toml::Value::String(playback_output.into()),
+        );
+        gui.insert(
+            "playback_volume".into(),
+            toml::Value::Integer(i64::from(self.playback_volume)),
+        );
+        gui.insert(
+            "lyrics_offset_ms".into(),
+            toml::Value::Integer(self.lyrics_offset_ms),
+        );
         gui.insert(
             "fetch_lyrics".into(),
             toml::Value::Boolean(self.fetch_lyrics),
@@ -392,28 +447,42 @@ mod tests {
         std::fs::write(&path, "[library]\nroots = ['C:/Music']\n").unwrap();
         let defaults = Settings::load(&path);
         assert!(defaults.playback_endpoint_id.is_empty());
-        assert!(defaults.playback_shared);
+        assert_eq!(
+            defaults.playback_output,
+            OutputPreference::Shared
+        );
         assert_eq!(defaults.playback_volume, 100);
 
         let settings = Settings {
             playback_endpoint_id: "saved-endpoint-id".into(),
             playback_endpoint_name: "测试输出设备".into(),
-            playback_shared: false,
+            playback_output: OutputPreference::Shared,
             playback_volume: 67,
             ..defaults
         };
         settings.save(&path).unwrap();
         let loaded = Settings::load(&path);
         assert_eq!(loaded.playback_endpoint_id, settings.playback_endpoint_id);
-        assert_eq!(loaded.playback_endpoint_name, settings.playback_endpoint_name);
-        assert!(!loaded.playback_shared);
+        assert_eq!(
+            loaded.playback_endpoint_name,
+            settings.playback_endpoint_name
+        );
+        assert_eq!(loaded.playback_output, OutputPreference::Shared);
         assert_eq!(loaded.playback_volume, 67);
         assert!(std::fs::read_to_string(&path).unwrap().contains("C:/Music"));
 
+        std::fs::write(&path, "[gui]\nplayback_shared = false\n").unwrap();
+        assert_eq!(
+            Settings::load(&path).playback_output,
+            OutputPreference::Exclusive
+        );
         std::fs::write(&path, "[gui\n").unwrap();
         let recovered = Settings::load(&path);
         assert!(recovered.playback_endpoint_id.is_empty());
-        assert!(recovered.playback_shared);
+        assert_eq!(
+            recovered.playback_output,
+            OutputPreference::Shared
+        );
         assert_eq!(recovered.playback_volume, 100);
         std::fs::remove_file(path).unwrap();
     }
@@ -446,7 +515,8 @@ mod tests {
 
     #[test]
     fn save_omits_empty_optional_strings_and_cleans_polluted_file() {
-        let dir = std::env::temp_dir().join(format!("reprise-gui-empty-tpl-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("reprise-gui-empty-tpl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("reprise.toml");
         // 模拟历史污染：GUI 曾写入空模板/空代理，CLI 解析这些键会报错。
@@ -507,7 +577,10 @@ mod tests {
         assert_eq!(g["custom_gui"].as_integer(), Some(1));
         assert!(doc["other"].as_table().unwrap()["keep"].as_bool().unwrap());
         assert_eq!(
-            doc["library"].as_table().unwrap()["roots"].as_array().unwrap()[0].as_str(),
+            doc["library"].as_table().unwrap()["roots"]
+                .as_array()
+                .unwrap()[0]
+                .as_str(),
             Some("C:/Music")
         );
         let _ = std::fs::remove_dir_all(&dir);

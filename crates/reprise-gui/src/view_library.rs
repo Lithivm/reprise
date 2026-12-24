@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    Context, Div, Entity, FontWeight, Image, KeyDownEvent, ObjectFit, div, img, prelude::*, px,
-    relative, rgb, rgba,
+    ClickEvent, Context, Div, Entity, FontWeight, Image, KeyDownEvent, MouseButton, MouseDownEvent,
+    ObjectFit, Pixels, Point, anchored, div, img, prelude::*, px, relative, rgb, rgba,
 };
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
@@ -38,12 +38,22 @@ pub struct LibraryUiState {
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
     pub batch_edit_modal: Option<BatchEditModalState>,
+    pub batch_selecting: bool,
     pub selected_tracks: HashSet<i64>,
+    pub track_menu: Option<TrackContextMenu>,
     pub hovered_cover: Option<String>,
     pub loudness_scanning: bool,
     pub loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub loudness_modal: Option<LoudnessModal>,
     pub mb_modal: Option<MbModalState>,
+}
+
+#[derive(Clone)]
+pub struct TrackContextMenu {
+    pub position: Point<Pixels>,
+    pub path: String,
+    pub track: reprise_runtime::player::QueueTrack,
+    pub info: crate::view_player::PlayerTrackInfo,
 }
 
 #[derive(Clone)]
@@ -210,7 +220,9 @@ impl LibraryUiState {
             album_menu_open: false,
             edit_modal: None,
             batch_edit_modal: None,
+            batch_selecting: false,
             selected_tracks: HashSet::new(),
+            track_menu: None,
             hovered_cover: None,
             loudness_scanning: false,
             loudness_cancel: None,
@@ -270,12 +282,12 @@ fn fmt_total_duration(ms: i64) -> String {
 
 #[cfg(windows)]
 fn recycle_paths(paths: &[String]) -> Result<(), String> {
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::{
-        SHFileOperationW, SHFILEOPSTRUCTW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-        FOF_SILENT, FO_DELETE,
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
     };
+    use windows::core::PCWSTR;
     if paths.is_empty() {
         return Ok(());
     }
@@ -386,7 +398,8 @@ impl RepriseApp {
         let Some(db) = open_library_db() else {
             return;
         };
-        self.library.albums = library::list_albums(&db, AlbumSort::TitleAsc, None).unwrap_or_default();
+        self.library.albums =
+            library::list_albums(&db, AlbumSort::TitleAsc, None).unwrap_or_default();
         self.library.manual_order =
             LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).album_order;
         self.library.roots = library::list_roots(&db).unwrap_or_default();
@@ -497,7 +510,9 @@ impl RepriseApp {
             self.library.selected_album = Some(key.to_owned());
             self.library.detail = Some(detail);
             self.library.expanded_track = None;
+            self.library.batch_selecting = false;
             self.library.selected_tracks.clear();
+            self.library.track_menu = None;
         }
         cx.notify();
     }
@@ -628,8 +643,7 @@ impl RepriseApp {
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<(), String> {
-                library::write_track_tags(Path::new(&path), &tags)
-                    .map_err(|e| e.to_string())?;
+                library::write_track_tags(Path::new(&path), &tags).map_err(|e| e.to_string())?;
                 rescan_roots()
             })();
             let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
@@ -718,6 +732,7 @@ impl RepriseApp {
         }
         let paths = modal.paths.clone();
         self.library.batch_edit_modal = None;
+        self.library.batch_selecting = false;
         self.library.selected_tracks.clear();
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
@@ -777,9 +792,7 @@ impl RepriseApp {
             }
         }
         let count = paths.len();
-        let body = self
-            .t("lib_delete_body")
-            .replace("{n}", &count.to_string());
+        let body = self.t("lib_delete_body").replace("{n}", &count.to_string());
         let dialog = crate::feedback::DialogState {
             title: self.t("lib_delete_title").to_owned(),
             body,
@@ -855,17 +868,13 @@ impl RepriseApp {
             .bg(rgb(pal.card))
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    ),
+                div().flex().items_center().flex_shrink_0().child(
+                    div()
+                        .flex_1()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                ),
             )
             .child(
                 div()
@@ -939,7 +948,11 @@ impl RepriseApp {
     pub fn render_library_batch_edit_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let pal = self.pal();
         let entries = self.library.batch_edit_modal.as_ref()?.entries.clone();
-        let count = self.library.batch_edit_modal.as_ref().map_or(0, |m| m.paths.len());
+        let count = self
+            .library
+            .batch_edit_modal
+            .as_ref()
+            .map_or(0, |m| m.paths.len());
         let title = self.t("lib_batch_edit_title");
         let hint = self.t("lib_batch_edit_hint");
         let mut fields = div().flex().flex_col().gap_3();
@@ -1013,12 +1026,7 @@ impl RepriseApp {
                                     .child(format!("{count} {}", self.t("lib_track_unit"))),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(hint),
-                    ),
+                    .child(div().text_sm().text_color(rgb(pal.muted)).child(hint)),
             )
             .child(
                 div()
@@ -1107,9 +1115,7 @@ impl RepriseApp {
         if let Some(modal) = self.library.loudness_modal.as_mut() {
             modal.reference_lufs = *lufs;
         }
-        let _ = self
-            .settings
-            .save(Path::new(crate::settings::CONFIG_PATH));
+        let _ = self.settings.save(Path::new(crate::settings::CONFIG_PATH));
     }
 
     fn begin_loudness_scan(&mut self, cx: &mut Context<Self>) {
@@ -1175,18 +1181,13 @@ impl RepriseApp {
             return;
         };
         let Some(album_lufs) = result.integrated_lufs else {
-            self.toast_error(
-                self.t("loudness_failed"),
-                "no measurable tracks".to_owned(),
-            );
+            self.toast_error(self.t("loudness_failed"), "no measurable tracks".to_owned());
             return;
         };
         let reference = modal.reference_lufs;
         let write_r128 = self.settings.replaygain_write_r128;
         let album_gain = library::gain_db(reference, album_lufs);
-        let album_peak = result
-            .true_peak_dbfs
-            .map(library::loudness::db_to_linear);
+        let album_peak = result.true_peak_dbfs.map(library::loudness::db_to_linear);
         let mut jobs: Vec<(String, ReplayGainTags)> = Vec::new();
         for track in &result.tracks {
             let Some(lufs) = track.integrated_lufs else {
@@ -1208,10 +1209,7 @@ impl RepriseApp {
             ));
         }
         if jobs.is_empty() {
-            self.toast_error(
-                self.t("loudness_failed"),
-                "no measurable tracks".to_owned(),
-            );
+            self.toast_error(self.t("loudness_failed"), "no measurable tracks".to_owned());
             return;
         }
         self.library.loudness_modal = None;
@@ -1275,42 +1273,28 @@ impl RepriseApp {
                         .py(px(5.0))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(if active {
-                            pal.ok
-                        } else {
-                            pal.control_border()
-                        }))
+                        .border_color(rgb(if active { pal.ok } else { pal.control_border() }))
                         .bg(rgb(if active { pal.card_hover } else { pal.card }))
                         .text_sm()
                         .text_color(rgb(if active { pal.ok } else { pal.muted }))
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(pal.card_hover)))
                         .child(format!("x{factor}"));
-                    oversample_chips = oversample_chips.child(widgets::click(
-                        chip,
-                        cx,
-                        move |this, _, cx| {
+                    oversample_chips =
+                        oversample_chips.child(widgets::click(chip, cx, move |this, _, cx| {
                             if let Some(modal) = this.library.loudness_modal.as_mut() {
                                 modal.oversample = *factor;
                             }
                             this.settings.replaygain_true_peak_oversample = *factor;
-                            let _ = this
-                                .settings
-                                .save(Path::new(crate::settings::CONFIG_PATH));
+                            let _ = this.settings.save(Path::new(crate::settings::CONFIG_PATH));
                             cx.notify();
-                        },
-                    ));
+                        }));
                 }
-                panel_body.push(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(pal.muted))
-                        .child(format!(
-                            "{} {}",
-                            modal.tracks.len(),
-                            self.t("lib_track_unit")
-                        )),
-                );
+                panel_body.push(div().text_sm().text_color(rgb(pal.muted)).child(format!(
+                    "{} {}",
+                    modal.tracks.len(),
+                    self.t("lib_track_unit")
+                )));
                 panel_body.push(
                     div()
                         .flex()
@@ -1352,9 +1336,7 @@ impl RepriseApp {
                             |this, _, cx| {
                                 this.settings.replaygain_write_r128 =
                                     !this.settings.replaygain_write_r128;
-                                let _ = this
-                                    .settings
-                                    .save(Path::new(crate::settings::CONFIG_PATH));
+                                let _ = this.settings.save(Path::new(crate::settings::CONFIG_PATH));
                                 cx.notify();
                             },
                         )),
@@ -1484,7 +1466,11 @@ impl RepriseApp {
                     .text_size(px(12.0))
                     .text_color(rgb(pal.muted))
                     .child(div().flex_1().child(self.t("loudness_track")))
-                    .child(div().w(px(110.0)).child(format!("{} (LUFS)", self.t("loudness_lufs"))))
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .child(format!("{} (LUFS)", self.t("loudness_lufs"))),
+                    )
                     .child(div().w(px(90.0)).child(self.t("loudness_gain")))
                     .child(div().w(px(110.0)).child(self.t("loudness_true_peak")));
                 let mut rows = div().flex().flex_col();
@@ -1497,7 +1483,13 @@ impl RepriseApp {
                         .py(px(6.0))
                         .border_b_1()
                         .border_color(rgb(pal.border))
-                        .child(div().flex_1().min_w_0().truncate().child(track.title.clone()));
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(track.title.clone()),
+                        );
                     if let Some(error) = &track.error {
                         row = row.child(
                             div()
@@ -1563,8 +1555,17 @@ impl RepriseApp {
             LoudnessPhase::Scanning { .. } => self.t("loudness_scanning"),
             LoudnessPhase::Results(_) => self.t("loudness_title"),
         };
-        let mut body = div().id("loudness-body").flex().flex_col().gap_3().flex_1().min_h_0();
-        if matches!(modal.phase, LoudnessPhase::Results(_) | LoudnessPhase::Scanning { .. }) {
+        let mut body = div()
+            .id("loudness-body")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .flex_1()
+            .min_h_0();
+        if matches!(
+            modal.phase,
+            LoudnessPhase::Results(_) | LoudnessPhase::Scanning { .. }
+        ) {
             body = body.overflow_y_scroll();
         }
         for child in panel_body {
@@ -1593,17 +1594,13 @@ impl RepriseApp {
             .bg(rgb(pal.card))
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    ),
+                div().flex().items_center().flex_shrink_0().child(
+                    div()
+                        .flex_1()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                ),
             )
             .child(body)
             .child(footer);
@@ -1633,11 +1630,7 @@ impl RepriseApp {
         )
     }
 
-    fn spawn_mb_search(
-        &mut self,
-        tracks: Vec<(String, String)>,
-        cx: &mut Context<Self>,
-    ) {
+    fn spawn_mb_search(&mut self, tracks: Vec<(String, String)>, cx: &mut Context<Self>) {
         let total = tracks.len();
         self.library.mb_modal = Some(MbModalState {
             fill_edit: false,
@@ -1665,8 +1658,8 @@ impl RepriseApp {
                     // MusicBrainz 限速：1 请求/秒（留一点余量）。
                     std::thread::sleep(std::time::Duration::from_millis(1100));
                 }
-                let result = library::lookup::search_recordings(&http, title)
-                    .map_err(|e| e.to_string());
+                let result =
+                    library::lookup::search_recordings(&http, title).map_err(|e| e.to_string());
                 let _ = tx.send(crate::UiEvent::LibraryMbTrack { index, result });
             }
             let _ = tx.send(crate::UiEvent::LibraryMbDone);
@@ -1911,7 +1904,13 @@ impl RepriseApp {
                     .flex_1()
                     .min_w_0()
                     .cursor_pointer()
-                    .child(div().w(px(220.0)).min_w_0().truncate().child(candidate.title.clone()))
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .min_w_0()
+                            .truncate()
+                            .child(candidate.title.clone()),
+                    )
                     .child(
                         div()
                             .w(px(150.0))
@@ -1954,12 +1953,12 @@ impl RepriseApp {
                     cx,
                     move |this, _, cx| {
                         if let Some(modal) = this.library.mb_modal.as_mut() {
-                            modal.expanded = if modal.expanded == Some((track_index, candidate_index))
-                            {
-                                None
-                            } else {
-                                Some((track_index, candidate_index))
-                            };
+                            modal.expanded =
+                                if modal.expanded == Some((track_index, candidate_index)) {
+                                    None
+                                } else {
+                                    Some((track_index, candidate_index))
+                                };
                         }
                         cx.notify();
                     },
@@ -1973,12 +1972,10 @@ impl RepriseApp {
                     .py(px(5.0))
                     .rounded_md()
                     .text_sm()
-                    .bg(rgb(if selected {
-                        pal.accent_soft
-                    } else {
-                        pal.card
-                    }))
-                    .when(selected, |el| el.border_1().border_color(rgb(pal.accent_text)))
+                    .bg(rgb(if selected { pal.accent_soft } else { pal.card }))
+                    .when(selected, |el| {
+                        el.border_1().border_color(rgb(pal.accent_text))
+                    })
                     .hover(move |s| {
                         s.bg(rgb(if selected {
                             pal.accent_soft
@@ -2001,13 +1998,19 @@ impl RepriseApp {
                 if expanded {
                     let current = track.current.clone();
                     let diff_cell = |label: &'static str, value: String| -> Div {
-                        div().flex().items_start().gap_2().text_sm().child(
-                            div()
-                                .w(px(60.0))
-                                .flex_shrink_0()
-                                .text_color(rgb(pal.muted))
-                                .child(label),
-                        ).child(div().flex_1().min_w_0().whitespace_normal().child(value))
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .w(px(60.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(pal.muted))
+                                    .child(label),
+                            )
+                            .child(div().flex_1().min_w_0().whitespace_normal().child(value))
                     };
                     let current_col = {
                         let mut col = div().flex().flex_col().gap_1().flex_1().min_w_0();
@@ -2015,7 +2018,10 @@ impl RepriseApp {
                             col = col
                                 .child(diff_cell(self.t("mb_col_title"), cur.title.clone()))
                                 .child(diff_cell(self.t("mb_col_artist"), cur.artist.clone()))
-                                .child(diff_cell(self.t("lib_meta_album_artist"), cur.album_artist.clone()))
+                                .child(diff_cell(
+                                    self.t("lib_meta_album_artist"),
+                                    cur.album_artist.clone(),
+                                ))
                                 .child(diff_cell(self.t("mb_col_album"), cur.album.clone()))
                                 .child(diff_cell(
                                     self.t("mb_col_year"),
@@ -2031,12 +2037,7 @@ impl RepriseApp {
                                     cur.disc_no.map(|n| n.to_string()).unwrap_or_default(),
                                 ));
                         } else {
-                            col = col.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(pal.muted))
-                                    .child("—"),
-                            );
+                            col = col.child(div().text_sm().text_color(rgb(pal.muted)).child("—"));
                         }
                         col
                     };
@@ -2048,7 +2049,10 @@ impl RepriseApp {
                         .min_w_0()
                         .child(diff_cell(self.t("mb_col_title"), candidate.title.clone()))
                         .child(diff_cell(self.t("mb_col_artist"), candidate.artist.clone()))
-                        .child(diff_cell(self.t("lib_meta_album_artist"), candidate.album_artist.clone()))
+                        .child(diff_cell(
+                            self.t("lib_meta_album_artist"),
+                            candidate.album_artist.clone(),
+                        ))
                         .child(diff_cell(self.t("mb_col_album"), candidate.album.clone()))
                         .child(diff_cell(
                             self.t("mb_col_year"),
@@ -2057,7 +2061,10 @@ impl RepriseApp {
                         .child(diff_cell(self.t("lib_meta_genre"), String::new()))
                         .child(diff_cell(
                             self.t("lib_meta_track_no"),
-                            candidate.track_no.map(|n| n.to_string()).unwrap_or_default(),
+                            candidate
+                                .track_no
+                                .map(|n| n.to_string())
+                                .unwrap_or_default(),
                         ))
                         .child(diff_cell(
                             self.t("lib_meta_disc_no"),
@@ -2219,8 +2226,8 @@ impl RepriseApp {
             // 与批量搜索共用同一限速节奏（MusicBrainz 1 req/s）。
             std::thread::sleep(std::time::Duration::from_millis(1100));
             let http = crate::build_http_client(&proxy);
-            let result = library::lookup::search_recordings(&http, &title)
-                .map_err(|e| e.to_string());
+            let result =
+                library::lookup::search_recordings(&http, &title).map_err(|e| e.to_string());
             let _ = tx.send(crate::UiEvent::LibraryMbTrack { index, result });
         });
         cx.notify();
@@ -2307,17 +2314,12 @@ impl RepriseApp {
         } else {
             String::new()
         };
-        let mut toolbar = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .w(px(260.0))
-                    .flex_shrink_0()
-                    .child(self.library.query.clone()),
-            );
+        let mut toolbar = div().flex().items_center().gap_2().flex_shrink_0().child(
+            div()
+                .w(px(260.0))
+                .flex_shrink_0()
+                .child(self.library.query.clone()),
+        );
         if !scan_text.is_empty() {
             let color = if self.library.scanning {
                 pal.muted
@@ -2370,7 +2372,12 @@ impl RepriseApp {
         // 根目录列表（含离线标记与移除）。
         let roots = self.library.roots.clone();
         if !roots.is_empty() {
-            let mut roots_row = div().flex().flex_wrap().items_center().gap_2().flex_shrink_0();
+            let mut roots_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0();
             roots_row = roots_row.child(
                 div()
                     .text_sm()
@@ -2415,12 +2422,7 @@ impl RepriseApp {
         }
 
         if let Some(error) = self.library.scan_error.clone() {
-            page = page.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.danger))
-                    .child(error),
-            );
+            page = page.child(div().text_sm().text_color(rgb(pal.danger)).child(error));
         } else if let Some(first) = self.library.errors.first().cloned() {
             let extra = self.library.errors.len().saturating_sub(1);
             let line = if extra > 0 {
@@ -2428,12 +2430,7 @@ impl RepriseApp {
             } else {
                 first.path.clone()
             };
-            page = page.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.danger))
-                    .child(line),
-            );
+            page = page.child(div().text_sm().text_color(rgb(pal.danger)).child(line));
         }
 
         // 搜索：无关键词展示专辑墙；有关键词走库层元数据检索（专辑 + 曲目）。
@@ -2639,7 +2636,12 @@ impl RepriseApp {
         )
     }
 
-    fn render_album_card(&mut self, index: usize, album: AlbumSummary, cx: &mut Context<Self>) -> Div {
+    fn render_album_card(
+        &mut self,
+        index: usize,
+        album: AlbumSummary,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         let title = if album.title.trim().is_empty() {
             self.t("lib_album_unknown").to_owned()
@@ -2656,11 +2658,7 @@ impl RepriseApp {
         };
         let key = album.key.clone();
         let meta = if album.album_artist.trim().is_empty() {
-            format!(
-                "{} {}",
-                album.track_count,
-                self.t("lib_track_unit")
-            )
+            format!("{} {}", album.track_count, self.t("lib_track_unit"))
         } else {
             format!(
                 "{} · {} {}",
@@ -2756,8 +2754,8 @@ impl RepriseApp {
                 return;
             };
             let result = (|| -> Result<(), String> {
-                let bytes = std::fs::read(&picked)
-                    .map_err(|e| format!("{}: {e}", picked.display()))?;
+                let bytes =
+                    std::fs::read(&picked).map_err(|e| format!("{}: {e}", picked.display()))?;
                 match target {
                     CoverTarget::Track { path } => {
                         library::write_track_cover(Path::new(&path), &bytes)
@@ -2793,9 +2791,7 @@ impl RepriseApp {
         let hovered = self.library.hovered_cover.as_deref() == Some(key.as_str());
         let inner = match image {
             Some(image) => {
-                let img_el = img(image)
-                    .size(px(size))
-                    .object_fit(ObjectFit::Cover);
+                let img_el = img(image).size(px(size)).object_fit(ObjectFit::Cover);
                 let img_el = if large {
                     img_el.rounded_xl()
                 } else {
@@ -2850,6 +2846,17 @@ impl RepriseApp {
             el = el.child(overlay);
         }
         div().child(el)
+    }
+
+    pub(crate) fn library_close_album(&mut self) {
+        if self.library.selected_album.take().is_some() {
+            self.library.detail = None;
+            self.library.expanded_track = None;
+            self.library.album_menu_open = false;
+            self.library.batch_selecting = false;
+            self.library.selected_tracks.clear();
+            self.library.track_menu = None;
+        }
     }
 
     fn render_album_detail(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) -> Div {
@@ -2918,7 +2925,10 @@ impl RepriseApp {
             .child(meta_cell(
                 pal,
                 self.t("lib_meta_year"),
-                album.year.map(|y| y.to_string()).unwrap_or_else(|| "—".to_owned()),
+                album
+                    .year
+                    .map(|y| y.to_string())
+                    .unwrap_or_else(|| "—".to_owned()),
             ))
             .child(meta_cell(
                 pal,
@@ -2939,11 +2949,7 @@ impl RepriseApp {
             false,
             cx,
             |this, _, cx| {
-                this.library.selected_album = None;
-                this.library.detail = None;
-                this.library.expanded_track = None;
-                this.library.album_menu_open = false;
-                this.library.selected_tracks.clear();
+                this.library_close_album();
                 cx.notify();
             },
         );
@@ -2982,6 +2988,19 @@ impl RepriseApp {
                 cx,
                 move |this, _, cx| this.open_loudness_scan(&loudness_detail, cx),
             );
+            let batch_item = album_menu_item(
+                ("lib-menu-batch", 0u32),
+                "pencil-square",
+                self.t("lib_batch_edit"),
+                pal,
+                cx,
+                move |this, _, cx| {
+                    this.library.album_menu_open = false;
+                    this.library.batch_selecting = true;
+                    this.library.selected_tracks.clear();
+                    cx.notify();
+                },
+            );
             let delete_item = album_menu_item(
                 ("lib-menu-delete", 0u32),
                 "trash",
@@ -3019,6 +3038,7 @@ impl RepriseApp {
                             .min_w(px(190.0))
                             .child(mb_item)
                             .child(loudness_item)
+                            .child(batch_item)
                             .child(delete_item)
                             .child(open_item),
                     ),
@@ -3056,68 +3076,95 @@ impl RepriseApp {
             .filter(|id| self.library.selected_tracks.contains(id))
             .count();
         let all_selected = !all_ids.is_empty() && selected_count == all_ids.len();
-        let select_all = widgets::checkbox(
-            ("lib-select-all", 0u32),
-            all_selected,
-            pal,
-            cx,
-            move |this, _, cx| {
-                if all_selected {
-                    for id in &all_ids {
-                        this.library.selected_tracks.remove(id);
-                    }
-                } else {
-                    for id in &all_ids {
-                        this.library.selected_tracks.insert(*id);
-                    }
-                }
-                cx.notify();
-            },
-        );
-        let select_all_label = self.t("lib_select_all");
-        let mut toolbar = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_shrink_0()
-            .child(select_all)
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(select_all_label),
-            );
-        if selected_count > 0 {
-            toolbar = toolbar.child(div().flex_1()).child(widgets::text_button(
-                ("lib-batch-edit", 0u32),
-                Some("pencil-square"),
-                format!("{} ({selected_count})", self.t("lib_batch_edit")),
+        let toolbar = if self.library.batch_selecting {
+            let select_all = widgets::checkbox(
+                ("lib-select-all", 0u32),
+                all_selected,
                 pal,
-                widgets::ButtonKind::Primary,
-                false,
                 cx,
-                |this, _, cx| this.open_batch_edit(cx),
-            ));
-        }
+                move |this, _, cx| {
+                    if all_selected {
+                        for id in &all_ids {
+                            this.library.selected_tracks.remove(id);
+                        }
+                    } else {
+                        for id in &all_ids {
+                            this.library.selected_tracks.insert(*id);
+                        }
+                    }
+                    cx.notify();
+                },
+            );
+            let select_all_label = self.t("lib_select_all");
+            let mut toolbar = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .child(select_all)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(select_all_label),
+                )
+                .child(div().flex_1())
+                .child(widgets::text_button(
+                    ("lib-batch-cancel", 0u32),
+                    None,
+                    self.t("cancel"),
+                    pal,
+                    widgets::ButtonKind::Secondary,
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.library.batch_selecting = false;
+                        this.library.selected_tracks.clear();
+                        cx.notify();
+                    },
+                ));
+            if selected_count > 0 {
+                toolbar = toolbar.child(widgets::text_button(
+                    ("lib-batch-edit", 0u32),
+                    Some("pencil-square"),
+                    format!("{} ({selected_count})", self.t("lib_batch_edit")),
+                    pal,
+                    widgets::ButtonKind::Primary,
+                    false,
+                    cx,
+                    |this, _, cx| this.open_batch_edit(cx),
+                ));
+            }
+            Some(toolbar)
+        } else {
+            None
+        };
 
         let mut rows = div().flex().flex_col().text_sm();
-        #[cfg(windows)]
-        let playback_tracks: std::sync::Arc<[_]> = detail.tracks.iter().map(|track| {
-            (
-                reprise_runtime::player::QueueTrack {
-                    path: track.path.clone().into(),
-                    title: track.title.clone(),
-                },
-                crate::view_player::PlayerTrackInfo {
-                    subtitle: match (track.artist.is_empty(), track.album.is_empty()) {
-                        (false, false) => format!("{} — {}", track.artist, track.album),
-                        (false, true) => track.artist.clone(),
-                        _ => track.album.clone(),
+        let playback_tracks: std::sync::Arc<[_]> = detail
+            .tracks
+            .iter()
+            .map(|track| {
+                (
+                    reprise_runtime::player::QueueTrack {
+                        path: track.path.clone().into(),
+                        title: track.title.clone(),
                     },
-                    cover: album_cover_image.clone(),
-                },
-            )
-        }).collect();
+                    crate::view_player::PlayerTrackInfo {
+                        subtitle: match (track.artist.is_empty(), track.album.is_empty()) {
+                            (false, false) => format!("{} — {}", track.artist, track.album),
+                            (false, true) => track.artist.clone(),
+                            _ => track.album.clone(),
+                        },
+                        cover: album_cover_image.clone(),
+                        cover_path: track
+                            .cover_path
+                            .clone()
+                            .or_else(|| album.cover_path.clone()),
+                    },
+                )
+            })
+            .collect();
         for (index, track) in detail.tracks.iter().enumerate() {
             let number = track
                 .track_no
@@ -3126,18 +3173,20 @@ impl RepriseApp {
             let expanded = self.library.expanded_track == Some(track.id);
             let track_id = track.id;
             let selected = self.library.selected_tracks.contains(&track_id);
-            let check = widgets::checkbox(
-                ("lib-track-check", track_id as u64),
-                selected,
-                pal,
-                cx,
-                move |this, _, cx| {
-                    if !this.library.selected_tracks.remove(&track_id) {
-                        this.library.selected_tracks.insert(track_id);
-                    }
-                    cx.notify();
-                },
-            );
+            let check = self.library.batch_selecting.then(|| {
+                widgets::checkbox(
+                    ("lib-track-check", track_id as u64),
+                    selected,
+                    pal,
+                    cx,
+                    move |this, _, cx| {
+                        if !this.library.selected_tracks.remove(&track_id) {
+                            this.library.selected_tracks.insert(track_id);
+                        }
+                        cx.notify();
+                    },
+                )
+            });
             let toggle = widgets::click(
                 div()
                     .id(("lib-track-toggle", track_id as u64))
@@ -3172,7 +3221,7 @@ impl RepriseApp {
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .when(expanded, |el| el.bg(rgb(pal.card_hover)))
-                .child(check)
+                .when_some(check, |el, check| el.child(check))
                 .child(
                     div()
                         .w(px(26.0))
@@ -3180,7 +3229,13 @@ impl RepriseApp {
                         .text_color(rgb(pal.muted))
                         .child(number),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(track.title.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(track.title.clone()),
+                )
                 .child(
                     div()
                         .flex_shrink_0()
@@ -3198,29 +3253,29 @@ impl RepriseApp {
                         .child(fmt_duration(track.duration_ms.unwrap_or(0))),
                 )
                 .child(toggle);
-            #[cfg(windows)]
-            {
-                let queue = playback_tracks.clone();
-                row = row.child(widgets::text_button(
-                    ("lib-track-play", track_id as u64),
-                    None,
-                    self.t("player_play"),
-                    pal,
-                    widgets::ButtonKind::Secondary,
-                    false,
-                    cx,
-                    move |this, _, cx| this.play_library_track(&queue, index, cx),
-                )).child(widgets::icon_button(
-                    ("lib-track-enqueue", track_id as u64),
-                    "plus",
-                    self.t("player_enqueue"),
-                    pal, false, false, cx,
-                    {
-                        let (track, info) = playback_tracks[index].clone();
-                        move |this, _, cx| this.enqueue_library_track(track.clone(), info.clone(), cx)
-                    },
-                ));
-            }
+            let queue = playback_tracks.clone();
+            row = row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    this.play_library_track(&queue, index, cx);
+                }
+            }));
+            let menu_track = playback_tracks[index].0.clone();
+            let menu_info = playback_tracks[index].1.clone();
+            let menu_path = track.path.clone();
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.library.album_menu_open = false;
+                    this.library.track_menu = Some(TrackContextMenu {
+                        position: event.position,
+                        path: menu_path.clone(),
+                        track: menu_track.clone(),
+                        info: menu_info.clone(),
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
             rows = rows.child(row);
             if expanded {
                 rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref(), cx));
@@ -3237,11 +3292,86 @@ impl RepriseApp {
             .child(
                 widgets::page()
                     .w_full()
-                    .child(header)
-                    .child(toolbar)
+                    .child(div().pt(px(13.0)).child(header))
+                    .when_some(toolbar, |el, toolbar| el.child(toolbar))
                     .child(widgets::scroll("library-detail-scroll").child(rows)),
             )
             .when_some(menu, |el, menu| el.child(menu))
+    }
+
+    pub fn render_track_menu(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let menu = self.library.track_menu.clone()?;
+        let pal = self.pal();
+        let next_track = menu.track.clone();
+        let next_info = menu.info.clone();
+        let play_next = album_menu_item(
+            ("lib-track-menu-next", 0u32),
+            "player-next",
+            self.t("player_play_next"),
+            pal,
+            cx,
+            move |this, _, cx| {
+                this.library.track_menu = None;
+                this.play_next_library_track(next_track.clone(), next_info.clone(), cx);
+            },
+        );
+        let last_track = menu.track;
+        let last_info = menu.info;
+        let play_last = album_menu_item(
+            ("lib-track-menu-last", 0u32),
+            "queue-list",
+            self.t("player_play_last"),
+            pal,
+            cx,
+            move |this, _, cx| {
+                this.library.track_menu = None;
+                this.enqueue_library_track(last_track.clone(), last_info.clone(), cx);
+            },
+        );
+        let path = menu.path;
+        let open_location = album_menu_item(
+            ("lib-track-menu-open", 0u32),
+            "folder-open",
+            self.t("lib_open_location"),
+            pal,
+            cx,
+            move |this, _, cx| {
+                this.library.track_menu = None;
+                Self::open_location(&path);
+                cx.notify();
+            },
+        );
+        let close_menu = |this: &mut RepriseApp,
+                          _: &MouseDownEvent,
+                          _: &mut gpui::Window,
+                          cx: &mut Context<RepriseApp>| {
+            if this.library.track_menu.take().is_some() {
+                cx.notify();
+            }
+        };
+        let panel = widgets::panel(pal)
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .gap_1()
+            .min_w(px(180.0))
+            .shadow_lg()
+            .child(play_next)
+            .child(play_last)
+            .child(open_location);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(close_menu))
+                .on_mouse_down(MouseButton::Right, cx.listener(close_menu))
+                .child(
+                    anchored()
+                        .position(menu.position)
+                        .child(widgets::swallow(panel)),
+                ),
+        )
     }
 
     fn toggle_track_expand(&mut self, track_id: i64, cx: &mut Context<Self>) {
@@ -3291,13 +3421,7 @@ impl RepriseApp {
                             .text_color(rgb(pal.muted))
                             .child(label),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(value),
-                    ),
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(value)),
             );
         };
         push(self.t("lib_meta_title"), track.title.clone());
@@ -3339,7 +3463,13 @@ impl RepriseApp {
         );
         push(self.t("lib_meta_size"), fmt_size(track.file_size));
 
-        let mut meta = div().flex().flex_wrap().gap_x_4().gap_y_1().flex_1().min_w_0();
+        let mut meta = div()
+            .flex()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_1()
+            .flex_1()
+            .min_w_0();
         for cell in cells {
             meta = meta.child(cell);
         }

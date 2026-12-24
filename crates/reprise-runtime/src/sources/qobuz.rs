@@ -6,6 +6,7 @@
 //! - 签名请求：params 追加 `app_id` + `request_ts`，`request_sig` =
 //!   MD5(`METHOD` + endpoint + 按 key 排序的 `k1v1...kNvN` + `app_secret`）；
 //! - 搜索/详情：`GET /track/search`、`/album/search`、`/track/get`、`/album/get`；
+//! - 歌词（尽力而为）：`GET /track/get?extra=lyrics` → `lyrics.sync`/`lyrics.text` → 同名 `.lrc`；
 //! - 直链：`GET /track/getFileUrl`（`request_sig` =
 //!   MD5(`trackgetFileUrlformat_id{fid}intentstreamtrack_id{tid}{ts}{secret}`)）；
 //! - 下载：CDN 直链 + `X-User-Auth-Token` 头 + Range 续传；
@@ -391,6 +392,35 @@ impl QobuzClient {
         track_hit_from_json(&value)
     }
 
+    /// 尝试获取 Qobuz 歌词（`track/get` 带 `extra=lyrics`；优先同步歌词 `sync`，退回纯文本 `text`）。
+    pub fn fetch_lyrics(&self, track_id: i64) -> Result<Option<String>> {
+        let value = self.get_json(
+            "/track/get",
+            vec![
+                ("track_id".into(), track_id.to_string()),
+                ("extra".into(), "lyrics".into()),
+            ],
+        )?;
+        Ok(qobuz_lyrics_from_json(&value))
+    }
+
+    fn write_track_lyrics(&self, path: &Path, track_id: i64, overwrite: bool) {
+        let logger = reprise_net::log::get_logger("qobuz");
+        match self.fetch_lyrics(track_id) {
+            Ok(Some(text)) => {
+                if let Err(e) = Self::save_lyrics_sidecar(path, &text, overwrite) {
+                    logger.warning(&format!(
+                        "lyrics sidecar write failed for track {track_id}: {e}"
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                logger.warning(&format!("lyrics fetch failed for track {track_id}: {e}"));
+            }
+        }
+    }
+
     // ---- 下载 ----
 
     /// 取曲目 CDN 直链（签名 + 订阅令牌）；无 URL（音质不可用/无订阅）→ 干净报错。
@@ -535,6 +565,7 @@ impl QobuzClient {
         quality: &str,
         overwrite: bool,
         cover: bool,
+        write_lyrics: bool,
         naming: &NamingTemplates,
         concurrency: u32,
         track_progress: Option<std::sync::Arc<dyn Fn(crate::run::TrackProgress) + Send + Sync>>,
@@ -626,6 +657,9 @@ impl QobuzClient {
             ) {
                 logger.warning(&format!("tagging failed for track {}: {e}", track.id));
             }
+            if write_lyrics {
+                self.write_track_lyrics(&downloaded_track.path, track.id, overwrite);
+            }
             Ok(downloaded_track)
         };
         let concurrency = concurrency.max(1) as usize;
@@ -685,6 +719,7 @@ impl QobuzClient {
         quality: &str,
         overwrite: bool,
         cover: bool,
+        write_lyrics: bool,
         naming: &NamingTemplates,
     ) -> Result<Downloaded> {
         quality_chain(quality)?;
@@ -728,7 +763,21 @@ impl QobuzClient {
                     .warning(&format!("tagging failed for track {}: {e}", track.id));
             }
         }
+        if write_lyrics {
+            self.write_track_lyrics(&downloaded.path, track.id, overwrite);
+        }
         Ok(downloaded)
+    }
+
+    /// 写同名 `.lrc` 歌词 sidecar（纯函数供测试与源内复用）。
+    pub fn save_lyrics_sidecar(path: &Path, text: &str, overwrite: bool) -> Result<PathBuf> {
+        let sidecar = path.with_extension("lrc");
+        if !overwrite && sidecar.exists() {
+            return Ok(sidecar);
+        }
+        fs::write(&sidecar, text)
+            .map_err(|e| Error::new(format!("write lyrics failed ({}): {e}", sidecar.display())))?;
+        Ok(sidecar)
     }
 
     /// 拉取图片（封面等）字节；非 200 → 报错。
@@ -888,6 +937,23 @@ fn flex_str(value: &Value) -> Option<String> {
             .map(String::from),
         _ => None,
     }
+}
+
+/// 从 `track/get?extra=lyrics` 响应提取歌词：优先同步歌词 `sync`，再退回纯文本 `text`。
+fn qobuz_lyrics_from_json(value: &Value) -> Option<String> {
+    let lyrics = value.get("lyrics")?;
+    if let Some(text) = lyrics.as_str().map(str::trim).filter(|text| !text.is_empty()) {
+        return Some(text.to_owned());
+    }
+    let field = |key: &str| {
+        lyrics
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    field("sync").or_else(|| field("text"))
 }
 
 fn track_hit_from_json(value: &Value) -> Result<TrackHit> {
@@ -1426,5 +1492,50 @@ mod tests {
     fn sanitize_dir_name_falls_back() {
         assert_eq!(sanitize_dir_name(""), "album");
         assert!(!sanitize_dir_name("a/b:c").contains('/'));
+    }
+
+    #[test]
+    fn qobuz_lyrics_prefers_sync_then_text_and_ignores_blank() {
+        assert_eq!(
+            qobuz_lyrics_from_json(&json!({
+                "lyrics": {"sync": "[00:01.00]hello", "text": "hello\nworld"}
+            }))
+            .as_deref(),
+            Some("[00:01.00]hello")
+        );
+        assert_eq!(
+            qobuz_lyrics_from_json(&json!({
+                "lyrics": {"sync": "  ", "text": "plain lyrics"}
+            }))
+            .as_deref(),
+            Some("plain lyrics")
+        );
+        assert_eq!(
+            qobuz_lyrics_from_json(&json!({"lyrics": " raw text "})).as_deref(),
+            Some("raw text")
+        );
+        assert_eq!(qobuz_lyrics_from_json(&json!({"lyrics": {"text": " "}})), None);
+        assert_eq!(qobuz_lyrics_from_json(&json!({})), None);
+    }
+
+    #[test]
+    fn save_lyrics_sidecar_writes_lrc_and_respects_overwrite() {
+        let dir = std::env::temp_dir().join(format!(
+            "reprise-qobuz-lyrics-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("track.flac");
+        let sidecar = QobuzClient::save_lyrics_sidecar(&audio, "[00:01.00]one", true).unwrap();
+        assert_eq!(sidecar, dir.join("track.lrc"));
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "[00:01.00]one");
+
+        QobuzClient::save_lyrics_sidecar(&audio, "[00:02.00]two", false).unwrap();
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "[00:01.00]one");
+
+        QobuzClient::save_lyrics_sidecar(&audio, "[00:02.00]two", true).unwrap();
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "[00:02.00]two");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

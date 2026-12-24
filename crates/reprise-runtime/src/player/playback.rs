@@ -12,8 +12,14 @@ use std::{
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::library::replaygain::{
+    compute_playback_gain, read_replaygain_tags, ReplayGainMode, ReplayGainSettings,
+    ReplayGainTagValues,
+};
+
 use super::{
-    controls::QueueOrder, OutputPath, QueueTrack, RenderStream, SampleKind, Samples, TrackDecoder,
+    controls::QueueOrder, OutputPath, OutputPreference, QueueTrack, RenderStream, SampleKind,
+    Samples, TrackDecoder,
 };
 
 type Frame = [u8; 8];
@@ -33,6 +39,16 @@ pub struct PlaybackSnapshot {
     pub output: Option<OutputPath>,
     pub error: Option<String>,
     pub finished: bool,
+    /// Current effective ReplayGain in dB for the track being decoded.
+    pub replaygain_gain_db: Option<f64>,
+    /// Slots currently held in the PCM ring buffer.
+    pub ring_filled: u64,
+    /// Total slots in the PCM ring buffer.
+    pub ring_capacity: u64,
+    /// Prefill target (three device buffers); 100% monitor reference.
+    pub ring_target: u64,
+    /// Smoothed audible output energy (0..=1) for visual reactivity.
+    pub output_energy: f32,
 }
 
 #[derive(Default)]
@@ -45,6 +61,47 @@ struct Status {
     volume: AtomicU8,
     applied_volume: AtomicU8,
     active: AtomicBool,
+    replaygain_mode: AtomicU8,
+    replaygain_preamp_bits: AtomicU64,
+    replaygain_prevent_clipping: AtomicBool,
+    gain_db_bits: AtomicU64,
+    ring_filled: AtomicU64,
+    ring_capacity: AtomicU64,
+    ring_target: AtomicU64,
+    output_energy_bits: std::sync::atomic::AtomicU32,
+}
+
+impl Status {
+    fn set_replaygain(&self, settings: ReplayGainSettings) {
+        let mode = match settings.mode {
+            ReplayGainMode::Off => 0,
+            ReplayGainMode::Track => 1,
+            ReplayGainMode::Album => 2,
+        };
+        self.replaygain_mode.store(mode, Ordering::Relaxed);
+        self.replaygain_preamp_bits
+            .store(settings.preamp_db.to_bits(), Ordering::Relaxed);
+        self.replaygain_prevent_clipping
+            .store(settings.prevent_clipping, Ordering::Relaxed);
+    }
+
+    fn replaygain_settings(&self) -> ReplayGainSettings {
+        let mode = match self.replaygain_mode.load(Ordering::Relaxed) {
+            1 => ReplayGainMode::Track,
+            2 => ReplayGainMode::Album,
+            _ => ReplayGainMode::Off,
+        };
+        ReplayGainSettings {
+            mode,
+            preamp_db: f64::from_bits(self.replaygain_preamp_bits.load(Ordering::Relaxed)),
+            prevent_clipping: self.replaygain_prevent_clipping.load(Ordering::Relaxed),
+        }
+    }
+
+    fn set_gain_db(&self, gain_db: Option<f64>) {
+        self.gain_db_bits
+            .store(gain_db.unwrap_or(f64::NAN).to_bits(), Ordering::Relaxed);
+    }
 }
 
 struct TrackBoundary {
@@ -106,10 +163,11 @@ impl Playback {
             .into(),
             0,
             endpoint,
-            shared,
+            shared.into(),
             frame,
             volume,
             QueueOrder::default(),
+            ReplayGainSettings::default(),
         )
     }
 
@@ -117,10 +175,11 @@ impl Playback {
         queue: Arc<[QueueTrack]>,
         index: usize,
         endpoint: String,
-        shared: bool,
+        preference: OutputPreference,
         frame: u64,
         volume: u8,
         order: QueueOrder,
+        replaygain: ReplayGainSettings,
     ) -> io::Result<Self> {
         let status = Arc::new(Status::default());
         status.details.lock().unwrap().track_index = index;
@@ -129,6 +188,7 @@ impl Playback {
         status
             .applied_volume
             .store(volume.min(100), Ordering::Relaxed);
+        status.set_replaygain(replaygain);
         let worker_status = Arc::clone(&status);
         let thread = thread::Builder::new()
             .name("wasapi-render".into())
@@ -137,7 +197,7 @@ impl Playback {
                     &queue,
                     index,
                     &endpoint,
-                    shared,
+                    preference,
                     frame,
                     &order,
                     &worker_status,
@@ -173,6 +233,13 @@ impl Playback {
         snapshot.volume = self.status.applied_volume.load(Ordering::Relaxed);
         snapshot.active = self.status.active.load(Ordering::Acquire) && !snapshot.finished;
         snapshot.underruns = self.status.underruns.load(Ordering::Relaxed);
+        let gain_db = f64::from_bits(self.status.gain_db_bits.load(Ordering::Relaxed));
+        snapshot.replaygain_gain_db = gain_db.is_finite().then_some(gain_db);
+        snapshot.output_energy =
+            f32::from_bits(self.status.output_energy_bits.load(Ordering::Relaxed));
+        snapshot.ring_filled = self.status.ring_filled.load(Ordering::Relaxed);
+        snapshot.ring_capacity = self.status.ring_capacity.load(Ordering::Relaxed);
+        snapshot.ring_target = self.status.ring_target.load(Ordering::Relaxed);
         if thread_finished && !snapshot.finished {
             snapshot.finished = true;
             snapshot.error = Some("播放线程意外退出".into());
@@ -186,6 +253,10 @@ impl Playback {
 
     pub fn set_volume(&self, volume: u8) {
         self.status.volume.store(volume.min(100), Ordering::Relaxed);
+    }
+
+    pub fn set_replaygain(&self, settings: ReplayGainSettings) {
+        self.status.set_replaygain(settings);
     }
 
     pub fn shutdown(&self, timeout: Duration) -> bool {
@@ -208,7 +279,7 @@ fn play(
     queue: &[QueueTrack],
     index: usize,
     endpoint: &str,
-    shared: bool,
+    preference: OutputPreference,
     frame: u64,
     order: &QueueOrder,
     status: &Status,
@@ -223,7 +294,8 @@ fn play(
     if status.cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let mut stream = RenderStream::open(endpoint, decoder.source_format(), shared)?;
+    let mut stream =
+        RenderStream::open_with_preference(endpoint, decoder.source_format(), preference)?;
     status.boundaries.lock().unwrap().push(TrackBoundary {
         index,
         stream_frame: 0,
@@ -236,7 +308,16 @@ fn play(
         details.output = Some(stream.path().clone());
     }
     let scratch = vec![0; stream.capacity() * stream.block_align()];
-    let (producer, mut consumer) = RingBuffer::new(stream.capacity() * 8);
+    let ring_capacity = stream.capacity() * 8;
+    let ring_target = stream.capacity() * 3;
+    let (producer, mut consumer) = RingBuffer::new(ring_capacity);
+    status
+        .ring_capacity
+        .store(ring_capacity as u64, Ordering::Relaxed);
+    status
+        .ring_target
+        .store(ring_target as u64, Ordering::Relaxed);
+    status.set_gain_db(None);
     let done = AtomicBool::new(false);
     let stop_decode = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -280,8 +361,9 @@ fn decode_queue(
     stop: &AtomicBool,
 ) -> symphonia::core::errors::Result<()> {
     let mut track_start = 0;
+    let mut tags = read_replaygain_tags(&queue[index].path).unwrap_or_default();
     loop {
-        position += decode_frames(&mut decoder, &mut producer, &status.cancel, stop)?;
+        position += decode_frames(&mut decoder, &mut producer, &tags, status, stop)?;
         if status.cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -317,6 +399,7 @@ fn decode_queue(
             source,
         });
         track_start = position;
+        tags = read_replaygain_tags(&queue[index].path).unwrap_or_default();
         decoder = next;
     }
 }
@@ -332,23 +415,29 @@ fn compatible_samples(lhs: SampleKind, rhs: SampleKind) -> bool {
 fn decode_frames(
     decoder: &mut TrackDecoder,
     producer: &mut Producer<Frame>,
-    cancel: &AtomicBool,
+    tags: &ReplayGainTagValues,
+    status: &Status,
     stop: &AtomicBool,
 ) -> symphonia::core::errors::Result<u64> {
     let source = decoder.source_format();
     let channels = source.signal.channels.count();
+    let cancel = &status.cancel;
     let mut count = 0;
     while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         let Some(block) = decoder.read_block()? else {
             break;
         };
+        let settings = status.replaygain_settings();
+        let gain_db = compute_playback_gain(tags, &settings).map(|gain| gain.gain_db);
+        status.set_gain_db(gain_db);
+        let factor = gain_db.map_or(1.0, |db| 10f64.powf(db / 20.0));
         match block.samples {
             Samples::Integer(samples) => {
                 let SampleKind::Integer { valid_bits } = source.samples else {
                     unreachable!()
                 };
                 for samples in samples.chunks_exact(channels) {
-                    let frame = pack_integer(samples, valid_bits);
+                    let frame = pack_integer_scaled(samples, valid_bits, factor);
                     if !push_frame(producer, frame, cancel, stop) {
                         return Ok(count);
                     }
@@ -356,10 +445,16 @@ fn decode_frames(
                 }
             }
             Samples::Float(samples) => {
+                let factor = factor as f32;
                 for samples in samples.chunks_exact(channels) {
                     let mut frame = [0; 8];
                     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
-                        bytes.copy_from_slice(&sample.to_le_bytes());
+                        let scaled = if factor == 1.0 {
+                            *sample
+                        } else {
+                            (*sample * factor).clamp(-1.0, 1.0)
+                        };
+                        bytes.copy_from_slice(&scaled.to_le_bytes());
                     }
                     if !push_frame(producer, frame, cancel, stop) {
                         return Ok(count);
@@ -372,18 +467,34 @@ fn decode_frames(
     Ok(count)
 }
 
+#[cfg(test)]
 fn pack_integer(samples: &[i32], valid_bits: u32) -> Frame {
+    pack_integer_scaled(samples, valid_bits, 1.0)
+}
+
+fn pack_integer_scaled(samples: &[i32], valid_bits: u32, factor: f64) -> Frame {
     let mut frame = [0; 8];
     let bytes_per_sample = if valid_bits == 16 { 2 } else { 4 };
     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(bytes_per_sample)) {
-        let container = if valid_bits == 24 {
-            *sample << 8
-        } else {
+        let scaled = if factor == 1.0 {
             *sample
+        } else {
+            scale_integer(*sample, valid_bits, factor)
+        };
+        let container = if valid_bits == 24 {
+            scaled << 8
+        } else {
+            scaled
         };
         bytes.copy_from_slice(&container.to_le_bytes()[..bytes_per_sample]);
     }
     frame
+}
+
+fn scale_integer(sample: i32, valid_bits: u32, factor: f64) -> i32 {
+    let max = (1i64 << (valid_bits - 1)) - 1;
+    let min = -(1i64 << (valid_bits - 1));
+    (sample as f64 * factor).round().clamp(min as f64, max as f64) as i32
 }
 
 fn push_frame(
@@ -423,6 +534,9 @@ fn render(
         }
         thread::sleep(Duration::from_millis(2));
     }
+    status
+        .ring_filled
+        .store(frames.slots() as u64, Ordering::Relaxed);
     if frames.is_empty() {
         return Ok(());
     }
@@ -432,6 +546,7 @@ fn render(
     let mut position = start;
     let mut last_device = 0;
     let mut clock_progress = Instant::now();
+    let mut energy_written_at = Instant::now();
     let align = stream.block_align();
     let sample_kind = stream.path().source.samples;
     loop {
@@ -457,6 +572,9 @@ fn render(
             }
             position = consume_position(&mut submitted, device, position);
             status.position.store(position, Ordering::Relaxed);
+            status
+                .ring_filled
+                .store(frames.slots() as u64, Ordering::Relaxed);
             if done.load(Ordering::Acquire) && frames.is_empty() && position == source_cursor {
                 return Ok(());
             }
@@ -486,6 +604,21 @@ fn render(
         if volume != 100 {
             scale_pcm(&mut buffer[..valid * align], sample_kind, volume);
         }
+        let target_energy = pcm_energy(&buffer[..valid * align], sample_kind);
+        let energy_now = Instant::now();
+        let dt = energy_now
+            .duration_since(energy_written_at)
+            .as_secs_f32()
+            .clamp(0.0, 0.25);
+        energy_written_at = energy_now;
+        let previous =
+            f32::from_bits(status.output_energy_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let tau = if target_energy > previous { 0.045 } else { 0.22 };
+        let smoothing = 1.0 - (-dt / tau).exp();
+        let energy = (previous + (target_energy - previous) * smoothing).clamp(0.0, 1.0);
+        status
+            .output_energy_bits
+            .store(energy.to_bits(), Ordering::Relaxed);
         stream.write(buffer)?;
         status.applied_volume.store(volume, Ordering::Relaxed);
         let device_end = device_cursor + available as u64;
@@ -536,6 +669,43 @@ fn scale_pcm(bytes: &mut [u8], kind: SampleKind, volume: u8) {
     }
 }
 
+fn pcm_energy(bytes: &[u8], kind: SampleKind) -> f32 {
+    let mut sum = 0.0_f64;
+    let mut count = 0u64;
+    match kind {
+        SampleKind::Integer { valid_bits: 16 } => {
+            for sample in bytes.chunks_exact(2) {
+                let value = f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0;
+                sum += f64::from(value) * f64::from(value);
+                count += 1;
+            }
+        }
+        SampleKind::Integer { valid_bits } => {
+            let shift = 32 - valid_bits;
+            let scale = 1.0 / (1u64 << (valid_bits - 1).min(31)) as f32;
+            for sample in bytes.chunks_exact(4) {
+                let value = i32::from_le_bytes(sample.try_into().unwrap()) >> shift;
+                let value = value as f32 * scale;
+                sum += f64::from(value) * f64::from(value);
+                count += 1;
+            }
+        }
+        SampleKind::Float { .. } => {
+            for sample in bytes.chunks_exact(4) {
+                let value = f32::from_le_bytes(sample.try_into().unwrap());
+                let value = if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 };
+                sum += f64::from(value) * f64::from(value);
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return 0.0;
+    }
+    let rms = (sum / count as f64).sqrt() as f32;
+    (rms * 2.6).clamp(0.0, 1.0).powf(0.72)
+}
+
 fn consume_position(submitted: &mut VecDeque<Submitted>, device: u64, mut source: u64) -> u64 {
     while let Some(block) = submitted.front() {
         if device < block.device_start {
@@ -554,6 +724,20 @@ fn consume_position(submitted: &mut VecDeque<Submitted>, device: u64, mut source
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcm_energy_is_silent_for_zero_and_high_for_full_scale() {
+        let silent = [0u8; 16];
+        let float = SampleKind::Float { lossless: true };
+        assert_eq!(pcm_energy(&silent, float), 0.0);
+        let full = [f32::to_le_bytes(1.0), f32::to_le_bytes(-1.0)].concat();
+        assert!(pcm_energy(&full, float) > 0.95);
+        let quiet = [f32::to_le_bytes(0.05), f32::to_le_bytes(-0.05)].concat();
+        let quiet_energy = pcm_energy(&quiet, float);
+        assert!(quiet_energy > 0.0 && quiet_energy < 0.3);
+        let pcm16 = [i16::to_le_bytes(i16::MAX), i16::to_le_bytes(i16::MIN)].concat();
+        assert!(pcm_energy(&pcm16, SampleKind::Integer { valid_bits: 16 }) > 0.95);
+    }
 
     #[test]
     fn matching_tracks_enter_the_ring_without_padding_between_them() {
@@ -623,5 +807,19 @@ mod tests {
         assert_eq!(consume_position(&mut blocks, 9, 13), 14);
         assert_eq!(consume_position(&mut blocks, 16, 14), 21);
         assert!(blocks.is_empty());
+    }
+
+    #[test]
+    fn replaygain_scales_and_clamps_pcm_samples() {
+        let half = pack_integer_scaled(&[1000, -1000], 16, 0.5);
+        assert_eq!(i16::from_le_bytes([half[0], half[1]]), 500);
+        assert_eq!(i16::from_le_bytes([half[2], half[3]]), -500);
+        let clamped = pack_integer_scaled(&[30000, -30000], 16, 2.0);
+        assert_eq!(i16::from_le_bytes([clamped[0], clamped[1]]), i16::MAX);
+        assert_eq!(i16::from_le_bytes([clamped[2], clamped[3]]), i16::MIN);
+        assert_eq!(scale_integer(i32::MAX, 32, 2.0), i32::MAX);
+        assert_eq!(scale_integer(i32::MIN, 32, 2.0), i32::MIN);
+        assert_eq!(scale_integer(8388607, 24, 2.0), 8388607);
+        assert_eq!(scale_integer(-8388608, 24, 2.0), -8388608);
     }
 }

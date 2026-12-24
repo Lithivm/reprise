@@ -16,7 +16,7 @@ use super::metadata::is_supported_audio;
 pub const DEBOUNCE: Duration = Duration::from_millis(800);
 
 const SIDECAR_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "bmp", "gif", "lrc", "txt",
+    "jpg", "jpeg", "png", "webp", "bmp", "gif", "ttml", "yrc", "lrc", "txt",
 ];
 
 pub struct LibraryWatcher {

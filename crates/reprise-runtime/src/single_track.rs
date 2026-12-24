@@ -37,7 +37,7 @@ use reprise_net::dispatch::{
 use reprise_net::error::{Error, Result};
 use reprise_net::log::{format_bytes, get_logger};
 use reprise_net::pipeline::{
-    download_and_decrypt_segments, DownloadOptions, SegmentKey, StepProgressFn,
+    download_and_decrypt_segments, part_path_for, DownloadOptions, SegmentKey, StepProgressFn,
 };
 use reprise_net::urls::{stream_template_tags, StoreLink};
 
@@ -173,6 +173,24 @@ pub struct ExecuteTrackOptions<'a> {
     /// 每曲 segment 进度覆盖（None → 用 `ctx.segment_progress`）：run_collection
     /// 用它把 segment 进度归因到当前曲。
     pub segment_progress: Option<StepProgressFn>,
+    /// 已写入字节数进度（用于下载速度统计）。
+    pub byte_progress: Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>,
+}
+
+fn with_byte_progress(
+    target: &std::path::Path,
+    segment: Option<StepProgressFn>,
+    bytes: Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>,
+) -> Option<StepProgressFn> {
+    let bytes = bytes?;
+    let part = part_path_for(target);
+    Some(std::sync::Arc::new(move |done, total| {
+        if let Some(segment) = &segment {
+            segment(done, total);
+        }
+        let written = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+        bytes(written);
+    }))
 }
 
 /// hiro `doc.get('customerMessage') or 'AMD-Action'`。
@@ -581,6 +599,14 @@ impl Runtime {
                     merged_track.as_ref(),
                     options.adam_id,
                 );
+                let progress = with_byte_progress(
+                    &resolved_target,
+                    options
+                        .segment_progress
+                        .clone()
+                        .or_else(|| ctx.segment_progress.clone()),
+                    options.byte_progress.clone(),
+                );
                 let path = {
                     let http = &ctx.traced_http;
                     download_and_decrypt_segments(
@@ -601,10 +627,8 @@ impl Runtime {
                             concurrency: options.concurrency as usize,
                             retry: Default::default(),
                             fsync: ctx.fsync,
-                            progress: options
-                                .segment_progress
-                                .clone()
-                                .or_else(|| ctx.segment_progress.clone()),
+                            progress,
+                            byte_progress: None,
                         },
                     )?
                 };
@@ -852,6 +876,14 @@ impl Runtime {
                 options.adam_id,
             );
             let empty_headers: BTreeMap<String, String> = BTreeMap::new();
+            let progress = with_byte_progress(
+                &resolved_target,
+                options
+                    .segment_progress
+                    .clone()
+                    .or_else(|| ctx.segment_progress.clone()),
+                options.byte_progress.clone(),
+            );
             let path = {
                 let http = &ctx.traced_http;
                 download_and_decrypt_segments(
@@ -872,10 +904,8 @@ impl Runtime {
                         concurrency: options.concurrency as usize,
                         retry: Default::default(),
                         fsync: ctx.fsync,
-                        progress: options
-                            .segment_progress
-                            .clone()
-                            .or_else(|| ctx.segment_progress.clone()),
+                        progress,
+                        byte_progress: None,
                     },
                 )?
             };

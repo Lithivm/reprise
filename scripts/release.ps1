@@ -1,7 +1,7 @@
 # Build the GUI release and produce dist\reprise-windows-x64.zip for GitHub Releases.
 # Asset contract expected by the in-app updater:
 #   - asset name: reprise-windows-x64.zip
-#   - contains: reprise-gui.exe, LICENSE, LICENSE-MIT, README.txt
+#   - contains: Reprise.exe, LICENSE, LICENSE-MIT, README.txt
 
 param(
     [string]$Version
@@ -62,7 +62,7 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-Copy-Item -LiteralPath $exe -Destination (Join-Path $stage "reprise-gui.exe")
+Copy-Item -LiteralPath $exe -Destination (Join-Path $stage "Reprise.exe")
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination (Join-Path $stage "LICENSE")
 Copy-Item -LiteralPath (Join-Path $root "LICENSE-MIT") -Destination (Join-Path $stage "LICENSE-MIT")
 
@@ -75,7 +75,7 @@ A multi-source music downloader for Windows.
 Quick start
 -----------
 1. Extract this archive to a folder you can write to.
-2. Run reprise-gui.exe. Settings, state and downloads are stored relative to
+2. Run Reprise.exe. Settings, state and downloads are stored relative to
    the working directory, so launch it with that folder as the working directory
    or keep the folder together.
 3. Open Settings to choose appearance, output folder, proxy, quality order and
@@ -100,6 +100,7 @@ if (Test-Path -LiteralPath $zip) {
     Remove-Item -LiteralPath $zip -Force
 }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+Copy-Item -LiteralPath $exe -Destination (Join-Path $root "dist\Reprise.exe") -Force
 
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Packaged: $zip"

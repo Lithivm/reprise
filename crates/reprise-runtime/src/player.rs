@@ -33,6 +33,24 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputPreference {
+    #[default]
+    ExclusiveWithFallback,
+    Exclusive,
+    Shared,
+}
+
+impl From<bool> for OutputPreference {
+    fn from(allow_shared: bool) -> Self {
+        if allow_shared {
+            Self::ExclusiveWithFallback
+        } else {
+            Self::Exclusive
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleKind {
     Integer { valid_bits: u32 },
@@ -44,6 +62,23 @@ pub struct SourceFormat {
     pub codec: CodecType,
     pub signal: SignalSpec,
     pub samples: SampleKind,
+}
+
+impl SourceFormat {
+    pub fn codec_label(&self) -> &'static str {
+        match self.codec {
+            CODEC_TYPE_FLAC => "FLAC",
+            CODEC_TYPE_ALAC => "ALAC",
+            CODEC_TYPE_AAC => "AAC",
+            CODEC_TYPE_MP3 => "MP3",
+            CODEC_TYPE_VORBIS => "Vorbis",
+            CODEC_TYPE_PCM_S16LE => "PCM 16",
+            CODEC_TYPE_PCM_S24LE => "PCM 24",
+            CODEC_TYPE_PCM_S32LE => "PCM 32",
+            CODEC_TYPE_PCM_F32LE => "PCM f32",
+            _ => "Unknown",
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -243,6 +243,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
                 quality: args.quality.clone(),
                 overwrite: args.overwrite,
                 embed_cover: !args.no_cover,
+                write_lyrics: !args.no_lyrics,
                 naming,
                 concurrency: 1,
             },

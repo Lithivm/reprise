@@ -59,6 +59,8 @@ pub struct WriteOptions<'a> {
     pub fsync: bool,
     pub total_segments: Option<usize>,
     pub progress: Option<StepProgressFn>,
+    /// 已写入字节进度回调（`done` 为当前累计写入字节数，`total` 未知时为 0）。
+    pub byte_progress: Option<StepProgressFn>,
 }
 
 impl Default for WriteOptions<'_> {
@@ -75,6 +77,7 @@ impl Default for WriteOptions<'_> {
             fsync: true,
             total_segments: None,
             progress: None,
+            byte_progress: None,
         }
     }
 }
@@ -89,6 +92,7 @@ pub struct DownloadOptions<'a> {
     pub retry: RetryPolicy,
     pub fsync: bool,
     pub progress: Option<StepProgressFn>,
+    pub byte_progress: Option<StepProgressFn>,
 }
 
 impl Default for DownloadOptions<'_> {
@@ -103,6 +107,7 @@ impl Default for DownloadOptions<'_> {
             retry: RetryPolicy::default(),
             fsync: true,
             progress: None,
+            byte_progress: None,
         }
     }
 }
@@ -294,6 +299,9 @@ where
             written_bytes += plain.len() as u64;
             if let Some(progress) = &options.progress {
                 progress(count as u64, total.unwrap_or(0) as u64);
+            }
+            if let Some(progress) = &options.byte_progress {
+                progress(written_bytes, 0);
             }
             if let Some(total) = total {
                 if count % step == 0 || count == total {
@@ -673,6 +681,7 @@ pub fn download_and_decrypt_segments(
             fsync: options.fsync,
             total_segments: Some(parts.len()),
             progress: options.progress.clone(),
+            byte_progress: options.byte_progress.clone(),
         },
     )
 }

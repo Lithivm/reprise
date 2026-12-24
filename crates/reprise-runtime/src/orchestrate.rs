@@ -56,6 +56,10 @@ pub enum ProgressEvent {
         done: u64,
         total: u64,
     },
+    TrackTransferred {
+        index: usize,
+        bytes: u64,
+    },
     TrackFinished {
         index: usize,
         ok: bool,
@@ -253,6 +257,7 @@ pub struct QobuzOptions {
     pub quality: String,
     pub overwrite: bool,
     pub embed_cover: bool,
+    pub write_lyrics: bool,
     pub naming: NamingTemplates,
     /// 曲目级并发（集合目标内并发下载；<=1 串行）。
     pub concurrency: u32,
@@ -319,6 +324,9 @@ fn track_progress_mapper(progress: ProgressFn) -> Arc<dyn Fn(TrackProgress) + Se
             }
             TrackProgress::Bytes { index, done, total } => {
                 ProgressEvent::TrackBytes { index, done, total }
+            }
+            TrackProgress::Transferred { index, bytes } => {
+                ProgressEvent::TrackTransferred { index, bytes }
             }
             TrackProgress::Finished { index, ok } => {
                 ProgressEvent::TrackFinished { index, ok }
@@ -482,6 +490,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         quality,
         overwrite,
         embed_cover,
+        write_lyrics,
         naming,
         concurrency,
     } = options;
@@ -506,6 +515,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
                     &quality,
                     overwrite,
                     embed_cover,
+                    write_lyrics,
                     &naming,
                     concurrency,
                     progress
@@ -550,7 +560,15 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         }
         QobuzTarget::Track(id) => {
             let d = client
-                .download_single(id, &out_dir, &quality, overwrite, embed_cover, &naming)
+                .download_single(
+                    id,
+                    &out_dir,
+                    &quality,
+                    overwrite,
+                    embed_cover,
+                    write_lyrics,
+                    &naming,
+                )
                 .map_err(|e| OrchestrateError::Source {
                     source: Source::Qobuz,
                     message: e.to_string(),

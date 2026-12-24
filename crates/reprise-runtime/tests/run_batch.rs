@@ -134,7 +134,7 @@ fn run_batch_all_stations_recorded_as_failed() {
     assert_eq!(failed[0]["url"], station_url());
     // parse_link 对 station 归一化 id（加 `ra.` 前缀）。
     assert_eq!(failed[0]["adam_id"], "ra.654321");
-    assert_eq!(summary["song_concurrency"], 1);
+    assert_eq!(summary["song_concurrency"], 4);
     assert!(summary["playlist"].is_null());
     let _ = fs::remove_dir_all(&dir);
 }

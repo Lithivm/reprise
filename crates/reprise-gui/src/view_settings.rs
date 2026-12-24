@@ -3,9 +3,10 @@
 
 use std::path::Path;
 
-use gpui::{ClipboardItem, Context, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{ClipboardItem, Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
+use crate::i18n::Lang;
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
 use crate::view_download::{quality_label, sources_capsules};
 use crate::widgets::{self, ChainEdit};
@@ -21,7 +22,6 @@ impl RepriseApp {
         } else {
             &["dark", "light", "system"]
         };
-        let language = self.editing.language.clone();
         let segments = self.editing.concurrency.to_string();
         let tracks = self.editing.song_concurrency.to_string();
         let qobuz = self
@@ -31,6 +31,36 @@ impl RepriseApp {
             .cloned()
             .unwrap_or_else(|| "best".into());
         let netease_source = self.editing.netease_source.clone();
+        let rg_mode = self.editing.replaygain_mode.clone();
+        let rg_preamp = format!("{}", self.editing.replaygain_preamp_db.round() as i32);
+        let selected_language = self.editing.language.unwrap_or_else(Lang::from_system);
+        let mut language_switch = div()
+            .flex()
+            .rounded_full()
+            .bg(rgb(pal.card_hover))
+            .p(px(3.0));
+        for (id, label, language) in [(0u32, "中文", Lang::Zh), (1u32, "EN", Lang::En)] {
+            let selected = selected_language == language;
+            language_switch = language_switch.child(widgets::click(
+                div()
+                    .id(("settings-language", id))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(54.0))
+                    .h(px(26.0))
+                    .rounded_full()
+                    .text_sm()
+                    .bg(rgb(if selected { pal.focus_accent() } else { pal.card_hover }))
+                    .text_color(rgb(if selected { pal.accent_fg } else { pal.fg }))
+                    .child(label),
+                cx,
+                move |this, _, cx| {
+                    this.editing.language = Some(language);
+                    cx.notify();
+                },
+            ));
+        }
         let appearance = self
             .settings_group("appearance_group", "appearance_hint")
             .child(
@@ -57,13 +87,9 @@ impl RepriseApp {
                         &family,
                     ))
                     .child(self.dropdown(cx, "set_theme", self.t("theme"), modes, &theme))
-                    .child(self.dropdown(
-                        cx,
-                        "set_lang",
-                        self.t("language"),
-                        &["zh", "en"],
-                        &language,
-                    )),
+                    .child(div().flex().flex_col().gap_1()
+                        .child(div().text_sm().child(self.t("language")))
+                        .child(language_switch)),
             );
         let out_row = div()
             .flex()
@@ -159,6 +185,37 @@ impl RepriseApp {
                 &["auto", "official", "gd"],
                 &netease_source,
             ));
+        let replaygain = self
+            .settings_group("replaygain_group", "replaygain_hint")
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .child(self.dropdown(
+                        cx,
+                        "set_replaygain_mode",
+                        self.t("replaygain_mode"),
+                        &["off", "track", "album"],
+                        &rg_mode,
+                    ))
+                    .child(self.dropdown(
+                        cx,
+                        "set_replaygain_preamp",
+                        self.t("replaygain_preamp"),
+                        replaygain_preamp_options(),
+                        &rg_preamp,
+                    )),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().child(self.toggle(
+                    cx,
+                    3,
+                    self.t("replaygain_prevent_clipping"),
+                    self.editing.replaygain_prevent_clipping,
+                )),
+            );
         let devices = self
             .settings_group("devices_group", "devices_hint")
             .child(self.apple_devices_body(cx));
@@ -175,7 +232,9 @@ impl RepriseApp {
             |this, _, cx| this.save_settings(cx),
         );
         let (status, color) = match self.settings_saved {
-            Some(true) if self.settings_draft(cx) == self.settings => (self.t("saved").to_owned(), pal.ok),
+            Some(true) if self.settings_draft(cx) == self.settings => {
+                (self.t("saved").to_owned(), pal.ok)
+            }
             Some(false) => (
                 match self.settings_save_error.as_deref() {
                     Some(error) if !error.is_empty() => {
@@ -246,12 +305,13 @@ impl RepriseApp {
                         .flex_col()
                         .gap_3()
                         .pb(px(8.0))
+                        .children(playback)
+                        .child(replaygain)
                         .child(appearance)
                         .child(files)
                         .child(transfer)
                         .child(network)
                         .child(quality)
-                        .children(playback)
                         .child(devices)
                         .child(update),
                 ),
@@ -384,26 +444,34 @@ impl RepriseApp {
 
     fn option_label(&self, id: &str, opt: &str) -> String {
         match (id, opt) {
-            ("set_theme", "dark" | "light" | "system") => self.t(opt),
-            ("set_theme", "mirage") => "Mirage",
-            ("set_theme_family", "jetbrains") => "JetBrains",
-            ("set_theme_family", "jetbrains-islands") => "JetBrains Islands",
-            ("set_theme_family", "one") => "One",
-            ("set_theme_family", "ayu") => "Ayu",
-            ("set_theme_family", "tokyo-night") => "Tokyo Night",
-            ("set_theme_family", "catppuccin") => "Catppuccin",
-            ("set_theme_family", "nord") => "Nord",
-            ("set_theme_family", "gruvbox") => "Gruvbox",
-            ("set_theme_family", "nethub") => "Default",
-            ("set_lang", "zh") => "简体中文",
-            ("set_lang", "en") => "English",
-            ("set_qobuz_quality", value) => quality_label(value),
-            ("set_netease_source", "auto") => self.t("netease_source_auto"),
-            ("set_netease_source", "official") => self.t("netease_source_official"),
-            ("set_netease_source", "gd") => self.t("netease_source_gd"),
-            (_, value) => value,
+            ("set_theme", "dark" | "light" | "system") => self.t(opt).to_owned(),
+            ("set_theme", "mirage") => "Mirage".to_owned(),
+            ("set_theme_family", "jetbrains") => "JetBrains".to_owned(),
+            ("set_theme_family", "jetbrains-islands") => "JetBrains Islands".to_owned(),
+            ("set_theme_family", "one") => "One".to_owned(),
+            ("set_theme_family", "ayu") => "Ayu".to_owned(),
+            ("set_theme_family", "tokyo-night") => "Tokyo Night".to_owned(),
+            ("set_theme_family", "catppuccin") => "Catppuccin".to_owned(),
+            ("set_theme_family", "nord") => "Nord".to_owned(),
+            ("set_theme_family", "gruvbox") => "Gruvbox".to_owned(),
+            ("set_theme_family", "nethub") => "Default".to_owned(),
+            ("set_qobuz_quality", value) => quality_label(value).to_owned(),
+            ("set_netease_source", "auto") => self.t("netease_source_auto").to_owned(),
+            ("set_netease_source", "official") => self.t("netease_source_official").to_owned(),
+            ("set_netease_source", "gd") => self.t("netease_source_gd").to_owned(),
+            ("set_replaygain_mode", "off") => self.t("replaygain_off").to_owned(),
+            ("set_replaygain_mode", "track") => self.t("replaygain_track").to_owned(),
+            ("set_replaygain_mode", "album") => self.t("replaygain_album").to_owned(),
+            ("set_replaygain_preamp", value) => {
+                let db: i32 = value.parse().unwrap_or(0);
+                if db > 0 {
+                    format!("+{db} dB")
+                } else {
+                    format!("{db} dB")
+                }
+            }
+            (_, value) => value.to_owned(),
         }
-        .to_owned()
     }
 
     fn row_field(
@@ -488,7 +556,11 @@ impl RepriseApp {
             move |this, _, _| match which {
                 0 => this.editing.embed_cover = !this.editing.embed_cover,
                 1 => this.editing.fetch_lyrics = !this.editing.fetch_lyrics,
-                _ => this.editing.overwrite = !this.editing.overwrite,
+                2 => this.editing.overwrite = !this.editing.overwrite,
+                _ => {
+                    this.editing.replaygain_prevent_clipping =
+                        !this.editing.replaygain_prevent_clipping
+                }
             },
         )
     }
@@ -503,15 +575,25 @@ fn apply_dropdown(this: &mut RepriseApp, id: &str, opt: &str) {
             }
         }
         "set_theme" => this.editing.theme = opt.to_owned(),
-        "set_lang" => this.editing.language = opt.to_owned(),
         "set_conc" => this.editing.concurrency = opt.parse().unwrap_or(4),
-        "set_song_conc" => this.editing.song_concurrency = opt.parse().unwrap_or(1),
+        "set_song_conc" => this.editing.song_concurrency = opt.parse().unwrap_or(4),
         "set_qobuz_quality" => this.editing.chain_qobuz = vec![opt.to_owned()],
         "set_netease_source" => this.editing.netease_source = opt.to_owned(),
+        "set_replaygain_mode" => this.editing.replaygain_mode = opt.to_owned(),
+        "set_replaygain_preamp" => {
+            this.editing.replaygain_preamp_db = opt.parse().unwrap_or(0.0);
+        }
         _ => {}
     }
 }
 
 fn conc_options() -> &'static [&'static str] {
     &["1", "2", "3", "4", "5", "6", "7", "8"]
+}
+
+fn replaygain_preamp_options() -> &'static [&'static str] {
+    &[
+        "-12", "-11", "-10", "-9", "-8", "-7", "-6", "-5", "-4", "-3", "-2", "-1", "0", "1", "2",
+        "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+    ]
 }
