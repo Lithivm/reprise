@@ -8,6 +8,8 @@
 //! 模块划分：本文件只有外壳（tab/状态/worker 事件泵）；五个视图在 view_*.rs，
 //! 均为 `impl RepriseApp` 块，保持「GUI 薄壳、业务在 runtime」。
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod branding;
 mod feedback;
 mod i18n;
