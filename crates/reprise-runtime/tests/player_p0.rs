@@ -220,3 +220,67 @@ fn natural_end_waits_for_the_last_valid_frame() {
     output.finish_if_drained(pcm.len());
     assert!(!output.active);
 }
+
+/// 真 ASIO 驱动播放验收：`REPRISE_ASIO_TEST_DRIVER` 指定驱动名时只测该驱动，
+/// 否则取本机第一个 ASIO 端点；驱动不可用/加载失败时跳过（不依赖 CI 硬件）。
+#[cfg(all(windows, feature = "asio"))]
+#[test]
+#[ignore = "真 ASIO 驱动验收：手动 --ignored 运行"]
+fn asio_gui_playback_smoke() {
+    use std::{fs, thread, time::Duration};
+    use reprise_runtime::player::{list_endpoints, is_asio_endpoint, OutputPreference, Player, QueueTrack};
+
+    let driver = match std::env::var("REPRISE_ASIO_TEST_DRIVER") {
+        Ok(driver) => driver,
+        Err(_) => {
+            let Ok((endpoints, _)) = list_endpoints() else { return };
+            let Some(endpoint) = endpoints.iter().find(|e| is_asio_endpoint(&e.id)) else { return };
+            endpoint.id.trim_start_matches("asio:").to_owned()
+        }
+    };
+    if driver.is_empty() { return; }
+
+    let path = std::env::temp_dir().join(format!("reprise-asio-smoke-{}.wav", std::process::id()));
+    let rate = 48_000_u32;
+    let frames = rate * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + frames * 4).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 4).to_le_bytes());
+    wav.extend(4_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((frames * 4).to_le_bytes());
+    for i in 0..frames {
+        let v = ((i as f32 * 0.01).sin() * 8000.0) as i16;
+        wav.extend(v.to_le_bytes());
+        wav.extend(v.to_le_bytes());
+    }
+    fs::write(&path, &wav).unwrap();
+
+    let mut player = Player::default();
+    let endpoint = format!("asio:{driver}");
+    player.update_output(&endpoint, OutputPreference::Exclusive, 100);
+    player.play(
+        vec![QueueTrack { path: path.clone(), title: "smoke".into() }].into(),
+        0,
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        thread::sleep(Duration::from_millis(50));
+        player.update_output(&endpoint, OutputPreference::Exclusive, 100);
+        let snapshot = player.snapshot();
+        if snapshot.error.is_some() || snapshot.finished || std::time::Instant::now() >= deadline {
+            assert!(snapshot.error.is_none(), "ASIO 播放报错: {:?}", snapshot.error);
+            assert!(snapshot.finished, "ASIO 播放未在 10 秒内完成");
+            assert_eq!(snapshot.position, u64::from(frames));
+            break;
+        }
+    }
+    player.stop();
+    let _ = fs::remove_file(&path);
+}

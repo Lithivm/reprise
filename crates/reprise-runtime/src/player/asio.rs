@@ -595,6 +595,8 @@ fn choose_buffer_size(
 }
 
 struct Cleanup {
+    // 部分驱动（如 YULONG）保存 ASIOCallbacks* 而非复制，必须堆分配并保持到 dispose_buffers 之后。
+    callbacks: Option<Box<AsiOCallbacks>>,
     com: Option<Com>,
     loaded: bool,
     initialized: bool,
@@ -616,8 +618,10 @@ impl Drop for Cleanup {
                 reprise_asio_stop();
                 reprise_asio_dispose_buffers();
             }
-            ACTIVE.store(null_mut(), Ordering::Release);
+            // 仅在 state 尚未移交给 AsioStream 时清除：成功路径已 disarm_state，
+            // ACTIVE 必须保持指向 stream.state，否则 bufferSwitch 会直接空转。
             if !self.state.is_null() {
+                ACTIVE.store(null_mut(), Ordering::Release);
                 drop(Box::from_raw(self.state));
                 self.state = null_mut();
             }
@@ -641,6 +645,7 @@ impl Drop for Cleanup {
 }
 
 pub struct AsioStream {
+    callbacks: Box<AsiOCallbacks>,
     path: OutputPath,
     capacity: usize,
     block_align: usize,
@@ -688,6 +693,7 @@ impl AsioStream {
             return Err(OutputError::UnsupportedFormat);
         }
         let mut cleanup = Cleanup {
+            callbacks: None,
             com: None,
             loaded: false,
             initialized: false,
@@ -778,20 +784,21 @@ impl AsioStream {
                 buffers: [null_mut(); 2],
             })
             .collect();
-        let mut callbacks = AsiOCallbacks {
+        let mut callbacks = Box::new(AsiOCallbacks {
             buffer_switch: Some(buffer_switch),
             sample_rate_did_change: Some(sample_rate_did_change),
             asio_message: Some(asio_message),
             buffer_switch_time_info: Some(buffer_switch_time_info),
-        };
+        });
         asio_check(unsafe {
             reprise_asio_create_buffers(
                 buffer_infos.as_mut_ptr(),
                 channels as c_long,
                 buffer_size,
-                &mut callbacks,
+                &mut *callbacks,
             )
         })?;
+        cleanup.callbacks = Some(callbacks);
         cleanup.buffers_created = true;
 
         let mut types = Vec::with_capacity(channels);
@@ -886,6 +893,7 @@ impl AsioStream {
         ACTIVE.store(state, Ordering::Release);
 
         let stream = Self {
+            callbacks: cleanup.callbacks.take().expect("ASIO callbacks"),
             path,
             capacity,
             block_align,
@@ -1189,6 +1197,9 @@ mod integration_tests {
     /// 部分驱动注册项损坏，probe（load+remove）会触发崩溃；能否加载由
     /// `AsioStream::open` 判断，失败时测试直接跳过。
     fn registered_driver() -> Option<String> {
+        if let Ok(driver) = std::env::var("REPRISE_ASIO_TEST_DRIVER") {
+            return Some(driver);
+        }
         driver_names().into_iter().next()
     }
 
@@ -1225,10 +1236,13 @@ mod integration_tests {
         assert_eq!(stream.path().mode, OutputMode::Asio);
         assert_eq!(stream.block_align(), 8);
         assert!((32..=2048).contains(&stream.capacity()));
+        stream
+            .write(&vec![0u8; stream.capacity() * 2 * stream.block_align()])
+            .expect("ASIO write failed");
         stream.start().expect("ASIOStart failed");
         let deadline = Instant::now() + Duration::from_secs(2);
         while stream.frames_consumed().unwrap_or(0) == 0 && Instant::now() < deadline {
-            stream.wait(200).expect("ASIO bufferSwitch did not fire");
+            let _ = stream.wait(200);
         }
         assert!(
             stream.frames_consumed().unwrap_or(0) > 0,
