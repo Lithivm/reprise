@@ -13,7 +13,7 @@
 - **SP-GOAL-03** 设备生命周期必须确定、可靠：显式的设备选择、明确的独占/共享语义、确定的释放与恢复规则，不依赖猜测或隐式回退。
 - **SP-GOAL-04** 实时输出路径必须实时安全：不得因解码、磁盘、UI、锁竞争造成阻塞或崩溃；异常可观测、可恢复。
 - **SP-NONGOAL-01** 系统默认设备变化不主动中断或重开正在运行的输出流（见 SP-DEV-02）。
-- **SP-NONGOAL-02** 本期不做 EQ、ReplayGain 实时处理、交叉淡入淡出、上采样、DSD、ASIO（P0/P1）；相关接口预留见 SP-EXT。
+- **SP-NONGOAL-02** 本期不做 EQ、ReplayGain 实时处理、交叉淡入淡出、上采样、DSD 软解、ASIO（P0/P1）；DSD 硬解直通见 SP-DSD，相关接口预留见 SP-EXT。
 - **SP-NONGOAL-03** bit-perfect 只承诺到操作系统输出端点；端点之后（驱动/DAC/硬件音量/数字滤波）不在承诺范围。
 
 ## 2. 术语
@@ -175,21 +175,32 @@
 | HW-07 |  | 硬件数字回环。 |
 | HW-08 | 同格式队列共用一个输出流且无欠载。软件测试验证曲目间 PCM 无插入静音。 | 外部监听与听觉定位。 |
 
-## 11. 后续扩展接口（SP-EXT，非本期实现）
+## 11. DSD 直通（SP-DSD）
+
+- **SP-DSD-01 范围**：仅支持 DSF/DFF 未压缩 DSD 的直通播放（DSD64/128/256/512，44.1/48 kHz 家族）；**不做** DSD→PCM 软解、DST 压缩、WSD/WAV-DSD。理由：DSD 的价值在原生/DoP 直通 DAC，软解是降级；未来若确有需求，可以零依赖移植 BSD `dsd2pcm` 96-tap 算法插入解码接口，不牵动本规范其余条款。
+- **SP-DSD-02 DoP 1.1 打包**：每个 24-bit PCM 字承载 16 bit 单声道 DSD 数据（低 16 位，较早字节在高位，每字节 MSB first），高 8 位为 marker `0x05`/`0xFA` 在相邻帧交替；PCM 速率 = DSD 速率 / 16（DSD64→176.4 kHz、DSD128→352.8 kHz、DSD256→705.6 kHz、DSD512→1411.2 kHz）。打包必须可按参考向量逐字节验证。
+- **SP-DSD-03 DoP 输出语义**：DoP **必须**使用独占模式按请求采样率位精确播放，**不得**回退共享模式、**不得**静默重采样或转换样本格式；协商失败必须报明确错误。这是对 SP-DEV-05/07 的 PCM 回退规则的显式例外。24-bit 线格式须探测驱动支持的表示（24-bit packed `S24_3LE` 与 24-in-32 容器）。
+- **SP-DSD-04 处理与状态**：DoP 路径上**不得**应用数字音量、ReplayGain 或其他任何处理（会破坏 marker 与 DSD 数据）；信号路径与 `PlaybackSnapshot` 必须显示源 DSD 速率与生效路径（DoP / Native），并标注「DSD 位精确」，**不得**标为 PCM bit-perfect（SP-SIG-02 仅适用于 PCM 源）。
+- **SP-DSD-05 资料库与响度**：资料库扫描必须识别 `.dsf`/`.dff` 元数据与封面；响度扫描对 DSD 跳过并标注「不支持」，**不得**写回错误标签。
+- **SP-DSD-06 设置卡片**：设置页提供独立 DSD 卡片，含输出模式（`dop` / `native`；`native` 在 ASIO 落地前置灰）、DoP 不可用策略（仅 `error`）、当前曲目的 DSD 速率与实际生效路径；配置持久化在 `reprise.toml` 的 `[gui]` 段。
+- **SP-DSD-07 native DSD**：依赖 ASIO 2.2 DSD extension（`kAsioSetIoFormat`/`kAsioDSDFormat`），与 ASIO 输出后端（SP-EXT-02）同阶段实施，不在本阶段。
+- **SP-DSD-08 验收**：容器与 ID3 对照向量、DoP marker 与速率逐字节校验、独占强制与失败不回退、设备失效后恢复、资料库扫描与响度跳过、设置卡片往返；须记录新增依赖与 release 体积增量。硬件回环与 DAC 面板 DSD 指示需真实 DSD DAC 验收。
+
+## 12. 后续扩展接口（SP-EXT，非本期实现）
 
 - **SP-EXT-01** 处理链接口：为数字音量、ReplayGain、EQ、淡入淡出、重采样预留结构化阶段；每个阶段必须能报告自身 `Processing` 标志，`BitPerfect` 仍按 SP-SIG-02 推导。
-- **SP-EXT-02** 输出后端接口：ASIO 作为与 WASAPI 并列的输出后端实现同一设备租约/信号路径/状态机语义；ASIO 配置页使用 Steinberg 官方 ASIO logo（原样、不修改、遵守 ASIO Usage Guidelines，不用于产品名）。ASIO SDK 许可与分发方式另行确认。
-- **SP-EXT-03** DSD（DoP/native）、APE/WavPack 解码、系统媒体控制（SMTC）、多声道直通、硬件音量控制（如使用）均作为后续扩展；加入时必须更新本规范对应条款与验收矩阵。
+- **SP-EXT-02** 输出后端接口：ASIO 作为与 WASAPI 并列的输出后端实现同一设备租约/信号路径/状态机语义；ASIO 配置页使用 Steinberg 官方 ASIO logo（原样、不修改、遵守 ASIO Usage Guidelines，不用于产品名）。ASIO SDK 许可与分发方式另行确认；native DSD 随本阶段实施（SP-DSD-07）。
+- **SP-EXT-03** APE/WavPack 解码、系统媒体控制（SMTC）、多声道直通、硬件音量控制（如使用）均作为后续扩展；加入时必须更新本规范对应条款与验收矩阵。DSD 见 SP-DSD。
 
-## 12. 开放问题（SP-OPEN）
+## 13. 开放问题（SP-OPEN）
 
-1. APE/WavPack/DSD 的支持范围与优先级（依赖解码器能力与 DoP/ASIO）。
+1. APE/WavPack 的支持范围与优先级。
 2. 音频硬件音量控制（`IAudioEndpointVolume`）是否作为独立于应用数字音量的可选路径。
 3. 多声道（>2）直通的端点能力判定与布局匹配细节。
 4. 硬件回环 bit-perfect 实测样张/流程是否固定为每次发布验收项。
-5. 后续阶段（音量/ReplayGain/EQ/重采样/DSD/ASIO）的逐期范围与排期（见 `TODO.md`）。
+5. 后续阶段（音量/ReplayGain/EQ/重采样/ASIO）的逐期范围与排期（见 `TODO.md`）；DSD 软解如后续需要，按 SP-DSD-01 评估。
 
-## 13. 追溯
+## 14. 追溯
 
 - 调研依据：`PLAYER_RESEARCH.md`（WASAPI 语义、MMCSS、mpv/Ardour/CamillaDSP/JUCE 行为参考、专业软件可靠性）。
 - 进度：`TODO.md`。
