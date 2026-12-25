@@ -1885,12 +1885,7 @@ impl RepriseApp {
             });
             format!("{mode_label}: {name}")
         };
-        let mut options = vec![
-            (
-                "shared:".to_owned(),
-                label(OutputPreference::Shared, self.t("player_system_default")),
-            ),
-        ];
+        let mut options = Vec::new();
         let mut current = if selected_id.is_empty()
             && self.settings.playback_output == OutputPreference::Shared
         {
@@ -1927,6 +1922,10 @@ impl RepriseApp {
                 options.push((key, label(mode, &endpoint.name)));
             }
         }
+        options.push((
+            "shared:".to_owned(),
+            label(OutputPreference::Shared, self.t("player_system_default")),
+        ));
 
         let mut panel = widgets::panel(palette)
             .flex()
@@ -2078,17 +2077,17 @@ impl RepriseApp {
             )
             .child(
                 div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(self.t("player_asio_legal")),
+            )
+            .child(
+                div()
                     .flex()
                     .w_full()
-                    .items_end()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(self.t("player_asio_legal")),
-                    )
-                    .child(crate::branding::asio_logo(36.0)),
+                    .justify_end()
+                    .pt_2()
+                    .child(crate::branding::asio_logo(100.0)),
             )
             .child(
                 div()

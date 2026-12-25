@@ -220,9 +220,12 @@ pub fn list_endpoints() -> Result<(Vec<Endpoint>, Option<String>), OutputError> 
 
 fn sort_endpoints(endpoints: &mut [Endpoint]) {
     endpoints.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
+        // ASIO 端点在前，组内按名称不区分大小写字母正序。
+        let a_asio = crate::player::is_asio_endpoint(&a.id);
+        let b_asio = crate::player::is_asio_endpoint(&b.id);
+        b_asio
+            .cmp(&a_asio)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
 }
@@ -635,16 +638,23 @@ mod tests {
     #[test]
     fn endpoints_sorted_alphabetically_case_insensitive() {
         let mut endpoints = vec![
-            Endpoint { id: "asio:YULONG".into(), name: "YULONG Audio DSD DAC".into() },
             Endpoint { id: "b".into(), name: "Realtek ASIO".into() },
+            Endpoint { id: "asio:YULONG".into(), name: "YULONG Audio DSD DAC".into() },
             Endpoint { id: "a".into(), name: "DSD 转码器 (DoP/Native)".into() },
+            Endpoint { id: "asio:realtek".into(), name: "Realtek ASIO Driver".into() },
             Endpoint { id: "c".into(), name: "alsa".into() },
         ];
         sort_endpoints(&mut endpoints);
         let names: Vec<&str> = endpoints.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(
             names,
-            ["alsa", "DSD 转码器 (DoP/Native)", "Realtek ASIO", "YULONG Audio DSD DAC"]
+            [
+                "Realtek ASIO Driver",
+                "YULONG Audio DSD DAC",
+                "alsa",
+                "DSD 转码器 (DoP/Native)",
+                "Realtek ASIO",
+            ]
         );
     }
 }
