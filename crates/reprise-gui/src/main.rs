@@ -1696,6 +1696,12 @@ fn qr_request_error(error: &reprise_runtime::sources::netease::Error) -> String 
 
 #[cfg(windows)]
 fn format_source_format(source: &SourceFormat) -> String {
+    if matches!(source.samples, SampleKind::Dsd) {
+        // native DSD：帧 = 每通道 1 字节（8 bit），还原为 DSD 位率。
+        let rate = source.signal.rate * 8;
+        let base = if rate % 48_000 == 0 { 48_000 } else { 44_100 };
+        return format!("Native DSD{} / {:.1} kHz", rate / base, rate as f64 / 1000.0);
+    }
     let rate = source.signal.rate;
     let rate_label = if rate % 1000 == 0 {
         format!("{}k", rate / 1000)
@@ -1710,6 +1716,7 @@ fn format_source_format(source: &SourceFormat) -> String {
     match source.samples {
         SampleKind::Integer { valid_bits } => format!("{rate_label}/{valid_bits}-bit"),
         SampleKind::Float { .. } => format!("{rate_label}/f32"),
+        SampleKind::Dsd => format!("DSD"),
     }
 }
 
@@ -1717,6 +1724,7 @@ fn format_source_format(source: &SourceFormat) -> String {
 fn format_container(source: &SourceFormat, container_bits: u16) -> String {
     match source.samples {
         SampleKind::Float { .. } => "f32".to_owned(),
+        SampleKind::Dsd => "DSD 1-bit".to_owned(),
         SampleKind::Integer { valid_bits } => {
             if valid_bits == u32::from(container_bits) {
                 format!("{valid_bits}-bit")
@@ -1775,6 +1783,8 @@ impl RepriseApp {
                         self.t("monitor_mode_fallback").to_owned()
                     } else if output.mode == OutputMode::Exclusive {
                         self.t("player_exclusive").to_owned()
+                    } else if output.mode == OutputMode::Asio {
+                        self.t("player_asio").to_owned()
                     } else {
                         self.t("player_shared").to_owned()
                     }

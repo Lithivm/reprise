@@ -13,8 +13,9 @@ use reprise_runtime::cover_visual::{
 };
 use reprise_runtime::lyrics::Lyrics;
 use reprise_runtime::player::{
-    Endpoint, OutputError, OutputPreference, PlaybackSnapshot, Player, QueueTrack, RepeatMode,
-    list_endpoints,
+    ASIO_AVAILABLE, DsdMode, Endpoint, OutputError, OutputPreference, PlaybackSnapshot, Player,
+    QueueTrack, RepeatMode, SampleKind, asio_endpoint_driver, is_asio_endpoint, list_endpoints,
+    open_asio_control_panel,
 };
 
 use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
@@ -116,6 +117,8 @@ pub struct PlayerUi {
     fs_line_focus: Vec<f32>,
     fs_rows_cache: Option<(Option<PathBuf>, usize, String, Vec<LyricVisualRow>)>,
     fs_pane_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// ASIO 控制面板后台线程结果（阻塞直到驱动面板关闭）。
+    asio_panel: Option<mpsc::Receiver<Result<(), String>>>,
 }
 
 impl RepriseApp {
@@ -1162,6 +1165,40 @@ impl RepriseApp {
         self.player.player.reopen_output();
     }
 
+    fn set_dsd_mode(&mut self, mode: &str) {
+        let mode = if mode == "native" && ASIO_AVAILABLE {
+            "native"
+        } else {
+            "dop"
+        };
+        if self.settings.dsd_mode == mode {
+            return;
+        }
+        self.settings.dsd_mode = mode.to_owned();
+        self.player
+            .player
+            .set_dsd_mode(DsdMode::from_setting(mode));
+        self.save_playback_settings();
+        self.player.player.reopen_output();
+    }
+
+    fn open_asio_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        let Some(driver) = asio_endpoint_driver(&self.settings.playback_endpoint_id)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        if self.player.asio_panel.is_some() {
+            return;
+        }
+        self.player.player.stop();
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(open_asio_control_panel(&driver));
+        });
+        self.player.asio_panel = Some(rx);
+    }
+
     fn save_playback_settings(&mut self) {
         self.editing.playback_endpoint_id = self.settings.playback_endpoint_id.clone();
         self.editing.playback_endpoint_name = self.settings.playback_endpoint_name.clone();
@@ -1169,6 +1206,7 @@ impl RepriseApp {
         self.editing.playback_volume = self.settings.playback_volume;
         self.editing.playback_shuffle = self.settings.playback_shuffle;
         self.editing.playback_repeat = self.settings.playback_repeat;
+        self.editing.dsd_mode = self.settings.dsd_mode.clone();
         self.player.error = self
             .settings
             .save(Path::new(CONFIG_PATH))
@@ -1193,15 +1231,32 @@ impl RepriseApp {
                 }
             }
         }
+        if let Some(panel) = &self.player.asio_panel {
+            match panel.try_recv() {
+                Ok(result) => {
+                    self.player.asio_panel = None;
+                    if let Err(error) = result {
+                        self.player.error = Some(error);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.player.asio_panel = None,
+            }
+        }
         self.player
             .player
             .set_replaygain(self.settings.replaygain_settings());
+        self.player
+            .player
+            .set_dsd_mode(DsdMode::from_setting(&self.settings.dsd_mode));
         self.player.player.update_output(
             &self.settings.playback_endpoint_id,
             self.settings.playback_output,
             self.settings.playback_volume,
         );
-        self.player.scanning.is_some() || self.player.player.busy()
+        self.player.scanning.is_some()
+            || self.player.asio_panel.is_some()
+            || self.player.player.busy()
     }
 
     pub fn sidebar_player_state(&self) -> (PlaybackSnapshot, Option<String>, bool) {
@@ -1819,7 +1874,7 @@ impl RepriseApp {
         self.player.player.select(index);
     }
 
-    pub fn view_playback_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub fn view_playback_settings(&mut self, cx: &mut Context<Self>) -> Div {
         let palette = self.pal();
         let selected_id = &self.settings.playback_endpoint_id;
         let label = |mode: OutputPreference, name: &str| {
@@ -1830,12 +1885,19 @@ impl RepriseApp {
             });
             format!("{mode_label}: {name}")
         };
-        let mut options = vec![(
-            "shared:".to_owned(),
-            label(OutputPreference::Shared, self.t("player_system_default")),
-        )];
-        let mut current = if selected_id.is_empty() && self.settings.playback_output == OutputPreference::Shared {
+        let mut options = vec![
+            (
+                "shared:".to_owned(),
+                label(OutputPreference::Shared, self.t("player_system_default")),
+            ),
+            ("asio:".to_owned(), self.t("player_asio").to_owned()),
+        ];
+        let mut current = if selected_id.is_empty()
+            && self.settings.playback_output == OutputPreference::Shared
+        {
             "shared:".to_owned()
+        } else if is_asio_endpoint(selected_id) {
+            format!("asio:{selected_id}")
         } else {
             label(
                 self.settings.playback_output,
@@ -1847,6 +1909,14 @@ impl RepriseApp {
             )
         };
         for endpoint in &self.player.endpoints {
+            if is_asio_endpoint(&endpoint.id) {
+                let key = format!("asio:{}", endpoint.id);
+                if selected_id == &endpoint.id {
+                    current.clone_from(&key);
+                }
+                options.push((key, format!("{}: {}", self.t("player_asio"), endpoint.name)));
+                continue;
+            }
             for (key, mode) in [
                 ("exclusive", OutputPreference::Exclusive),
                 ("shared", OutputPreference::Shared),
@@ -1887,6 +1957,18 @@ impl RepriseApp {
                     let Some((mode, endpoint_id)) = key.split_once(':') else {
                         return;
                     };
+                    if mode == "asio" {
+                        if let Some(endpoint) = this
+                            .player
+                            .endpoints
+                            .iter()
+                            .find(|endpoint| endpoint.id == endpoint_id)
+                            .cloned()
+                        {
+                            this.select_playback_endpoint(endpoint);
+                        }
+                        return;
+                    }
                     let mode = match mode {
                         "exclusive" => OutputPreference::Exclusive,
                         "shared" => OutputPreference::Shared,
@@ -1912,6 +1994,42 @@ impl RepriseApp {
                     }
                 },
         ));
+        // 选中 ASIO 驱动时显示官方兼容 logo 与控制面板入口（驱动独占，打开面板需先停播放）。
+        let driver = asio_endpoint_driver(selected_id).map(str::to_owned);
+        panel = panel.when_some(driver, |panel, _driver| {
+            let busy = self.player.asio_panel.is_some();
+            panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(crate::branding::asio_logo(22.0))
+                    .child(
+                        widgets::text_button(
+                            "settings-asio-panel",
+                            Some("settings-gear"),
+                            self.t(if busy {
+                                "player_asio_panel_busy"
+                            } else {
+                                "player_asio_panel"
+                            }),
+                            palette,
+                            widgets::ButtonKind::Secondary,
+                            busy,
+                            cx,
+                            Self::open_asio_panel,
+                        ),
+                    ),
+            )
+        });
+        if !ASIO_AVAILABLE {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(self.t("player_asio_unavailable")),
+            );
+        }
         if let Some(error) =
             self.player
                 .error
@@ -1937,14 +2055,49 @@ impl RepriseApp {
             )
             .child(
                 div()
-                    .text_sm()
-                    .child(format!("{}: {}", self.t("dsd_mode"), self.t("dsd_mode_dop"))),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.t("dsd_mode"))
+                    .child(widgets::text_button(
+                        "dsd-mode-dop",
+                        None,
+                        self.t("dsd_mode_dop"),
+                        palette,
+                        widgets::ButtonKind::Secondary,
+                        self.settings.dsd_mode == "dop",
+                        cx,
+                        |this, _, cx| {
+                            this.set_dsd_mode("dop");
+                            cx.notify();
+                        },
+                    ))
+                    .child(widgets::text_button(
+                        "dsd-mode-native",
+                        None,
+                        self.t("dsd_mode_native"),
+                        palette,
+                        widgets::ButtonKind::Secondary,
+                        !ASIO_AVAILABLE || self.settings.dsd_mode == "native",
+                        cx,
+                        |this, _, cx| {
+                            this.set_dsd_mode("native");
+                            cx.notify();
+                        },
+                    )),
             )
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(self.t("dsd_mode_native")),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(crate::branding::asio_logo(18.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child(self.t("player_asio_legal")),
+                    ),
             )
             .child(
                 div()
@@ -1957,11 +2110,24 @@ impl RepriseApp {
             );
         let snapshot = self.player.player.snapshot();
         let current = snapshot.output.as_ref().and_then(|output| {
-            output.source.dop.then(|| {
+            if output.source.dop {
                 let rate = output.source.signal.rate;
                 let dsd_rate = rate * 16;
                 let base = if dsd_rate % 48_000 == 0 { 48_000 } else { 44_100 };
-                format!("DoP DSD{} / {:.1} kHz", dsd_rate / base, rate as f64 / 1000.0)
+                return Some(format!(
+                    "DoP DSD{} / {:.1} kHz",
+                    dsd_rate / base,
+                    rate as f64 / 1000.0
+                ));
+            }
+            matches!(output.source.samples, SampleKind::Dsd).then(|| {
+                let rate = output.source.signal.rate * 8;
+                let base = if rate % 48_000 == 0 { 48_000 } else { 44_100 };
+                format!(
+                    "Native DSD{} / {:.1} kHz",
+                    rate / base,
+                    rate as f64 / 1000.0
+                )
             })
         });
         let dsd = match current {
