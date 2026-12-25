@@ -1,6 +1,6 @@
 # reprise
 
-Rust 多源音乐下载/解密与本地音乐工作台，双入口：**agent 友好的 CLI** 与 **GPUI 桌面应用**，共用同一套业务库；含本地资料库、高保真播放器与全屏歌词播放。Apple Music 源处于 [zhaarey/apple-music-downloader](https://github.com/zhaarey/apple-music-downloader)（初代 AMDL）→ [SyngUp/Hiro](https://github.com/SyngUp/Hiro) 的演进链上，直接以 Hiro 为行为基准（格式层另参考 Kotone），另含 Qobuz、网易云等源。**永远以中文交流/提交信息。**
+Rust 多源音乐下载/解密与本地音乐工作台，双入口：**agent 友好的 CLI** 与 **GPUI 桌面应用**，共用同一套业务库；含本地资料库、高保真播放器与全屏歌词播放。Apple Music 源以 [SyngUp/Hiro](https://github.com/SyngUp/Hiro) 为行为基准（格式层参考 Kotone），另含 Qobuz、网易云等源；参考谱系见下文「参考来源与移植纪律」。**永远以中文交流/提交信息。**
 
 **「轻」的含义**：在现有功能范围内保持依赖、单二进制体积与运行时开销克制（不引 tokio/reqwest、不把 ffmpeg 作为运行时依赖、不做 DSP/可视化/上采样），而非限制功能扩展——ASIO 输出与 DSD 支持仍在后续规划；歌词全屏与背景动效属于锦上添花，不为其新增重型依赖。
 
@@ -27,22 +27,11 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 
 ## 参考来源与移植纪律
 
-多源 + 多格式，先理清生态谱系的上游源头，再列直接移植/借鉴的实现；每处派生都在源码头部注明出处与许可：
+**以核心解码为纲**（把加密流还原成可播放文件才是下载的核心，API/CLI 整合属于外围）：Apple Music 的 FairPlay 密钥派生与流解密源头可追到 Sorrow 原脚本及 [zhaarey/apple-music-downloader](https://github.com/zhaarey/apple-music-downloader) / `zhaarey/wrapper`（Android 原生库派生），纯实现路线由 [SyngUp/Kotone](https://github.com/SyngUp/Kotone)（SPC v2/GUID，MIT）与 [SyngUp/Hiro](https://github.com/SyngUp/Hiro)（AGPL-3.0，`reprise-crypto`/`reprise-auth`/`reprise-cli` 的直接行为基准）承接；中文平台本地缓存解密（NCM/KWM/KGM/QMC）算法源头为 `unlock-music`，本项目直接移植自 [Aaron-gx/KGG-Decryptor](https://github.com/Aaron-gx/KGG-Decryptor)（MIT），在线 eapi 与下载引擎参照 [XDflight/NeteaseMusicDownloader](https://github.com/XDflight/NeteaseMusicDownloader)（AGPL-3.0）；Qobuz 无流加密，仅 API 签名/取流参照 [loxoron218/qobuz-api](https://github.com/loxoron218/qobuz-api)（GPL-3.0，不复制源码）。生态全貌见 `ECOSYSTEM.md` / `MULTI_SOURCE.md`，能力对比见 `COMPARISON.md`，此处不再展开；每处派生仍在源码头部注明出处与许可。
 
-| 来源 | 语言 / 许可 | 作用 |
-| --- | --- | --- |
-| [zhaarey/apple-music-downloader](https://github.com/zhaarey/apple-music-downloader)（AMDL） | Go / 仓库未声明 LICENSE | **Apple Music 下载器生态的上游源头**：原脚本由 Sorrow 编写，初代 Go 下载器（wrapper-lite 路线，ALAC/Atmos/AAC/MV、元数据与歌词）；README 推荐改用 Hiro（无需 wrapper）。**谱系/生态参照，非 reprise 直接代码来源** |
-| [SyngUp/Hiro](https://github.com/SyngUp/Hiro) | Python / AGPL-3.0 | Apple Music 源**直接行为基准**（认证/下载/CLI 行为，纯 Python 无 wrapper 实现） |
-| [SyngUp/Kotone](https://github.com/SyngUp/Kotone) | Python / MIT | SPC/CKC/GUID/device_auth 等格式层（`reprise-crypto` 多处 port） |
-| [Aaron-gx/KGG-Decryptor](https://github.com/Aaron-gx/KGG-Decryptor) | Rust / MIT | 中国平台本地缓存解密（`chinese.rs`/`qmc.rs`，自其 `formats.rs`） |
-| [XDflight/NeteaseMusicDownloader](https://github.com/XDflight/NeteaseMusicDownloader)（云音下载姬） | Rust / AGPL-3.0 | 网易云源（`netease/crypto.rs` eapi 编解码 + `engine.rs` 下载引擎，自 ncm-api/ncm-core） |
-| [loxoron218/qobuz-api](https://github.com/loxoron218/qobuz-api) | Rust / GPL-3.0 | Qobuz 源行为蓝图（**仅借鉴 API/签名/下载链行为，不复制源码**） |
-
-- **Apple Music 谱系**：`zhaarey/apple-music-downloader`（初代 Go AMDL，基于 Sorrow 原脚本与 `zhaarey/wrapper`，与 AppleMusicDecrypt 同属 wrapper 路线）→ `SyngUp/Hiro`（纯实现、免 wrapper，reprise 直接移植/对齐）→ `reprise`；格式层另取 `SyngUp/Kotone`。生态全貌见 `ECOSYSTEM.md`。
-
-- 本地临时副本 `/tmp/opencode/`（hiro、nmd=NeteaseMusicDownloader、qobuz-api、KGG-Decryptor；可能被清理，缺失时从上游克隆）。
 - **照参考实现的行为写**，不凭记忆猜格式；每模块带对照测试（`crates/*/tests/` 下的向量/fixture/mock HTTP），测试通过后才在 `TODO.md` 勾选并移入 `DONE.md`；对照范围含错误路径与边界条件。
 - fixture 已入库，Rust 测试不得依赖 Python；新增向量用 `scripts/gen_*.py` 生成后提交。
+- 本地临时副本 `/tmp/opencode/`（hiro、nmd=NeteaseMusicDownloader、qobuz-api、KGG-Decryptor；可能被清理，缺失时从上游克隆）。
 
 ## 许可证
 
