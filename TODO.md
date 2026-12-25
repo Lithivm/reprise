@@ -17,8 +17,15 @@
 
 ### DSD 直通（SP-DSD，不做软解；D1–D3 已完成，见 DONE.md）
 
-- [ ] **D4 native DSD**：随 ASIO 输出后端（ASIO 2.2 DSD extension）一并实施。
+- [ ] **D4 native DSD**：随 ASIO 输出后端（ASIO 2.2 DSD extension）一并实施，见下方 ASIO A3。
 - 本机无 DSD DAC：真实硬件 DoP 直通与 DAC 面板 DSD 指示验收待家用机（SP-DSD-08）。
+
+### ASIO 输出后端（SP-EXT-02；含 D4 native DSD）
+
+- [ ] **A1 SDK 与构建**：确认 ASIO SDK 许可路径（Steinberg 专有协议或 GPLv3，GPLv3 可与 AGPL-3.0 组合）；引入绑定（`asio-sys`/`cpal asio` 或最小自研绑定）作为默认关闭的可选 feature，不默认下载 SDK 以保持「轻」；配置 LLVM/Clang + C++ 构建工具链。
+- [ ] **A2 后端驱动**：与 WASAPI 并列的 ASIO 输出后端，复用同一设备租约/信号路径/状态机语义：设备枚举与驱动加载、采样率/缓冲大小协商（建议 2 的幂 32–2048，支持 ASIO 控制面板）、buffer switch 回调/时钟位置、欠载计数、设备失效与恢复。
+- [ ] **A3 D4 native DSD**：ASIO 2.2 DSD extension（`kAsioSetIoFormat`/`kAsioDSDFormat`）接入 DSF/DFF 1=+1 直通流；开放设置卡片 `dsd_mode = native`；失败仍为报错不回退；DoP 仍可走 WASAPI 独占。
+- [ ] **A4 设置页与验收**：后端/设备选择（WASAPI/ASIO）+ ASIO 官方 logo（遵守 Usage Guidelines、不用于产品名）+ ASIO 控制面板入口；真 ASIO 驱动与真实 DSD DAC 验收（DAC 面板 native/DoP 指示、位精确、设备失效恢复）。
 
 ## 本地资料库
 

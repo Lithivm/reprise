@@ -51,7 +51,7 @@
 | 共享兜底重采样 | `rubato` | MIT | 仅在共享模式与源采样率不一致时使用；独占不做 SRC |
 | 环形缓冲 | `ringbuf` 或自写无锁环 | MIT/Apache | 解码线程 → 音频回调线程 |
 | 标签/封面/歌词 | 现有 `lofty` + 现有 LRC 解析 | — | 已有 |
-| ASIO | `asio-sys` / `cpal asio` | 绑定 MIT/Apache；SDK 双许可（Steinberg 专有 或 GPLv3） | SDK 自 2025-10 起提供 GPLv3 选项，可与 AGPL-3.0 组合（GPLv3 §13）；专有选项须签协议且禁再分发 SDK。`asio-sys` 构建时自动下载 SDK（或 `CPAL_ASIO_DIR`），需 LLVM/Clang + C++ 编译 → **首期不做，留可选 feature** |
+| ASIO | `asio-sys` / `cpal asio` | 绑定 MIT/Apache；SDK 双许可（Steinberg 专有 或 GPLv3） | SDK 自 2025-10 起提供 GPLv3 选项，可与 AGPL-3.0 组合（GPLv3 §13）；专有选项须签协议且禁再分发 SDK。`asio-sys` 构建时自动下载 SDK（或 `CPAL_ASIO_DIR`），需 LLVM/Clang + C++ 编译 → **首期不做，留可选 feature（现排期见 TODO.md ASIO A1–A4）** |
 
 ## 二、技术要点
 
@@ -83,7 +83,7 @@
 
 1. **格式覆盖**：P0/P1 覆盖 symphonia 的 FLAC/ALAC/WAV/MP3/AAC(M4A)/Vorbis/Opus；32-bit 整数作为一等格式；APE/WavPack/DSD 后置。
 2. **独占模式音量**：默认满幅（unity）；应用内数字音量全局持久化，独占下 != 满幅即标记处理并取消 bit-perfect；共享模式允许数字音量。
-3. **ASIO**：首期不做，后续可选；SDK 按双许可（GPLv3 选项）处理，ASIO 配置页使用官方原样 logo（遵守 Usage Guidelines，不用于产品名）。
+3. **ASIO**：首期不做，后续可选（已排期：TODO.md ASIO A1–A4）；SDK 按双许可（GPLv3 选项）处理，ASIO 配置页使用官方原样 logo（遵守 Usage Guidelines，不用于产品名）。
 4. **SMTC**：后置，不进首期。
 5. **播放来源**：本地文件/队列起步（资料库 L4 已完成，后续接入）；P0 先做内核纯逻辑。
 6. **bit-perfect 口径**：独占 + 无损整数 PCM（或原样 f32）+ 采样率/样本类型/有效位深/声道布局完全一致 + 无任何处理；16-bit 源上 24/32-bit 输出不算；有损源与共享模式永不 bit-perfect。由信号路径状态推导，不手设。
