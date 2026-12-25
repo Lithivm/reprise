@@ -214,7 +214,17 @@ pub fn list_endpoints() -> Result<(Vec<Endpoint>, Option<String>), OutputError> 
     }
     #[cfg(all(windows, feature = "asio"))]
     endpoints.extend(super::asio::list_endpoints());
+    sort_endpoints(&mut endpoints);
     Ok((endpoints, default))
+}
+
+fn sort_endpoints(endpoints: &mut [Endpoint]) {
+    endpoints.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 pub enum RenderStream {
@@ -616,4 +626,25 @@ fn open_exclusive(
         result => result?,
     }
     Ok((client, selected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_sorted_alphabetically_case_insensitive() {
+        let mut endpoints = vec![
+            Endpoint { id: "asio:YULONG".into(), name: "YULONG Audio DSD DAC".into() },
+            Endpoint { id: "b".into(), name: "Realtek ASIO".into() },
+            Endpoint { id: "a".into(), name: "DSD 转码器 (DoP/Native)".into() },
+            Endpoint { id: "c".into(), name: "alsa".into() },
+        ];
+        sort_endpoints(&mut endpoints);
+        let names: Vec<&str> = endpoints.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["alsa", "DSD 转码器 (DoP/Native)", "Realtek ASIO", "YULONG Audio DSD DAC"]
+        );
+    }
 }

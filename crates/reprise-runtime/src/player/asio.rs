@@ -8,8 +8,8 @@
 //!   `ASIOSTDSDInt8*` 类型写入 DSF/DFF 的 1=+1 原始位流（A3）。
 
 use std::cell::UnsafeCell;
-use std::ffi::{c_char, c_double, c_long, c_void, CStr, CString};
-use std::ptr::null_mut;
+use std::ffi::{c_char, c_double, c_int, c_long, c_void, CStr, CString};
+use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -35,6 +35,100 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
     fn CoUninitialize();
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn MultiByteToWideChar(
+        code_page: u32,
+        flags: u32,
+        multi_byte_str: *const c_char,
+        multi_byte_count: c_int,
+        wide_char_str: *mut u16,
+        wide_char_count: c_int,
+    ) -> c_int;
+    fn WideCharToMultiByte(
+        code_page: u32,
+        flags: u32,
+        wide_char_str: *const u16,
+        wide_char_count: c_int,
+        multi_byte_str: *mut c_char,
+        multi_byte_count: c_int,
+        default_char: *const c_char,
+        used_default_char: *mut c_int,
+    ) -> c_int;
+}
+
+const CP_ACP: u32 = 0;
+
+/// ASIO SDK 的 `RegQueryValueExA` 把注册表 Description（UTF-16）转成系统 ACP
+/// 字节再 `strcpy` 到 `char[128]`，故需按 ACP 解码成 UTF-8，不能直接当 UTF-8。
+fn acp_to_string(bytes: &[u8]) -> String {
+    let len = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr().cast(),
+            bytes.len() as c_int,
+            null_mut(),
+            0,
+        )
+    };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut wide = vec![0u16; len as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr().cast(),
+            bytes.len() as c_int,
+            wide.as_mut_ptr(),
+            len,
+        )
+    };
+    if written <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&wide[..written as usize])
+}
+
+/// 把 Rust 侧的 UTF-8 驱动名转回 ACP 字节，供 SDK 的 `strcmp` 与注册表项匹配。
+fn driver_to_acp(name: &str) -> Result<CString, OutputError> {
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let len = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            wide.len() as c_int,
+            null_mut(),
+            0,
+            null(),
+            null_mut(),
+        )
+    };
+    if len <= 0 {
+        return Err(OutputError::MissingDevice);
+    }
+    let mut bytes = vec![0u8; len as usize];
+    let written = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            wide.len() as c_int,
+            bytes.as_mut_ptr().cast(),
+            len,
+            null(),
+            null_mut(),
+        )
+    };
+    if written <= 0 {
+        return Err(OutputError::MissingDevice);
+    }
+    CString::new(&bytes[..written as usize]).map_err(|_| OutputError::MissingDevice)
 }
 
 struct Com(bool);
@@ -84,8 +178,8 @@ pub fn driver_names() -> Vec<String> {
     let mut out = Vec::with_capacity(count);
     for buffer in names.iter().take(count) {
         let name = unsafe { CStr::from_ptr(buffer.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
+            .to_bytes();
+        let name = acp_to_string(name);
         if !name.is_empty() {
             out.push(name);
         }
@@ -602,7 +696,7 @@ impl AsioStream {
             state: null_mut(),
         };
         cleanup.com = Some(Com::init()?);
-        let name = CString::new(driver).map_err(|_| OutputError::MissingDevice)?;
+        let name = driver_to_acp(driver)?;
         let loaded = unsafe { reprise_asio_load_driver(name.as_ptr() as *mut c_char) };
         if !loaded {
             return Err(OutputError::AsioLoadFailed);
@@ -956,7 +1050,7 @@ pub fn open_control_panel(driver: &str) -> Result<(), String> {
         return Err("正在播放或已打开 ASIO 控制面板，请先暂停/停止播放".into());
     }
     let result = (|| -> Result<(), String> {
-        let name = CString::new(driver).map_err(|_| "ASIO 驱动名无效".to_owned())?;
+        let name = driver_to_acp(driver).map_err(|_| "ASIO 驱动名无效".to_owned())?;
         let _com = Com::init().map_err(|error| error.to_string())?;
         let loaded = unsafe { reprise_asio_load_driver(name.as_ptr() as *mut c_char) };
         if !loaded {
@@ -1072,6 +1166,13 @@ mod tests {
         assert_eq!(crate::player::asio_endpoint_driver(&id), Some("YULONG Audio DSD DAC"));
         assert!(!crate::player::is_asio_endpoint("{0.0.0.00000000}.{abc}"));
         assert_eq!(crate::player::asio_endpoint_driver("{0.0.0.0}.{abc}"), None);
+    }
+
+    #[test]
+    fn driver_name_acp_roundtrip() {
+        let name = "DSD 转码器 (DoP/Native)";
+        let acp = driver_to_acp(name).expect("ACP conversion failed");
+        assert_eq!(acp_to_string(acp.as_bytes()), name);
     }
 }
 #[cfg(test)]

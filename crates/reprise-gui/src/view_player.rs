@@ -1890,7 +1890,6 @@ impl RepriseApp {
                 "shared:".to_owned(),
                 label(OutputPreference::Shared, self.t("player_system_default")),
             ),
-            ("asio:".to_owned(), self.t("player_asio").to_owned()),
         ];
         let mut current = if selected_id.is_empty()
             && self.settings.playback_output == OutputPreference::Shared
@@ -1998,29 +1997,20 @@ impl RepriseApp {
         let driver = asio_endpoint_driver(selected_id).map(str::to_owned);
         panel = panel.when_some(driver, |panel, _driver| {
             let busy = self.player.asio_panel.is_some();
-            panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(crate::branding::asio_logo(22.0))
-                    .child(
-                        widgets::text_button(
-                            "settings-asio-panel",
-                            Some("settings-gear"),
-                            self.t(if busy {
-                                "player_asio_panel_busy"
-                            } else {
-                                "player_asio_panel"
-                            }),
-                            palette,
-                            widgets::ButtonKind::Secondary,
-                            busy,
-                            cx,
-                            Self::open_asio_panel,
-                        ),
-                    ),
-            )
+            panel.child(widgets::text_button(
+                "settings-asio-panel",
+                Some("settings-gear"),
+                self.t(if busy {
+                    "player_asio_panel_busy"
+                } else {
+                    "player_asio_panel"
+                }),
+                palette,
+                widgets::ButtonKind::Secondary,
+                busy,
+                cx,
+                Self::open_asio_panel,
+            ))
         });
         if !ASIO_AVAILABLE {
             panel = panel.child(
@@ -2089,15 +2079,16 @@ impl RepriseApp {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(crate::branding::asio_logo(18.0))
+                    .w_full()
+                    .items_end()
+                    .justify_between()
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(palette.muted))
                             .child(self.t("player_asio_legal")),
-                    ),
+                    )
+                    .child(crate::branding::asio_logo(36.0)),
             )
             .child(
                 div()
