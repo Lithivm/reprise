@@ -10,6 +10,7 @@ pub mod cover_visual;
 pub mod device_admin;
 pub mod device_remote;
 pub mod doctor;
+pub mod dsd;
 pub mod inspect;
 pub mod library;
 pub mod lyrics;

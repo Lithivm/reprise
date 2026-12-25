@@ -7,6 +7,7 @@
 //! 注：暂定设计里的「显式分组键（自定义标签）」暂未启用——lofty 0.26 的 `Tag`
 //! 不暴露未映射的自由格式标签，后续如需可从原始标签读取。
 
+use std::fs::File;
 use std::path::Path;
 
 use lofty::file::{AudioFile, TaggedFileExt};
@@ -14,7 +15,9 @@ use lofty::tag::{Accessor, ItemKey};
 use reprise_net::error::{Error, Result};
 
 /// 首版支持的音频扩展名（小写）。
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["flac", "mp3", "m4a", "mp4", "aac", "wav"];
+pub const SUPPORTED_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "m4a", "mp4", "aac", "wav", "dsf", "dff",
+];
 
 pub fn is_supported_audio(path: &Path) -> bool {
     path.extension()
@@ -64,19 +67,46 @@ fn non_empty(value: Option<&str>) -> Option<String> {
 
 /// 读取标签与音频属性；损坏/非音频文件返回错误（由扫描器隔离跳过）。
 pub fn read_meta(path: &Path) -> Result<TrackMeta> {
+    let mut meta = TrackMeta {
+        format: format_of(path),
+        ..TrackMeta::default()
+    };
+    // DSDIFF（DFF）由容器层解析属性与内嵌 ID3；DSF 由 lofty 原生支持。
+    if meta.format == "dff" {
+        let file = File::open(path)
+            .map_err(|e| Error::new(format!("open {}: {e}", path.display())))?;
+        let stream = crate::dsd::DsdStream::open(file)
+            .map_err(|e| Error::new(format!("read dsd {}: {e}", path.display())))?;
+        let info = stream.info();
+        meta.duration_ms = Some(info.duration_ms());
+        meta.sample_rate = Some(info.sample_rate);
+        meta.bits_per_sample = Some(1);
+        meta.bitrate = Some(info.sample_rate * u32::from(info.channels) / 1000);
+        if let Some(bytes) = stream.metadata() {
+            let tags = crate::dsd::parse_id3v2(bytes);
+            meta.title = tags.title;
+            meta.artist = tags.artist;
+            meta.album_artist = tags.album_artist;
+            meta.album = tags.album;
+            meta.genre = tags.genre;
+            meta.track_no = tags.track_no;
+            meta.disc_no = tags.disc_no;
+            meta.year = tags.year;
+            meta.has_embedded_cover = tags.has_embedded_cover;
+            meta.mb_release_id = tags.mb_release_id;
+            meta.mb_release_group_id = tags.mb_release_group_id;
+        }
+        return Ok(meta);
+    }
     let tagged = lofty::read_from_path(path)
         .map_err(|e| Error::new(format!("read tags {}: {e}", path.display())))?;
     let props = tagged.properties();
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
 
-    let mut meta = TrackMeta {
-        format: format_of(path),
-        duration_ms: Some(props.duration().as_millis() as i64),
-        sample_rate: props.sample_rate(),
-        bits_per_sample: props.bit_depth().map(u32::from),
-        bitrate: props.audio_bitrate(),
-        ..TrackMeta::default()
-    };
+    meta.duration_ms = Some(props.duration().as_millis() as i64);
+    meta.sample_rate = props.sample_rate();
+    meta.bits_per_sample = props.bit_depth().map(u32::from);
+    meta.bitrate = props.audio_bitrate();
     if let Some(tag) = tag {
         meta.title = trimmed(tag.get_string(ItemKey::TrackTitle));
         meta.artist = trimmed(tag.get_string(ItemKey::TrackArtist));

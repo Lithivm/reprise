@@ -233,6 +233,14 @@ fn measure_file(
     oversample: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<DecodedMeasure> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext == "dsf" || ext == "dff" {
+        return Err(Error::new("DSD 不支持响度扫描（仅直通播放，不做软解）"));
+    }
     let file = File::open(path)
         .map_err(|e| Error::new(format!("open {}: {e}", path.display())))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
