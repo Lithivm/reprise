@@ -1702,6 +1702,11 @@ fn format_source_format(source: &SourceFormat) -> String {
     } else {
         format!("{:.1}k", rate as f64 / 1000.0)
     };
+    if source.dop {
+        let dsd_rate = rate * 16;
+        let base = if dsd_rate % 48_000 == 0 { 48_000 } else { 44_100 };
+        return format!("DoP DSD{} / {rate_label}", dsd_rate / base);
+    }
     match source.samples {
         SampleKind::Integer { valid_bits } => format!("{rate_label}/{valid_bits}-bit"),
         SampleKind::Float { .. } => format!("{rate_label}/f32"),

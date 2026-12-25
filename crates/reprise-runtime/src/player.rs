@@ -18,7 +18,7 @@ mod controls;
 pub use controls::{Player, QueueTrack, RepeatMode};
 
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
@@ -62,6 +62,8 @@ pub struct SourceFormat {
     pub codec: CodecType,
     pub signal: SignalSpec,
     pub samples: SampleKind,
+    /// DoP 1.1 载体：24-bit PCM 帧内承载 DSD 位流，须独占、禁止任何处理。
+    pub dop: bool,
 }
 
 impl SourceFormat {
@@ -122,6 +124,94 @@ impl PcmBlock {
 }
 
 pub struct TrackDecoder {
+    kind: DecoderKind,
+}
+
+enum DecoderKind {
+    Pcm(PcmDecoder),
+    Dop(crate::dsd::DopDecoder),
+}
+
+impl TrackDecoder {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut magic = [0u8; 4];
+        let is_dsd = File::open(path)?.read_exact(&mut magic).is_ok()
+            && (magic == *b"DSD " || magic == *b"FRM8");
+        if is_dsd {
+            let dop = crate::dsd::DopDecoder::open(path).map_err(Error::IoError)?;
+            return Ok(Self {
+                kind: DecoderKind::Dop(dop),
+            });
+        }
+        Ok(Self {
+            kind: DecoderKind::Pcm(PcmDecoder::open(path)?),
+        })
+    }
+
+    pub fn from_source(input: Box<dyn MediaSource>, hint: &Hint) -> Result<Self> {
+        Ok(Self {
+            kind: DecoderKind::Pcm(PcmDecoder::from_source(input, hint)?),
+        })
+    }
+
+    pub fn source_format(&self) -> SourceFormat {
+        match &self.kind {
+            DecoderKind::Pcm(pcm) => pcm.source,
+            DecoderKind::Dop(dop) => dop.source_format(),
+        }
+    }
+
+    pub fn frame_count(&self) -> Option<u64> {
+        match &self.kind {
+            DecoderKind::Pcm(pcm) => pcm.frame_count,
+            DecoderKind::Dop(dop) => Some(dop.frames()),
+        }
+    }
+
+    pub fn read_block(&mut self) -> Result<Option<PcmBlock>> {
+        match &mut self.kind {
+            DecoderKind::Pcm(pcm) => pcm.read_block(),
+            DecoderKind::Dop(dop) => dop
+                .read_block()
+                .map(|block| {
+                    block.map(|block| PcmBlock {
+                        start_frame: block.start_frame,
+                        samples: Samples::Integer(block.samples),
+                    })
+                })
+                .map_err(Error::IoError),
+        }
+    }
+
+    pub fn seek_frame(&mut self, target: u64) -> Result<u64> {
+        match &mut self.kind {
+            DecoderKind::Pcm(pcm) => pcm.seek_frame(target),
+            DecoderKind::Dop(dop) => dop.seek_frame(target).map_err(Error::IoError),
+        }
+    }
+}
+
+impl crate::dsd::DopDecoder {
+    fn source_format(&self) -> SourceFormat {
+        use symphonia::core::audio::Channels;
+        let channels = match self.info().channels {
+            1 => Channels::FRONT_LEFT,
+            2 => Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
+            _ => unreachable!("DopDecoder::open 已限制通道数"),
+        };
+        SourceFormat {
+            codec: CODEC_TYPE_PCM_S24LE,
+            signal: SignalSpec {
+                rate: self.info().dop_pcm_rate(),
+                channels,
+            },
+            samples: SampleKind::Integer { valid_bits: 24 },
+            dop: true,
+        }
+    }
+}
+
+struct PcmDecoder {
     path: Option<PathBuf>,
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
@@ -134,8 +224,8 @@ pub struct TrackDecoder {
     edit: Option<std::ops::Range<u64>>,
 }
 
-impl TrackDecoder {
-    pub fn open(path: &Path) -> Result<Self> {
+impl PcmDecoder {
+    fn open(path: &Path) -> Result<Self> {
         let mut hint = Hint::new();
         if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
             hint.with_extension(extension);
@@ -155,7 +245,7 @@ impl TrackDecoder {
         Ok(track)
     }
 
-    pub fn from_source(input: Box<dyn MediaSource>, hint: &Hint) -> Result<Self> {
+    fn from_source(input: Box<dyn MediaSource>, hint: &Hint) -> Result<Self> {
         let mut reader = symphonia::default::get_probe()
             .format(
                 hint,
@@ -218,6 +308,7 @@ impl TrackDecoder {
                 codec,
                 signal,
                 samples,
+                dop: false,
             };
             let frame_count = params.n_frames.filter(|_| {
                 params.time_base.is_none_or(|time_base| {
@@ -245,15 +336,7 @@ impl TrackDecoder {
         }
     }
 
-    pub fn source_format(&self) -> SourceFormat {
-        self.source
-    }
-
-    pub fn frame_count(&self) -> Option<u64> {
-        self.frame_count
-    }
-
-    pub fn read_block(&mut self) -> Result<Option<PcmBlock>> {
+    fn read_block(&mut self) -> Result<Option<PcmBlock>> {
         if let Some(block) = self.ready.take() {
             return Ok(Some(block));
         }

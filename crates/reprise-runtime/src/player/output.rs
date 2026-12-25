@@ -45,6 +45,9 @@ pub struct OutputPath {
 
 impl OutputPath {
     pub fn bit_perfect(&self, volume: u8) -> bool {
+        if self.source.dop {
+            return self.mode == OutputMode::Exclusive;
+        }
         self.mode == OutputMode::Exclusive
             && volume == 100
             && self.source.samples != (SampleKind::Float { lossless: false })
@@ -58,7 +61,7 @@ impl OutputPath {
         if self.source.samples == (SampleKind::Float { lossless: false }) {
             reasons.push(OutputReason::LossySource);
         }
-        if volume < 100 {
+        if !self.source.dop && volume < 100 {
             reasons.push(OutputReason::VolumeApplied);
         }
         if self
@@ -118,6 +121,7 @@ pub enum OutputError {
     ServiceStopped,
     EventTimeout,
     Driver(Option<u32>),
+    DopExclusiveRequired,
 }
 
 impl fmt::Display for OutputError {
@@ -132,6 +136,9 @@ impl fmt::Display for OutputError {
             Self::EventTimeout => f.write_str("等待音频事件超时"),
             Self::Driver(Some(code)) => write!(f, "音频驱动错误 0x{code:08x}"),
             Self::Driver(None) => f.write_str("音频驱动错误"),
+            Self::DopExclusiveRequired => f.write_str(
+                "DSD DoP 需要独占 24-bit 输出且设备支持对应 DSD 速率，已拒绝共享回退或重采样",
+            ),
         }
     }
 }
@@ -233,6 +240,12 @@ impl RenderStream {
         let invalidated = Arc::new(AtomicBool::new(false));
         let notifications = watch_endpoint(&enumerator, &device.get_id()?, &invalidated)?;
         let format = source_wave_format(source)?;
+        let effective = if source.dop {
+            // DoP 1.1 强制独占，绝不允许共享回退（SP-DSD-05）。
+            OutputPreference::Exclusive
+        } else {
+            preference
+        };
         let open_shared = |fallback| {
             let mut client = device.get_iaudioclient()?;
             let mix = client.get_mixformat()?;
@@ -247,16 +260,17 @@ impl RenderStream {
             )?;
             Ok::<_, OutputError>((client, format.clone(), fallback, Some(mix)))
         };
-        let (client, selected, fallback, mix) = if preference == OutputPreference::Shared {
+        let (client, selected, fallback, mix) = if effective == OutputPreference::Shared {
             open_shared(None)?
         } else {
-            match open_exclusive(&device, &format) {
+            match open_exclusive(&device, &format, source.dop) {
                 Ok((client, selected)) => (client, selected, None, None),
+                Err(_) if source.dop => return Err(OutputError::DopExclusiveRequired),
                 Err(
                     reason @ (OutputError::UnsupportedFormat
                     | OutputError::DeviceInUse
                     | OutputError::ExclusiveDisabled),
-                ) if preference == OutputPreference::ExclusiveWithFallback => {
+                ) if effective == OutputPreference::ExclusiveWithFallback => {
                     open_shared(Some(reason))?
                 }
                 Err(error) => return Err(error),
@@ -427,13 +441,15 @@ fn source_wave_format(source: SourceFormat) -> Result<WaveFormat, OutputError> {
 fn open_exclusive(
     device: &Device,
     format: &WaveFormat,
+    strict: bool,
 ) -> Result<(AudioClient, WaveFormat), OutputError> {
     let mut client = device.get_iaudioclient()?;
     let selected = match client.is_supported(format, ShareMode::Exclusive) {
         Ok(_) => format.clone(),
         Err(error) => {
             let reason = OutputError::from(error);
-            if reason != OutputError::UnsupportedFormat
+            if strict
+                || reason != OutputError::UnsupportedFormat
                 || !matches!(
                     (format.get_nchannels(), format.get_dwchannelmask()),
                     (1, 4) | (2, 3)

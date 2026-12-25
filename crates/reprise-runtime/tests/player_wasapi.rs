@@ -22,6 +22,7 @@ fn signal_path_reports_shared_conversions_and_digital_volume() {
         codec: CODEC_TYPE_PCM_S32LE,
         signal: SignalSpec::new(44_100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT),
         samples: SampleKind::Integer { valid_bits: 24 },
+        dop: false,
     };
     let exclusive = OutputPath {
         mode: OutputMode::Exclusive,
@@ -140,6 +141,7 @@ fn exclusive_failure_can_open_same_endpoint_in_shared_mode() {
         codec: CODEC_TYPE_PCM_S32LE,
         signal: SignalSpec::new(96_000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT),
         samples: SampleKind::Integer { valid_bits: 32 },
+        dop: false,
     };
     assert!(RenderStream::open(&endpoint, source, false).is_err());
     let mut stream = RenderStream::open(&endpoint, source, true).unwrap();

@@ -381,7 +381,10 @@ fn decode_queue(
         };
         let source = next.source_format();
         let current = decoder.source_format();
-        if source.signal != current.signal || !compatible_samples(source.samples, current.samples) {
+        if source.signal != current.signal
+            || !compatible_samples(source.samples, current.samples)
+            || source.dop != current.dop
+        {
             return Ok(());
         }
         let mut boundaries = status.boundaries.lock().unwrap();
@@ -428,8 +431,14 @@ fn decode_frames(
             break;
         };
         let settings = status.replaygain_settings();
-        let gain_db = compute_playback_gain(tags, &settings).map(|gain| gain.gain_db);
-        status.set_gain_db(gain_db);
+        // DoP 为位精确直通：不应用 ReplayGain / 音量 / 任何 PCM 处理（SP-DSD-04）。
+        let gain_db = if source.dop {
+            None
+        } else {
+            let gain = compute_playback_gain(tags, &settings).map(|gain| gain.gain_db);
+            status.set_gain_db(gain);
+            gain
+        };
         let factor = gain_db.map_or(1.0, |db| 10f64.powf(db / 20.0));
         match block.samples {
             Samples::Integer(samples) => {
@@ -549,6 +558,7 @@ fn render(
     let mut energy_written_at = Instant::now();
     let align = stream.block_align();
     let sample_kind = stream.path().source.samples;
+    let is_dop = stream.path().source.dop;
     loop {
         if status.cancel.load(Ordering::Relaxed) {
             stream.stop()?;
@@ -601,7 +611,7 @@ fn render(
             return Err("播放端点未及时消费已提交的缓冲".into());
         }
         let volume = status.volume.load(Ordering::Relaxed);
-        if volume != 100 {
+        if !is_dop && volume != 100 {
             scale_pcm(&mut buffer[..valid * align], sample_kind, volume);
         }
         let target_energy = pcm_energy(&buffer[..valid * align], sample_kind);
@@ -620,7 +630,7 @@ fn render(
             .output_energy_bits
             .store(energy.to_bits(), Ordering::Relaxed);
         stream.write(buffer)?;
-        status.applied_volume.store(volume, Ordering::Relaxed);
+        status.applied_volume.store(if is_dop { 100 } else { volume }, Ordering::Relaxed);
         let device_end = device_cursor + available as u64;
         submitted.push_back(Submitted {
             device_start: device_cursor,
