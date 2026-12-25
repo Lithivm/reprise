@@ -13,9 +13,9 @@ use reprise_runtime::cover_visual::{
 };
 use reprise_runtime::lyrics::Lyrics;
 use reprise_runtime::player::{
-    ASIO_AVAILABLE, DsdMode, Endpoint, OutputError, OutputPreference, PlaybackSnapshot, Player,
-    QueueTrack, RepeatMode, SampleKind, asio_endpoint_driver, is_asio_endpoint, list_endpoints,
-    open_asio_control_panel,
+    ASIO_AVAILABLE, DsdMode, Endpoint, OutputError, OutputPath, OutputPreference, PlaybackSnapshot,
+    Player, QueueTrack, RepeatMode, SampleKind, asio_endpoint_driver, is_asio_endpoint,
+    list_endpoints, open_asio_control_panel,
 };
 
 use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
@@ -86,6 +86,9 @@ pub struct PlayerUi {
     queue_scroll_selected: Option<usize>,
     last_audible_volume: Option<u8>,
     volume_drag_start: Option<u8>,
+    progress_drag: Option<f32>,
+    /// seek 期间播放线程会重建输出，保留上次有效输出快照避免监控数据闪空。
+    last_output: Option<OutputPath>,
     fullscreen: bool,
     fs_lyrics_hidden: bool,
     fs_opened: Option<Instant>,
@@ -501,18 +504,48 @@ impl RepriseApp {
             linear_color_stop(rgba(0x00000000), 1.0),
         )));
 
-        let close = div()
-            .id(("fullscreen-close", 0u32))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(36.0))
-            .flex_shrink_0()
-            .cursor_pointer()
-            .hover(move |s| s.opacity(0.7))
-            .child(crate::icons::icon("x-mark", pal.fg, 18.0));
+        let fs_ctrl = |name: &'static str, size: f32| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(36.0))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.7))
+                .child(crate::icons::icon(name, pal.fg, size))
+        };
+        let minimize = widgets::click(
+            widgets::attach_tooltip(
+                div().id(("fullscreen-minimize", 0u32)).child(fs_ctrl("window-minimize", 16.0)),
+                self.t("minimize"),
+                pal,
+            ),
+            cx,
+            |_this, window, _cx| window.minimize_window(),
+        );
+        // 最大化交给平台 NC 区域（同主窗口标题栏），客户区按钮只能单向 SW_MAXIMIZE。
+        let maximize = widgets::attach_tooltip(
+            div()
+                .id(("fullscreen-maximize", 0u32))
+                .window_control_area(WindowControlArea::Max)
+                .child(fs_ctrl(
+                    if window.is_maximized() {
+                        "window-restore"
+                    } else {
+                        "window-maximize"
+                    },
+                    16.0,
+                )),
+            self.t("maximize"),
+            pal,
+        );
         let close = widgets::click(
-            widgets::attach_tooltip(close, self.t("close"), pal),
+            widgets::attach_tooltip(
+                div().id(("fullscreen-close", 0u32)).child(fs_ctrl("x-mark", 18.0)),
+                self.t("close"),
+                pal,
+            ),
             cx,
             |this, window, cx| this.close_fullscreen_player(window, cx),
         );
@@ -1138,7 +1171,27 @@ impl RepriseApp {
                 }))
                 .child(background)
                 .child(layout)
-                .child(div().absolute().top(px(18.0)).right(px(22.0)).child(close)),
+                // 顶部拖拽条：全屏页覆盖原生标题栏，需显式给 Windows 标题栏拖拽区。
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(56.0))
+                        .window_control_area(WindowControlArea::Drag),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .right(px(16.0))
+                        .flex()
+                        .items_center()
+                        .child(minimize)
+                        .child(maximize)
+                        .child(close),
+                ),
         )
     }
 
@@ -1254,13 +1307,24 @@ impl RepriseApp {
             self.settings.playback_output,
             self.settings.playback_volume,
         );
+        if self.player.player.busy() || self.player.player.paused() {
+            if let Some(output) = self.player.player.snapshot().output.clone() {
+                self.player.last_output = Some(output);
+            }
+        } else {
+            self.player.last_output = None;
+            self.player.progress_drag = None;
+        }
         self.player.scanning.is_some()
             || self.player.asio_panel.is_some()
             || self.player.player.busy()
     }
 
     pub fn sidebar_player_state(&self) -> (PlaybackSnapshot, Option<String>, bool) {
-        let snapshot = self.player.player.snapshot().clone();
+        let mut snapshot = self.player.player.snapshot().clone();
+        if snapshot.output.is_none() {
+            snapshot.output = self.player.last_output.clone();
+        }
         let visible = self.player.player.busy()
             || self.player.player.paused()
             || snapshot.active;
@@ -1286,8 +1350,10 @@ impl RepriseApp {
             .or_else(|| info.map(|info| &info.subtitle));
         let duration = snapshot.duration.filter(|duration| *duration > 0);
         let seekable = duration.filter(|_| busy || paused);
-        let progress = duration.map_or(0.0, |duration| {
-            (snapshot.position as f32 / duration as f32).min(1.0)
+        let progress = self.player.progress_drag.unwrap_or_else(|| {
+            duration.map_or(0.0, |duration| {
+                (snapshot.position as f32 / duration as f32).min(1.0)
+            })
         });
         let track_bar = player_slider(
             "player-progress",
@@ -1340,9 +1406,8 @@ impl RepriseApp {
         let cover = widgets::click(cover, cx, |this, window, cx| {
             this.open_fullscreen_player(window, cx);
         });
-        let sample_rate = snapshot
-            .output
-            .as_ref()
+        let output = snapshot.output.as_ref().or(self.player.last_output.as_ref());
+        let sample_rate = output
             .map(|output| output.source.signal.rate)
             .unwrap_or(0);
         let sample_text = if sample_rate > 0 {
@@ -1357,7 +1422,10 @@ impl RepriseApp {
         };
         let time_text = if let Some(duration) = snapshot.duration {
             let rate = sample_rate.max(1);
-            let position_ms = snapshot.position.saturating_mul(1000) / u64::from(rate);
+            let position = self.player.progress_drag.map_or(snapshot.position, |fraction| {
+                (duration as f64 * f64::from(fraction)).round() as u64
+            });
+            let position_ms = position.saturating_mul(1000) / u64::from(rate);
             let duration_ms = duration.saturating_mul(1000) / u64::from(rate);
             format!(
                 "{}/{}",
@@ -1406,7 +1474,10 @@ impl RepriseApp {
                     })
                     .child(track_bar),
             )
-            .child(
+            ;
+        let has_playback = current.is_some() || busy || paused;
+        let now_playing = now_playing.when(has_playback, |el| {
+            el.child(
                 div()
                     .flex()
                     .flex_col()
@@ -1422,7 +1493,8 @@ impl RepriseApp {
                         el.child(div().child(sample_text.clone()))
                     })
                     .child(div().child(time_text.clone())),
-            );
+            )
+        });
         let (shuffle_button, repeat_button) = self.playback_mode_buttons(false, cx);
         let transport = div()
             .flex()
@@ -1992,25 +2064,6 @@ impl RepriseApp {
                     }
                 },
         ));
-        // 选中 ASIO 驱动时显示官方兼容 logo 与控制面板入口（驱动独占，打开面板需先停播放）。
-        let driver = asio_endpoint_driver(selected_id).map(str::to_owned);
-        panel = panel.when_some(driver, |panel, _driver| {
-            let busy = self.player.asio_panel.is_some();
-            panel.child(widgets::text_button(
-                "settings-asio-panel",
-                Some("settings-gear"),
-                self.t(if busy {
-                    "player_asio_panel_busy"
-                } else {
-                    "player_asio_panel"
-                }),
-                palette,
-                widgets::ButtonKind::Secondary,
-                busy,
-                cx,
-                Self::open_asio_panel,
-            ))
-        });
         if !ASIO_AVAILABLE {
             panel = panel.child(
                 div()
@@ -2032,6 +2085,8 @@ impl RepriseApp {
                     .child(error.clone()),
             );
         }
+        let driver = asio_endpoint_driver(selected_id).map(str::to_owned);
+        let busy = self.player.asio_panel.is_some();
         let dsd = widgets::panel(palette)
             .flex()
             .flex_col()
@@ -2039,8 +2094,31 @@ impl RepriseApp {
             .p(px(16.0))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("dsd_title")),
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("dsd_title")),
+                    )
+                    .when_some(driver, |row, _driver| {
+                        row.child(widgets::text_button(
+                            "settings-asio-panel",
+                            Some("settings-gear"),
+                            self.t(if busy {
+                                "player_asio_panel_busy"
+                            } else {
+                                "player_asio_panel"
+                            }),
+                            palette,
+                            widgets::ButtonKind::Secondary,
+                            busy,
+                            cx,
+                            Self::open_asio_panel,
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -2078,20 +2156,6 @@ impl RepriseApp {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(self.t("player_asio_legal")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .justify_end()
-                    .pt_2()
-                    .child(crate::branding::asio_logo(100.0)),
-            )
-            .child(
-                div()
-                    .text_sm()
                     .child(format!(
                         "{}: {}",
                         self.t("dsd_fallback"),
@@ -2099,7 +2163,11 @@ impl RepriseApp {
                     )),
             );
         let snapshot = self.player.player.snapshot();
-        let current = snapshot.output.as_ref().and_then(|output| {
+        let current = snapshot
+            .output
+            .as_ref()
+            .or(self.player.last_output.as_ref())
+            .and_then(|output| {
             if output.source.dop {
                 let rate = output.source.signal.rate;
                 let dsd_rate = rate * 16;
@@ -2144,6 +2212,21 @@ impl RepriseApp {
                     )),
             ),
         };
+        let dsd = dsd.child(
+            div()
+                .flex()
+                .w_full()
+                .items_end()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(self.t("player_asio_legal")),
+                )
+                .child(crate::branding::asio_logo(100.0)),
+        );
         panel.child(dsd)
     }
 }
@@ -3148,14 +3231,25 @@ fn player_slider(
         }
     };
     let apply = std::rc::Rc::new(apply);
+    let fraction_at = |track: Bounds<Pixels>, x: Pixels| -> Option<f32> {
+        let width = f32::from(track.size.width);
+        (width > 0.0).then(|| (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0))
+    };
     let move_slider = {
         let apply = apply.clone();
         cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-            if this.player.volume_drag_start.is_some() {
+            if thumb && this.player.volume_drag_start.is_some() {
                 if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
                     apply(this, measure.get(), event.position.x);
                 } else {
                     this.finish_volume_drag();
+                }
+                cx.notify();
+            } else if !thumb && this.player.progress_drag.is_some() {
+                if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
+                    this.player.progress_drag = fraction_at(measure.get(), event.position.x);
+                } else {
+                    this.player.progress_drag = None;
                 }
                 cx.notify();
             }
@@ -3165,9 +3259,14 @@ fn player_slider(
         let track = bounds.clone();
         let apply = apply.clone();
         cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-            if this.player.volume_drag_start.is_some() && event.button == MouseButton::Left {
+            if thumb && this.player.volume_drag_start.is_some() && event.button == MouseButton::Left {
                 apply(this, track.get(), event.position.x);
                 this.finish_volume_drag();
+                cx.stop_propagation();
+                cx.notify();
+            } else if !thumb && this.player.progress_drag.is_some() && event.button == MouseButton::Left {
+                apply(this, track.get(), event.position.x);
+                this.player.progress_drag = None;
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -3209,22 +3308,20 @@ fn player_slider(
                     canvas(
                         move |bounds, _, _| measure.set(bounds),
                         move |_, _, window, _| {
-                            if thumb {
-                                window.on_mouse_event(
-                                    move |event: &MouseMoveEvent, phase, window, cx| {
-                                        if phase == DispatchPhase::Capture {
-                                            move_slider(event, window, cx);
-                                        }
-                                    },
-                                );
-                                window.on_mouse_event(
-                                    move |event: &MouseUpEvent, phase, window, cx| {
-                                        if phase == DispatchPhase::Capture {
-                                            release_slider(event, window, cx);
-                                        }
-                                    },
-                                );
-                            }
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        move_slider(event, window, cx);
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        release_slider(event, window, cx);
+                                    }
+                                },
+                            );
                         },
                     )
                     .absolute()
@@ -3237,8 +3334,11 @@ fn player_slider(
                 if enabled {
                     if thumb {
                         this.player.volume_drag_start = Some(this.settings.playback_volume);
+                        apply(this, bounds.get(), event.position.x);
+                    } else {
+                        // 进度条拖动期间只预览位置，松手时才 seek（避免每帧重建播放线程）。
+                        this.player.progress_drag = fraction_at(bounds.get(), event.position.x);
                     }
-                    apply(this, bounds.get(), event.position.x);
                     cx.stop_propagation();
                     cx.notify();
                 }
