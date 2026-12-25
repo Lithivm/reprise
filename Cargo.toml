@@ -18,3 +18,9 @@ license = "AGPL-3.0-only"
 strip = "symbols"
 lto = true
 codegen-units = 1
+
+[profile.test]
+debug = 1
+
+[profile.dev.package."*"]
+debug = 0
