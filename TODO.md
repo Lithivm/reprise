@@ -15,17 +15,18 @@
 - [ ] **P1 播放器剩余验收矩阵**：完成其余验收矩阵，含实际设备失效及恢复、96 kHz/32 位 DAC 指示、系统提示音与失焦行为、硬件数字回环。逐项结果见 `PLAYER_SPEC.md`；已落地部分见 `DONE.md`。
 - P2 体验扩展（ReplayGain 播放接入/设置页 UI/侧栏监控）已完成，见 `DONE.md`；其他处理与后端按 SP-EXT 单独评估。
 
-### DSD 直通（SP-DSD，不做软解；D1–D3 已完成，见 DONE.md）
+### DSD 直通（SP-DSD，不做软解；D1–D4 已完成，见 DONE.md）
 
-- [ ] **D4 native DSD**：随 ASIO 输出后端（ASIO 2.2 DSD extension）一并实施，见下方 ASIO A3。
-- 本机无 DSD DAC：真实硬件 DoP 直通与 DAC 面板 DSD 指示验收待家用机（SP-DSD-08）。
+- [x] **D4 native DSD**：随 ASIO 输出后端（ASIO 2.2 DSD extension）实施完成，见下方 A3 与 `DONE.md`。
+- 本机无 DSD DAC：真实硬件 DoP/native 直通与 DAC 面板 DSD 指示验收待家用机（SP-DSD-08）。
 
-### ASIO 输出后端（SP-EXT-02；含 D4 native DSD）
+### ASIO 输出后端（SP-EXT-02；含 D4 native DSD；A1–A4 软件部分已完成，见 DONE.md）
 
-- [ ] **A1 SDK 与构建**：确认 ASIO SDK 许可路径（Steinberg 专有协议或 GPLv3，GPLv3 可与 AGPL-3.0 组合）；引入绑定（`asio-sys`/`cpal asio` 或最小自研绑定）作为默认关闭的可选 feature，不默认下载 SDK 以保持「轻」；配置 LLVM/Clang + C++ 构建工具链。
-- [ ] **A2 后端驱动**：与 WASAPI 并列的 ASIO 输出后端，复用同一设备租约/信号路径/状态机语义：设备枚举与驱动加载、采样率/缓冲大小协商（建议 2 的幂 32–2048，支持 ASIO 控制面板）、buffer switch 回调/时钟位置、欠载计数、设备失效与恢复。
-- [ ] **A3 D4 native DSD**：ASIO 2.2 DSD extension（`kAsioSetIoFormat`/`kAsioDSDFormat`）接入 DSF/DFF 1=+1 直通流；开放设置卡片 `dsd_mode = native`；失败仍为报错不回退；DoP 仍可走 WASAPI 独占。
-- [ ] **A4 设置页与验收**：后端/设备选择（WASAPI/ASIO）+ ASIO 官方 logo（遵守 Usage Guidelines、不用于产品名）+ ASIO 控制面板入口；真 ASIO 驱动与真实 DSD DAC 验收（DAC 面板 native/DoP 指示、位精确、设备失效恢复）。
+- [x] **A1 SDK 与构建**：vendored `third_party/asio-sdk`（GPLv3，与 AGPL-3.0 兼容）+ 自研最小 FFI（`asio_ffi.rs` + C++ shim，`cc` 编译，不引 bindgen/LLVM）；`asio` 为默认关闭的可选 feature，GUI/CLI 默认开启；不自动下载 SDK。
+- [x] **A2 后端驱动**：`player/asio.rs` 与 WASAPI 并列的 `RenderStream` 实现：驱动枚举/加载、采样率/缓冲协商、bufferSwitch 回调/时钟、欠载计数、设备失效；全局单驱动租约。
+- [x] **A3 D4 native DSD**：`kAsioSetIoFormat(kASIODSDFormat)` 接入 DSF/DFF 1=+1 直通（`dsd/native.rs`）；`dsd_mode = native` 开放；失败报错不回退；DoP 仍走 WASAPI 独占。
+- [x] **A4 设置页**：GUI 端点下拉合并 ASIO 设备（`asio:<id>`）+ 官方 logo（原样、不用于产品名）+ ASIO 控制面板入口（先停播放）；DSD 模式 native/native 切换（无 ASIO 时置灰）。
+- [ ] **A4 硬件验收**：真 ASIO 驱动与真实 DSD DAC 验收（DAC 面板 native/DoP 指示、位精确、设备失效恢复）。本机仅注册到损坏/虚拟驱动，`#[ignore]` 冒烟测试可跑但无法验证协商；留待有真实 ASIO 驱动/DSD DAC 的机器。
 
 ## 本地资料库
 

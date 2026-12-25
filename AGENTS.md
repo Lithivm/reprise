@@ -2,7 +2,7 @@
 
 Rust 多源音乐下载/解密与本地音乐工作台，双入口：**agent 友好的 CLI** 与 **GPUI 桌面应用**，共用同一套业务库；含本地资料库、高保真播放器与全屏歌词播放。Apple Music 源以 [SyngUp/Hiro](https://github.com/SyngUp/Hiro) 为行为基准（格式层参考 Kotone），另含 Qobuz、网易云等源；参考谱系见下文「参考来源与移植纪律」。**永远以中文交流/提交信息。**
 
-**「轻」的含义**：在现有功能范围内保持依赖、单二进制体积与运行时开销克制（不引 tokio/reqwest、不把 ffmpeg 作为运行时依赖、不做 DSP/可视化/上采样），而非限制功能扩展——ASIO 输出与 native DSD 已列入 `TODO.md`（见 ASIO A1–A4）；歌词全屏与背景动效属于锦上添花，不为其新增重型依赖。
+**「轻」的含义**：在现有功能范围内保持依赖、单二进制体积与运行时开销克制（不引 tokio/reqwest、不把 ffmpeg 作为运行时依赖、不做 DSP/可视化/上采样），而非限制功能扩展——ASIO 输出与 native DSD 已实施（自研最小 FFI + `cc` 编译 vendored SDK，不引 bindgen/LLVM，见 `DONE.md`）；歌词全屏与背景动效属于锦上添花，不为其新增重型依赖。
 
 ## 架构（已稳定）
 
@@ -37,6 +37,7 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 
 - 整体 **AGPL-3.0-only**（根 `LICENSE`、`Cargo.toml` 的 `license.workspace`）——**由许可证继承决定，非任意**：网易云源移植自 AGPL-3.0 的 NeteaseMusicDownloader（派生代码），Apple 源亦以同为 AGPL-3.0 的 Hiro 为行为基准，故整体须以 AGPL 发布。上游 `zhaarey/apple-music-downloader` 未声明 LICENSE，仅作生态谱系参照，不构成派生许可来源。
 - 派生自 kotone 的 `reprise-crypto` 部分保留 MIT 许可与版权声明（`LICENSE-MIT`）；搬 kotone 代码保留其 MIT 注释；KGG-Decryptor（MIT）派生代码保留署名。
+- ASIO SDK（`third_party/asio-sdk`）为 Steinberg **GPLv3**，与 AGPL-3.0 兼容；仅在 `asio` feature 下编译，随仓库 vendored，不自动下载。
 - 不得引入与 AGPL 不兼容的代码。
 
 ## 工作流
@@ -50,6 +51,7 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 
 - 本机无 MSVC/VS Build Tools：`rust-toolchain.toml` 已钉 `stable-x86_64-pc-windows-gnu`（`rust-mingw` 自带 MinGW 链接器），根目录直接 `cargo build/run/test` 即可；默认 `stable-msvc` 因缺 MSVC `link.exe` 无法链接。
 - GUI 机器级前置（`GPUI_FXC_PATH`、WinLibs mingw64 的 `windres`/`gcc` 在 PATH）：首次跑 `powershell -ExecutionPolicy Bypass -File scripts/setup-env.ps1` 持久化到用户环境。根目录 `gui.bat` = 增量 release 构建 → 更新 `dist\reprise-gui.exe` → 从仓库根启动（GUI 的 state/配置/下载目录按 cwd 解析）。
+- ASIO 后端：`reprise-runtime` 的 `asio` feature 默认关闭，GUI/CLI 默认开启；开启时需 C++ 编译器（WinLibs g++，`build.rs` 用 `cc` 编译 `third_party/asio-sdk` + `asio_shim.cpp`）；SDK 不自动下载，可用 `REPRISE_ASIO_SDK` 覆盖目录。
 
 ## 文档索引
 

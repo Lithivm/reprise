@@ -303,7 +303,7 @@ CLI 设计原则（先定接口再实现）：
 - 测试：`bg_isolation` 参数范围/渲染变化/不透明度单测、`pcm_energy` 静音/满幅/低能量/16-bit 单测；`cargo test -p reprise-runtime --lib` 229 passed；`cargo check -p reprise-runtime -p reprise-cli -p reprise-gui` 通过（仅既有 `view_player.rs` 未使用变量警告）
 - 验收：换歌无闪跳/卡顿；无封面/坏封面有降级；1080p 窗口持续播放不显著掉帧；暂停后不再持续重绘
 
-## DSD 直通（D1–D3 已完成；native 见 TODO D4）
+## DSD 直通（D1–D3 已完成；native DSD 见下方 ASIO 阶段）
 
 > 范围与约束见 `PLAYER_SPEC.md` SP-DSD：仅 DSF/DFF 未压缩 DSD 直通，不做软解；DoP 1.1 强制独占、不回退共享/PCM/重采样；native DSD 随 ASIO 阶段。新增依赖：无。
 
@@ -312,4 +312,15 @@ CLI 设计原则（先定接口再实现）：
 - [x] **D3 设置卡片**：`reprise.toml` `[gui]` 新增 `dsd_mode`（`dop`，`native` 随 ASIO 置灰）与 `dsd_dop_fallback = "error"` round-trip；播放设置页 DSD 卡片展示模式、失败策略（报错不回退）与当前 DSD 路径；i18n 中英双语
 - 测试：`dsd_container` 8 个集成测试 + `dsd::id3` 单测；`dsd_dop` 3 个集成测试 + `dsd::dop` 单测（DSF/DFF → DoP 位精确对照向量）；runtime lib 231 passed、`player_formats` 9、`player_p0` 6、`player_wasapi` 2 passed/8 ignored；GUI `playback_settings_round_trip` 通过、`cargo check -p reprise-gui` 通过
 - 未验收（硬件）：本机无 DSD DAC，真实设备 DoP 直通、驱动独占协商与 DAC 面板 DSD 指示待家用机验证（SP-DSD-08）
+
+## ASIO 输出后端与 native DSD（A1–A4 软件部分已完成；硬件验收待真实设备）
+
+> 范围与约束见 `PLAYER_SPEC.md` SP-EXT-02 / SP-DSD-07。行为基准：Steinberg ASIO SDK 2.3（`third_party/asio-sdk`，GPLv3）。
+
+- [x] **A1 SDK 与构建**：放弃 `asio-sys`/bindgen 路线（MinGW 下 bindgen 因 `x86intrin.h`/虚基类布局失败，且引 LLVM 依赖违反「轻」），改为 vendored `third_party/asio-sdk`（common + host 侧约 124K，GPLv3）+ 自研最小 FFI：`player/asio_ffi.rs`（`#[repr(C)]` 声明，`ffi_layout_matches_sdk` 用 C++ 侧 `offsetof` 实测对照 16 项）+ `player/asio_shim.cpp`（`extern "C"` 包装全部 `reprise_asio_*`，因 SDK 的 `extern "C"` 块仅覆盖 macOS）；`reprise-runtime/build.rs` 仅在 `--features asio` + Windows 时用 `cc` 编译（WinLibs g++，链接 advapi32/ole32/user32）；不自动下载 SDK（缺文件报错并提示 `REPRISE_ASIO_SDK` 覆盖）；GUI/CLI 的 Cargo.toml 默认开启 `asio` feature
+- [x] **A2 后端驱动**：`player/asio.rs`（约 1130 行）与 WASAPI 并列的 `RenderStream`：驱动枚举（HKLM\SOFTWARE\ASIO）、采样率/缓冲协商（granularity 步长 / 2 的幂 / DSD 下 8 的倍数）、PCM/DSD 双分支 bufferSwitch、`kAsioResetRequest`→设备失效、resync/overload→欠载计数；全局单驱动租约（`BUSY` CAS + `ACTIVE` 原子指针）；SPSC 环（`rtrb`，容量×8）+ 2 缓冲延迟报告 `frames_consumed`；PCM 按驱动 sample type 位精确编码（左对齐 MSB 反转字节、`INT32_LSB16/18/20/24` 右移）；native DSD/DoP 一律 bitstream（跳过 ReplayGain/音量）
+- [x] **A3 D4 native DSD**：`dsd/native.rs` 新增 `NativeDsdDecoder`（MSB-first 1=+1，帧 = 每通道 1 字节 = 8 个 DSD bit，源采样率 = rate/8）；`TrackDecoder` 增 `DecoderKind::NativeDsd`；ASIO 侧 `ASIOFuture(kAsioSetIoFormat, kASIODSDFormat)` 协商，按驱动报告的 `ASIOSTDSDInt8{MSB1,LSB1,NER8}` 写入（LSB1 逐字节反位、NER8 逐位展开），欠载填 `0x69` 静音；`DsdMode::Native` 开放（设置 `dsd_mode = "native"`），失败报 `NativeDsdUnsupported` 不回退；DoP 仍走 WASAPI 独占（WASAPI 对 DSD 源直接拒绝）
+- [x] **A4 设置页**：GUI 端点下拉合并 ASIO 设备（键 `asio:<driver>`）；选中 ASIO 时显示官方 logo（`assets/branding/asio-logo.png` 原样，商标归属注释）+ 控制面板按钮（驱动独占，先停播放，后台线程 + mpsc 轮询结果）；DSD 模式改为 native/DoP 两按钮切换（`!ASIO_AVAILABLE` 时 native 置灰）；信号路径显示 `Native DSD{rate}/...`；`player.rs` 增 `ASIO_AVAILABLE`/`open_asio_control_panel` cfg 分支
+- 测试：`player::asio` 6 个单测（PCM 位精确对齐、跨族拒绝、有效位校验、缓冲选择、端点 id 往返）+ `ffi_layout_matches_sdk` + 1 个 `#[ignore]` 真驱动冒烟；`cargo test -p reprise-runtime --features asio --lib` 238 passed / 1 ignored；`cargo test -p reprise-gui` 23 passed；`cargo check -p reprise-cli` 通过
+- 未验收（硬件）：本机注册表仅有损坏/虚拟驱动（`DSD Transcoder` 加载失败，probe 加载会崩溃），真 ASIO 驱动协商与真实 DSD DAC（native/DoP 指示、位精确、设备失效恢复）待有硬件的机器；冒烟测试保留为 `#[ignore]`，无驱动时自动跳过
 

@@ -8,3 +8,6 @@ __pycache__/
 state/
 downloads/
 dist/
+
+# GUI 运行时生成的本地配置（含本机设备 id/路径）
+reprise.toml
