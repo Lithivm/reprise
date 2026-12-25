@@ -1925,7 +1925,70 @@ impl RepriseApp {
                     .child(error.clone()),
             );
         }
-        panel
+        let dsd = widgets::panel(palette)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(16.0))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.t("dsd_title")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{}: {}", self.t("dsd_mode"), self.t("dsd_mode_dop"))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(self.t("dsd_mode_native")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!(
+                        "{}: {}",
+                        self.t("dsd_fallback"),
+                        self.t("dsd_fallback_error")
+                    )),
+            );
+        let snapshot = self.player.player.snapshot();
+        let current = snapshot.output.as_ref().and_then(|output| {
+            output.source.dop.then(|| {
+                let rate = output.source.signal.rate;
+                let dsd_rate = rate * 16;
+                let base = if dsd_rate % 48_000 == 0 { 48_000 } else { 44_100 };
+                format!("DoP DSD{} / {:.1} kHz", dsd_rate / base, rate as f64 / 1000.0)
+            })
+        });
+        let dsd = match current {
+            Some(path) => dsd
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("{}: {}", self.t("dsd_current"), path)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(self.t("dsd_direct_path")),
+                ),
+            None => dsd.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(format!(
+                        "{}: {}",
+                        self.t("dsd_current"),
+                        self.t("dsd_idle")
+                    )),
+            ),
+        };
+        panel.child(dsd)
     }
 }
 

@@ -303,3 +303,13 @@ CLI 设计原则（先定接口再实现）：
 - 测试：`bg_isolation` 参数范围/渲染变化/不透明度单测、`pcm_energy` 静音/满幅/低能量/16-bit 单测；`cargo test -p reprise-runtime --lib` 229 passed；`cargo check -p reprise-runtime -p reprise-cli -p reprise-gui` 通过（仅既有 `view_player.rs` 未使用变量警告）
 - 验收：换歌无闪跳/卡顿；无封面/坏封面有降级；1080p 窗口持续播放不显著掉帧；暂停后不再持续重绘
 
+## DSD 直通（D1–D3 已完成；native 见 TODO D4）
+
+> 范围与约束见 `PLAYER_SPEC.md` SP-DSD：仅 DSF/DFF 未压缩 DSD 直通，不做软解；DoP 1.1 强制独占、不回退共享/PCM/重采样；native DSD 随 ASIO 阶段。新增依赖：无。
+
+- [x] **D1 容器与资料库**：`reprise-runtime/src/dsd/container.rs` 零依赖解析 DSF 1.01（LSB-first 位序反转、块对齐、ID3 定位）与 DSDIFF（大端 PROP/SNDR + 交错转按通道），统一输出 MSB-first 1=+1 字节流，支持 seek、DSD64–1024 与 44.1/48 kHz 家族；`dsd/id3.rs` 最小 ID3v2.3/2.4 文本帧解析（DFF `ID3 ` 块，DSF 由 lofty 原生支持）；资料库 `SUPPORTED_EXTENSIONS` 增加 `dsf`/`dff`、`read_meta` 接入 DFF 属性与标签；响度 `measure_album` 对 DSD 跳过并标注「DSD 不支持响度扫描」且不写标签
+- [x] **D2 DoP 1.1 硬解**：`dsd/dop.rs` 按 DoP 1.1 将每通道 16 bit DSD 装入 24-bit 左对齐 PCM 字，marker `0x05`/`0xFA` 逐帧交替、seek 保持相位；`TrackDecoder` 改为 Pcm/Dop 双后端，`SourceFormat.dop` 标记；`RenderStream` 对 DoP 强制独占、禁用 WAVEFORMATEX 回退、失败统一报 `DopExclusiveRequired`；`decode_frames`/`render` 对 DoP 旁路 ReplayGain 与音量缩放；`OutputPath::bit_perfect`/`reasons` 按 DSD 直通语义处理；GUI 信号路径显示 `DoP DSD64 / 176.4k`
+- [x] **D3 设置卡片**：`reprise.toml` `[gui]` 新增 `dsd_mode`（`dop`，`native` 随 ASIO 置灰）与 `dsd_dop_fallback = "error"` round-trip；播放设置页 DSD 卡片展示模式、失败策略（报错不回退）与当前 DSD 路径；i18n 中英双语
+- 测试：`dsd_container` 8 个集成测试 + `dsd::id3` 单测；`dsd_dop` 3 个集成测试 + `dsd::dop` 单测（DSF/DFF → DoP 位精确对照向量）；runtime lib 231 passed、`player_formats` 9、`player_p0` 6、`player_wasapi` 2 passed/8 ignored；GUI `playback_settings_round_trip` 通过、`cargo check -p reprise-gui` 通过
+- 未验收（硬件）：本机无 DSD DAC，真实设备 DoP 直通、驱动独占协商与 DAC 面板 DSD 指示待家用机验证（SP-DSD-08）
+

@@ -63,6 +63,10 @@ pub struct Settings {
     pub playback_volume: u8,
     pub playback_shuffle: bool,
     pub playback_repeat: RepeatMode,
+    /// DSD 直通模式：仅 dop（native 随 ASIO 阶段开放）。
+    pub dsd_mode: String,
+    /// DoP 失败策略：固定 error（不回退共享/PCM/重采样）。
+    pub dsd_dop_fallback: String,
     pub lyrics_offset_ms: i64,
 }
 
@@ -99,6 +103,8 @@ impl Default for Settings {
             playback_volume: 100,
             playback_shuffle: false,
             playback_repeat: RepeatMode::Off,
+            dsd_mode: "dop".into(),
+            dsd_dop_fallback: "error".into(),
             lyrics_offset_ms: 0,
         }
     }
@@ -247,6 +253,9 @@ impl Settings {
                 Some("one") => RepeatMode::One,
                 _ => RepeatMode::Off,
             };
+            let mode = str_val(gui, "dsd_mode", &s.dsd_mode);
+            s.dsd_mode = if mode == "native" { "native" } else { "dop" }.into();
+            s.dsd_dop_fallback = "error".into();
             s.lyrics_offset_ms = gui
                 .get("lyrics_offset_ms")
                 .and_then(toml::Value::as_integer)
@@ -414,6 +423,14 @@ impl Settings {
             toml::Value::String(playback_repeat.into()),
         );
         gui.insert(
+            "dsd_mode".into(),
+            toml::Value::String(self.dsd_mode.clone()),
+        );
+        gui.insert(
+            "dsd_dop_fallback".into(),
+            toml::Value::String("error".into()),
+        );
+        gui.insert(
             "lyrics_offset_ms".into(),
             toml::Value::Integer(self.lyrics_offset_ms),
         );
@@ -498,7 +515,13 @@ mod tests {
         assert_eq!(loaded.playback_volume, 67);
         assert!(loaded.playback_shuffle);
         assert_eq!(loaded.playback_repeat, RepeatMode::One);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("C:/Music"));
+        assert_eq!(loaded.dsd_mode, "dop");
+        assert_eq!(loaded.dsd_dop_fallback, "error");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[gui]"));
+        assert!(text.contains("dsd_mode = \"dop\""));
+        assert!(text.contains("dsd_dop_fallback = \"error\""));
+        assert!(text.contains("C:/Music"));
 
         std::fs::write(&path, "[gui]\nplayback_shared = false\n").unwrap();
         assert_eq!(
