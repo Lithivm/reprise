@@ -19,6 +19,7 @@ use reprise_runtime::sources::naming::NamingTemplates;
 use reprise_runtime::orchestrate::{
     self, DownloadJob, QobuzJob, QobuzOptions, QobuzTarget,
 };
+use reprise_runtime::sources::proxy::ProxyClient;
 use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession, TargetKind, resolve_target};
 
 use crate::cli::{
@@ -64,7 +65,13 @@ fn build_client(common: &QobuzCommon, session: QobuzSession) -> Result<QobuzClie
         Some(url) => Arc::new(UreqClient::with_proxy_url(url)?),
         None => Arc::new(UreqClient::new()),
     };
-    QobuzClient::new(http, session)
+    // 自动选源（与网易云 ResolveSource::auto 一致）：已登录用自有账号，未登录用免登录代理。
+    let proxy = if session.user_auth_token.is_empty() {
+        Some(Arc::new(ProxyClient::new(http.clone())))
+    } else {
+        None
+    };
+    QobuzClient::new(http, session).map(|c| c.with_proxy(proxy))
 }
 
 /// 需登录会话的操作：解析凭据并要求已有 user_auth_token。
@@ -216,7 +223,7 @@ fn search(args: &QobuzSearchArgs, json: bool, quiet: bool) -> Result<i32> {
 // ---------------------------------------------------------------------------
 
 fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: bool) -> Result<i32> {
-    let client = require_client(&args.common)?;
+    let client = build_client(&args.common, resolve_credentials(&args.common)?)?;
     let hint = args.kind.as_deref().unwrap_or(default_kind);
     let target = resolve_target(&args.target, Some(hint))?;
     let naming = NamingTemplates {

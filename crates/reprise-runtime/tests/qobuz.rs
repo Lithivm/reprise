@@ -8,8 +8,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use reprise_net::http::{HttpAll, HttpError, HttpResponse};
+use reprise_runtime::sources::proxy::{ProxyClient, ProxyOptions};
 use reprise_runtime::sources::qobuz::*;
 
 const APP_ID: &str = "test-app-id";
@@ -331,6 +333,65 @@ fn get_file_url_returns_cdn_and_errors_cleanly_without_url() {
     let client = mk_client(missing);
     let err = client.get_file_url(12345, 27).unwrap_err();
     assert!(err.to_string().contains("has no download URL"), "{err}");
+}
+
+#[test]
+fn get_file_url_prefers_account_and_falls_back_to_proxy() {
+    let fast = ProxyOptions {
+        min_interval: Duration::ZERO,
+        cache_ttl: Duration::from_secs(360),
+        retry_delay: Duration::ZERO,
+        ..ProxyOptions::default()
+    };
+    // 未登录：走代理，不发 /track/getFileUrl。
+    let proxy_mock = JsonMock::new(vec![(
+        200,
+        br#"{"url":"https://cdn.example/proxy.flac"}"#.to_vec(),
+    )]);
+    let qobuz_mock = JsonMock::new(vec![(
+        200,
+        br#"{"url":"https://cdn.example/should-not-be-used.flac"}"#.to_vec(),
+    )]);
+    let proxy = Arc::new(ProxyClient::with_options(proxy_mock.clone(), fast));
+    let client = mk_client(qobuz_mock.clone()).with_proxy(Some(proxy.clone()));
+    assert_eq!(
+        client.get_file_url(12345, 6).unwrap(),
+        "https://cdn.example/proxy.flac"
+    );
+    assert!(proxy_mock
+        .last_url
+        .lock()
+        .unwrap()
+        .as_deref()
+        .unwrap()
+        .contains("source=qobuz"));
+    assert!(qobuz_mock.last_url.lock().unwrap().is_none());
+
+    // 已登录：优先自有账号，不请求代理。
+    let official_mock = JsonMock::new(vec![(
+        200,
+        br#"{"url":"https://cdn.example/official.flac"}"#.to_vec(),
+    )]);
+    let logged = QobuzClient::new(
+        official_mock.clone(),
+        QobuzSession {
+            user_auth_token: "tok".into(),
+            ..session()
+        },
+    )
+    .unwrap()
+    .with_proxy(Some(proxy));
+    assert_eq!(
+        logged.get_file_url(12345, 6).unwrap(),
+        "https://cdn.example/official.flac"
+    );
+    assert!(official_mock
+        .last_url
+        .lock()
+        .unwrap()
+        .as_deref()
+        .unwrap()
+        .contains("/track/getFileUrl"));
 }
 
 #[test]
