@@ -1,6 +1,8 @@
 # reprise
 
-Rust 多源音乐下载/解密工具，双入口：**agent 友好的 CLI** 与 **GPUI 桌面应用**（待建），共用同一套业务库。Apple Music 源移植自 [SyngUp/Hiro](https://github.com/SyngUp/Hiro)（hiro 为该源的行为基准），另含 Qobuz、网易云等源。**永远以中文交流/提交信息。**
+Rust 多源音乐下载/解密与本地音乐工作台，双入口：**agent 友好的 CLI** 与 **GPUI 桌面应用**，共用同一套业务库；含本地资料库、高保真播放器与全屏歌词播放。Apple Music 源移植自 [SyngUp/Hiro](https://github.com/SyngUp/Hiro)（hiro 为该源的行为基准），另含 Qobuz、网易云等源。**永远以中文交流/提交信息。**
+
+**「轻」的含义**：在现有功能范围内保持依赖、单二进制体积与运行时开销克制（不引 tokio/reqwest、不把 ffmpeg 作为运行时依赖、不做 DSP/可视化/上采样），而非限制功能扩展——ASIO 输出与 DSD 支持仍在后续规划；歌词全屏与背景动效属于锦上添花，不为其新增重型依赖。
 
 ## 架构（已稳定）
 
@@ -11,9 +13,9 @@ Rust workspace，edition 2021。分层，依赖只能向下；业务逻辑只写
 | `reprise-crypto` | 纯计算、无网络/IO：Apple 格式（classic/SPC、ckc、mp4、alac_repair、container/mux）、中国平台本地缓存解密（`chinese`：NCM/KWM/KGM/QMC…）、密码学地基（`aescrypto` 含 PKCS7、`md5`） |
 | `reprise-net` | HTTP（`ureq`）、下载编排、目录/track/classic/dispatch、证书固定（`certs`）、URL 模板（`urls`） |
 | `reprise-auth` | ADI、SAP、provisioning、GrandSlam/Store 会话、设备档案 |
-| `reprise-runtime` | 上层编排（CLI/GUI 共用）：run 会话与 runtime 门面、多源（`sources/`：qobuz/netease/search/naming）、device_admin/doctor、tagging |
+| `reprise-runtime` | 上层编排（CLI/GUI 共用）：run 会话与 runtime 门面、多源（`sources/`：qobuz/netease/search/naming）、device_admin/doctor、tagging、本地资料库（`library/`）、本地播放器（`player/`）、封面取色与全屏背景（`cover_visual`/`bg_isolation`） |
 | `reprise-cli` | 薄壳：参数树、TOML 配置、输出契约、子命令实现 |
-| `reprise-gui`（待建） | GPUI 桌面应用（阶段 7） |
+| `reprise-gui` | GPUI 桌面应用（阶段 7）：搜索/下载/资料库/播放/设备/日志/设置/更新，全屏歌词播放 |
 
 - **CLI 契约**（agent 友好）：非交互可完成全部操作（无 TTY 不提示），`--json` 结构化输出到 stdout，日志/进度走 stderr，语义化退出码。
 - 网易云 **eapi 协议**编解码在 `reprise-runtime/sources/netease/crypto.rs`（区别于 `reprise-crypto/chinese.rs` 的本地缓存解密）。
@@ -36,7 +38,7 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 | [loxoron218/qobuz-api](https://github.com/loxoron218/qobuz-api) | Rust / GPL-3.0 | Qobuz 源行为蓝图（**仅借鉴 API/签名/下载链行为，不复制源码**） |
 
 - 本地临时副本 `/tmp/opencode/`（hiro、nmd=NeteaseMusicDownloader、qobuz-api、KGG-Decryptor；可能被清理，缺失时从上游克隆）。
-- **照参考实现的行为写**，不凭记忆猜格式；每模块带对照测试（`crates/*/tests/` 下的向量/fixture/mock HTTP），测试通过后才在 `TODO.md` 勾选；对照范围含错误路径与边界条件。
+- **照参考实现的行为写**，不凭记忆猜格式；每模块带对照测试（`crates/*/tests/` 下的向量/fixture/mock HTTP），测试通过后才在 `TODO.md` 勾选并移入 `DONE.md`；对照范围含错误路径与边界条件。
 - fixture 已入库，Rust 测试不得依赖 Python；新增向量用 `scripts/gen_*.py` 生成后提交。
 
 ## 许可证
@@ -47,7 +49,7 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 
 ## 工作流
 
-- `TODO.md` 是进度与范围的唯一来源：按阶段推进，完成一项勾一项。
+- 进度拆分：`TODO.md` 是未完成待办的唯一来源（按阶段推进，完成一项勾一项）；`DONE.md` 是已完成档案（保留测试数量与验收细节，仅更正错误时修改）。
 - 每块改动（一个模块/阶段）测试通过后单独 commit（中文说明）；不主动 push。
 - 不提交 `state/`、真实账号凭据、cookie/token 等敏感文件；`target/` 已在 `.gitignore`。
 - 只做与当前请求相关的改动，沿用既有代码风格，不顺手重构。
@@ -61,7 +63,8 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 
 | 文档 | 内容 | 何时查阅 |
 | --- | --- | --- |
-| `TODO.md` | 进度与范围（唯一来源） | 开工前：看当前阶段与未完成项 |
+| `TODO.md` | 未完成待办（唯一来源） | 开工前：看当前阶段与未完成项 |
+| `DONE.md` | 已完成档案（阶段/模块/测试与验收细节） | 查历史实现与已做范围时 |
 | `MULTI_SOURCE.md` | 多源扩展调研（各源加密机制/可行性） | 新增下载源时 |
 | `COMPARISON.md` | reprised vs hiro vs AppleMusicDecrypt 能力对比 | 了解能力边界与差异时 |
 | `ECOSYSTEM.md` | Apple Music 解密生态调研 + reprised 定位 | 找差异化/借鉴生态时 |
