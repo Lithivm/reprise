@@ -28,6 +28,7 @@ pub struct Endpoint {
 pub enum OutputMode {
     Exclusive,
     Shared,
+    Asio,
 }
 
 #[derive(Clone, Debug)]
@@ -48,7 +49,7 @@ impl OutputPath {
         if self.source.dop {
             return self.mode == OutputMode::Exclusive;
         }
-        self.mode == OutputMode::Exclusive
+        self.mode != OutputMode::Shared
             && volume == 100
             && self.source.samples != (SampleKind::Float { lossless: false })
     }
@@ -61,7 +62,8 @@ impl OutputPath {
         if self.source.samples == (SampleKind::Float { lossless: false }) {
             reasons.push(OutputReason::LossySource);
         }
-        if !self.source.dop && volume < 100 {
+        let bitstream = self.source.dop || matches!(self.source.samples, SampleKind::Dsd);
+        if !bitstream && volume < 100 {
             reasons.push(OutputReason::VolumeApplied);
         }
         if self
@@ -74,6 +76,7 @@ impl OutputPath {
         let source_bits = match self.source.samples {
             SampleKind::Integer { valid_bits } => valid_bits,
             SampleKind::Float { .. } => 32,
+            SampleKind::Dsd => 1,
         };
         if self
             .shared_mix_float
@@ -122,6 +125,11 @@ pub enum OutputError {
     EventTimeout,
     Driver(Option<u32>),
     DopExclusiveRequired,
+    /// ASIO 驱动调用返回错误码（如 `ASE_NotPresent` = -1000）。
+    Asio(i32),
+    AsioLoadFailed,
+    /// native DSD 需要支持 ASIO 2.2 DSD extension 的驱动。
+    NativeDsdUnsupported,
 }
 
 impl fmt::Display for OutputError {
@@ -139,6 +147,11 @@ impl fmt::Display for OutputError {
             Self::DopExclusiveRequired => f.write_str(
                 "DSD DoP 需要独占 24-bit 输出且设备支持对应 DSD 速率，已拒绝共享回退或重采样",
             ),
+            Self::Asio(code) => write!(f, "ASIO 驱动错误（{code}）"),
+            Self::AsioLoadFailed => f.write_str("无法加载 ASIO 驱动"),
+            Self::NativeDsdUnsupported => {
+                f.write_str("当前 ASIO 驱动不支持 native DSD，请改用 DoP 或支持 DSD 的驱动")
+            }
         }
     }
 }
@@ -199,10 +212,129 @@ pub fn list_endpoints() -> Result<(Vec<Endpoint>, Option<String>), OutputError> 
             name: device.get_friendlyname()?,
         });
     }
+    #[cfg(all(windows, feature = "asio"))]
+    endpoints.extend(super::asio::list_endpoints());
     Ok((endpoints, default))
 }
 
-pub struct RenderStream {
+pub enum RenderStream {
+    Wasapi(WasapiStream),
+    #[cfg(all(windows, feature = "asio"))]
+    Asio(crate::player::asio::AsioStream),
+}
+
+impl RenderStream {
+    pub fn open(id: &str, source: SourceFormat, allow_shared: bool) -> Result<Self, OutputError> {
+        Self::open_with_preference(id, source, allow_shared.into())
+    }
+
+    pub fn open_with_preference(
+        id: &str,
+        source: SourceFormat,
+        preference: OutputPreference,
+    ) -> Result<Self, OutputError> {
+        if super::is_asio_endpoint(id) {
+            #[cfg(all(windows, feature = "asio"))]
+            {
+                let driver = super::asio_endpoint_driver(id).ok_or(OutputError::MissingDevice)?;
+                let stream = crate::player::asio::AsioStream::open(driver, source)?;
+                return Ok(Self::Asio(stream));
+            }
+            #[cfg(not(all(windows, feature = "asio")))]
+            {
+                let _ = (source, preference);
+                return Err(OutputError::MissingDevice);
+            }
+        }
+        if matches!(source.samples, SampleKind::Dsd) {
+            return Err(OutputError::NativeDsdUnsupported);
+        }
+        WasapiStream::open_with_preference(id, source, preference).map(Self::Wasapi)
+    }
+
+    pub fn path(&self) -> &OutputPath {
+        match self {
+            Self::Wasapi(stream) => stream.path(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.path(),
+        }
+    }
+
+    pub fn block_align(&self) -> usize {
+        match self {
+            Self::Wasapi(stream) => stream.block_align(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.block_align(),
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        match self {
+            Self::Wasapi(stream) => stream.capacity(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.capacity(),
+        }
+    }
+
+    pub fn write(&mut self, data: &[u8]) -> Result<(), OutputError> {
+        match self {
+            Self::Wasapi(stream) => stream.write(data),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.write(data),
+        }
+    }
+
+    pub fn start(&mut self) -> Result<(), OutputError> {
+        match self {
+            Self::Wasapi(stream) => stream.start(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.start(),
+        }
+    }
+
+    pub fn wait(&mut self, timeout_ms: u32) -> Result<(), OutputError> {
+        match self {
+            Self::Wasapi(stream) => stream.wait(timeout_ms),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.wait(timeout_ms),
+        }
+    }
+
+    pub fn available(&self) -> Result<usize, OutputError> {
+        match self {
+            Self::Wasapi(stream) => stream.available(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.available(),
+        }
+    }
+
+    pub fn frames_consumed(&self) -> Result<u64, OutputError> {
+        match self {
+            Self::Wasapi(stream) => stream.frames_consumed(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.frames_consumed(),
+        }
+    }
+
+    /// 驱动侧欠载计数（仅 ASIO 上报，WASAPI 为 0）。
+    pub fn take_underruns(&self) -> u64 {
+        match self {
+            Self::Wasapi(_) => 0,
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.take_underruns(),
+        }
+    }
+
+    pub fn stop(&mut self) -> Result<(), OutputError> {
+        match self {
+            Self::Wasapi(stream) => stream.stop(),
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.stop(),
+        }
+    }
+}
+
+pub struct WasapiStream {
     _notifications: DeviceEventRegistration,
     render: AudioRenderClient,
     clock: AudioClock,
@@ -217,16 +349,15 @@ pub struct RenderStream {
     invalidated: Arc<AtomicBool>,
 }
 
-impl RenderStream {
-    pub fn open(id: &str, source: SourceFormat, allow_shared: bool) -> Result<Self, OutputError> {
-        Self::open_with_preference(id, source, allow_shared.into())
-    }
-
-    pub fn open_with_preference(
+impl WasapiStream {
+    fn open_with_preference(
         id: &str,
         source: SourceFormat,
         preference: OutputPreference,
     ) -> Result<Self, OutputError> {
+        if matches!(source.samples, SampleKind::Dsd) {
+            return Err(OutputError::NativeDsdUnsupported);
+        }
         let apartment = Apartment::enter()?;
         let enumerator = DeviceEnumerator::new()?;
         let device = if id.is_empty() {
@@ -318,28 +449,28 @@ impl RenderStream {
         })
     }
 
-    pub fn path(&self) -> &OutputPath {
+    fn path(&self) -> &OutputPath {
         &self.path
     }
-    pub fn block_align(&self) -> usize {
+    fn block_align(&self) -> usize {
         self.block_align
     }
-    pub fn capacity(&self) -> usize {
+    fn capacity(&self) -> usize {
         self.capacity
     }
 
-    pub fn write(&self, data: &[u8]) -> Result<(), OutputError> {
+    fn write(&self, data: &[u8]) -> Result<(), OutputError> {
         Ok(self.render.write_to_device(data, None)?)
     }
 
-    pub fn start(&mut self) -> Result<(), OutputError> {
+    fn start(&mut self) -> Result<(), OutputError> {
         self.check_endpoint()?;
         self.client.start_stream()?;
         self.started = true;
         Ok(())
     }
 
-    pub fn wait(&self, timeout_ms: u32) -> Result<(), OutputError> {
+    fn wait(&mut self, timeout_ms: u32) -> Result<(), OutputError> {
         self.check_endpoint()?;
         let result = self.event.wait_for_event(timeout_ms);
         self.check_endpoint()?;
@@ -353,21 +484,21 @@ impl RenderStream {
         Ok(())
     }
 
-    pub fn available(&self) -> Result<usize, OutputError> {
+    fn available(&self) -> Result<usize, OutputError> {
         match self.path.mode {
-            OutputMode::Exclusive => Ok(self.capacity),
+            OutputMode::Exclusive | OutputMode::Asio => Ok(self.capacity),
             OutputMode::Shared => Ok(self.client.get_available_space_in_frames()? as usize),
         }
     }
 
-    pub fn frames_consumed(&self) -> Result<u64, OutputError> {
+    fn frames_consumed(&self) -> Result<u64, OutputError> {
         let (ticks, _) = self.clock.get_position()?;
         let frames = u128::from(ticks) * u128::from(self.path.source.signal.rate)
             / u128::from(self.frequency);
         Ok(frames.min(u128::from(u64::MAX)) as u64)
     }
 
-    pub fn stop(&mut self) -> Result<(), OutputError> {
+    fn stop(&mut self) -> Result<(), OutputError> {
         if self.started {
             self.client.stop_stream()?;
             self.started = false;
@@ -409,7 +540,7 @@ fn watch_endpoint(
     Ok(enumerator.register_notification_callback(callbacks)?)
 }
 
-impl Drop for RenderStream {
+impl Drop for WasapiStream {
     fn drop(&mut self) {
         let _ = self.stop();
     }

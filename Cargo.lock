@@ -4524,6 +4524,7 @@ name = "reprise-runtime"
 version = "0.2.0"
 dependencies = [
  "base64",
+ "cc",
  "ebur128",
  "flate2",
  "image",

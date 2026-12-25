@@ -8,7 +8,7 @@ use std::{
 
 use crate::library::replaygain::ReplayGainSettings;
 
-use super::{OutputPreference, Playback, PlaybackSnapshot};
+use super::{DsdMode, OutputPreference, Playback, PlaybackSnapshot};
 
 #[derive(Clone)]
 pub struct QueueTrack {
@@ -87,6 +87,7 @@ pub struct Player {
     generation: u64,
     edited_track: Option<usize>,
     replaygain: ReplayGainSettings,
+    dsd_mode: DsdMode,
 }
 
 impl Player {
@@ -353,6 +354,10 @@ impl Player {
         }
     }
 
+    pub fn set_dsd_mode(&mut self, mode: DsdMode) {
+        self.dsd_mode = mode;
+    }
+
     pub fn update(&mut self, endpoint: &str, shared: bool, volume: u8) {
         self.update_output(endpoint, shared.into(), volume);
     }
@@ -407,6 +412,7 @@ impl Player {
                 volume,
                 self.order.clone(),
                 self.replaygain,
+                self.dsd_mode,
             ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {

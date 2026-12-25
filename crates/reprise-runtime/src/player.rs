@@ -8,6 +8,34 @@ mod output;
 pub use output::{
     list_endpoints, Endpoint, OutputError, OutputMode, OutputPath, OutputReason, RenderStream,
 };
+#[cfg(all(windows, feature = "asio"))]
+mod asio;
+#[cfg(all(windows, feature = "asio"))]
+mod asio_ffi;
+
+/// 当前构建是否包含 ASIO 输出后端（`--features asio`）。
+pub const ASIO_AVAILABLE: bool = cfg!(all(windows, feature = "asio"));
+
+/// 是否为 ASIO 端点 id（`asio:<驱动名>`）。
+pub fn is_asio_endpoint(id: &str) -> bool {
+    id.starts_with("asio:")
+}
+
+/// ASIO 端点 id 对应的驱动名。
+pub fn asio_endpoint_driver(id: &str) -> Option<&str> {
+    id.strip_prefix("asio:")
+}
+
+/// 打开 ASIO 驱动的控制面板（阻塞直到面板关闭）。
+#[cfg(all(windows, feature = "asio"))]
+pub fn open_asio_control_panel(driver: &str) -> std::result::Result<(), String> {
+    asio::open_control_panel(driver)
+}
+
+#[cfg(not(all(windows, feature = "asio")))]
+pub fn open_asio_control_panel(_driver: &str) -> std::result::Result<(), String> {
+    Err("当前构建未启用 ASIO 后端".into())
+}
 #[cfg(windows)]
 mod playback;
 #[cfg(windows)]
@@ -51,10 +79,30 @@ impl From<bool> for OutputPreference {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DsdMode {
+    #[default]
+    Dop,
+    Native,
+}
+
+impl DsdMode {
+    pub fn from_setting(value: &str) -> Self {
+        if value == "native" {
+            Self::Native
+        } else {
+            Self::Dop
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleKind {
     Integer { valid_bits: u32 },
     Float { lossless: bool },
+    /// Native DSD 1-bit 位流：每通道每字节 8 个 DSD bit（MSB-first，1 = +1）。
+    /// 只经 ASIO 2.2 DSD extension 直通，不做软解或任何 PCM 处理。
+    Dsd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +116,9 @@ pub struct SourceFormat {
 
 impl SourceFormat {
     pub fn codec_label(&self) -> &'static str {
+        if matches!(self.samples, SampleKind::Dsd) {
+            return "DSD";
+        }
         match self.codec {
             CODEC_TYPE_FLAC => "FLAC",
             CODEC_TYPE_ALAC => "ALAC",
@@ -87,6 +138,8 @@ impl SourceFormat {
 pub enum Samples {
     Integer(Vec<i32>),
     Float(Vec<f32>),
+    /// Native DSD：按通道连续排列的 DSD 字节（每通道 `frames` 字节）。
+    Dsd(Vec<u8>),
 }
 
 #[derive(Debug)]
@@ -100,6 +153,7 @@ impl PcmBlock {
         match &self.samples {
             Samples::Integer(samples) => samples.len(),
             Samples::Float(samples) => samples.len(),
+            Samples::Dsd(samples) => samples.len(),
         }
     }
 
@@ -107,6 +161,7 @@ impl PcmBlock {
         match &mut self.samples {
             Samples::Integer(values) => values.truncate(samples),
             Samples::Float(values) => values.truncate(samples),
+            Samples::Dsd(values) => values.truncate(samples),
         }
     }
     fn discard_prefix(&mut self, frames: usize, channels: usize) {
@@ -116,6 +171,9 @@ impl PcmBlock {
                 samples.drain(..samples_to_discard);
             }
             Samples::Float(samples) => {
+                samples.drain(..samples_to_discard);
+            }
+            Samples::Dsd(samples) => {
                 samples.drain(..samples_to_discard);
             }
         }
@@ -130,18 +188,31 @@ pub struct TrackDecoder {
 enum DecoderKind {
     Pcm(PcmDecoder),
     Dop(crate::dsd::DopDecoder),
+    NativeDsd(crate::dsd::NativeDsdDecoder),
 }
 
 impl TrackDecoder {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_mode(path, DsdMode::Dop)
+    }
+
+    pub fn open_with_mode(path: &Path, dsd_mode: DsdMode) -> Result<Self> {
         let mut magic = [0u8; 4];
         let is_dsd = File::open(path)?.read_exact(&mut magic).is_ok()
             && (magic == *b"DSD " || magic == *b"FRM8");
         if is_dsd {
-            let dop = crate::dsd::DopDecoder::open(path).map_err(Error::IoError)?;
-            return Ok(Self {
-                kind: DecoderKind::Dop(dop),
-            });
+            return match dsd_mode {
+                DsdMode::Dop => Ok(Self {
+                    kind: DecoderKind::Dop(
+                        crate::dsd::DopDecoder::open(path).map_err(Error::IoError)?,
+                    ),
+                }),
+                DsdMode::Native => Ok(Self {
+                    kind: DecoderKind::NativeDsd(
+                        crate::dsd::NativeDsdDecoder::open(path).map_err(Error::IoError)?,
+                    ),
+                }),
+            };
         }
         Ok(Self {
             kind: DecoderKind::Pcm(PcmDecoder::open(path)?),
@@ -158,6 +229,7 @@ impl TrackDecoder {
         match &self.kind {
             DecoderKind::Pcm(pcm) => pcm.source,
             DecoderKind::Dop(dop) => dop.source_format(),
+            DecoderKind::NativeDsd(dsd) => dsd.source_format(),
         }
     }
 
@@ -165,6 +237,7 @@ impl TrackDecoder {
         match &self.kind {
             DecoderKind::Pcm(pcm) => pcm.frame_count,
             DecoderKind::Dop(dop) => Some(dop.frames()),
+            DecoderKind::NativeDsd(dsd) => Some(dsd.frames()),
         }
     }
 
@@ -180,6 +253,15 @@ impl TrackDecoder {
                     })
                 })
                 .map_err(Error::IoError),
+            DecoderKind::NativeDsd(dsd) => dsd
+                .read_block()
+                .map(|block| {
+                    block.map(|block| PcmBlock {
+                        start_frame: block.start_frame,
+                        samples: Samples::Dsd(block.bytes),
+                    })
+                })
+                .map_err(Error::IoError),
         }
     }
 
@@ -187,6 +269,28 @@ impl TrackDecoder {
         match &mut self.kind {
             DecoderKind::Pcm(pcm) => pcm.seek_frame(target),
             DecoderKind::Dop(dop) => dop.seek_frame(target).map_err(Error::IoError),
+            DecoderKind::NativeDsd(dsd) => dsd.seek_frame(target).map_err(Error::IoError),
+        }
+    }
+}
+
+impl crate::dsd::NativeDsdDecoder {
+    fn source_format(&self) -> SourceFormat {
+        use symphonia::core::audio::Channels;
+        let channels = match self.info().channels {
+            1 => Channels::FRONT_LEFT,
+            2 => Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
+            _ => unreachable!("NativeDsdDecoder::open 已限制通道数"),
+        };
+        SourceFormat {
+            codec: CODEC_TYPE_PCM_S24LE,
+            // 播放器帧单位 = 每通道 1 DSD 字节（8 个 DSD bit），故速率取字节率。
+            signal: SignalSpec {
+                rate: self.info().sample_rate / 8,
+                channels,
+            },
+            samples: SampleKind::Dsd,
+            dop: false,
         }
     }
 }
@@ -493,5 +597,6 @@ fn copy_samples(decoded: AudioBufferRef<'_>, kind: SampleKind) -> Result<Samples
             pcm.copy_interleaved_ref(decoded);
             Ok(Samples::Float(pcm.samples().to_vec()))
         }
+        SampleKind::Dsd => Err(Error::DecodeError("PCM 解码器不处理 native DSD")),
     }
 }

@@ -168,6 +168,7 @@ impl Playback {
             volume,
             QueueOrder::default(),
             ReplayGainSettings::default(),
+            crate::player::DsdMode::default(),
         )
     }
 
@@ -180,6 +181,7 @@ impl Playback {
         volume: u8,
         order: QueueOrder,
         replaygain: ReplayGainSettings,
+        dsd_mode: crate::player::DsdMode,
     ) -> io::Result<Self> {
         let status = Arc::new(Status::default());
         status.details.lock().unwrap().track_index = index;
@@ -201,6 +203,7 @@ impl Playback {
                     frame,
                     &order,
                     &worker_status,
+                    dsd_mode,
                 );
                 let mut details = worker_status.details.lock().unwrap();
                 details.decode_error = result
@@ -283,8 +286,9 @@ fn play(
     frame: u64,
     order: &QueueOrder,
     status: &Status,
+    dsd_mode: crate::player::DsdMode,
 ) -> Result<()> {
-    let mut decoder = TrackDecoder::open(&queue[index].path)?;
+    let mut decoder = TrackDecoder::open_with_mode(&queue[index].path, dsd_mode)?;
     let start = if frame == 0 {
         0
     } else {
@@ -331,6 +335,7 @@ fn play(
                 order,
                 status,
                 &stop_decode,
+                dsd_mode,
             );
             done.store(true, Ordering::Release);
             result
@@ -359,6 +364,7 @@ fn decode_queue(
     order: &QueueOrder,
     status: &Status,
     stop: &AtomicBool,
+    dsd_mode: crate::player::DsdMode,
 ) -> symphonia::core::errors::Result<()> {
     let mut track_start = 0;
     let mut tags = read_replaygain_tags(&queue[index].path).unwrap_or_default();
@@ -376,7 +382,7 @@ fn decode_queue(
             return Ok(());
         };
         index = next_index;
-        let Ok(next) = TrackDecoder::open(&queue[index].path) else {
+        let Ok(next) = TrackDecoder::open_with_mode(&queue[index].path, dsd_mode) else {
             return Ok(());
         };
         let source = next.source_format();
@@ -431,8 +437,9 @@ fn decode_frames(
             break;
         };
         let settings = status.replaygain_settings();
-        // DoP 为位精确直通：不应用 ReplayGain / 音量 / 任何 PCM 处理（SP-DSD-04）。
-        let gain_db = if source.dop {
+        // DoP / native DSD 为位精确直通：不应用 ReplayGain / 音量 / 任何 PCM 处理（SP-DSD-04）。
+        let bitstream = source.dop || matches!(source.samples, SampleKind::Dsd);
+        let gain_db = if bitstream {
             None
         } else {
             let gain = compute_playback_gain(tags, &settings).map(|gain| gain.gain_db);
@@ -464,6 +471,19 @@ fn decode_frames(
                             (*sample * factor).clamp(-1.0, 1.0)
                         };
                         bytes.copy_from_slice(&scaled.to_le_bytes());
+                    }
+                    if !push_frame(producer, frame, cancel, stop) {
+                        return Ok(count);
+                    }
+                    count += 1;
+                }
+            }
+            Samples::Dsd(bytes) => {
+                let frames = bytes.len() / channels;
+                for i in 0..frames {
+                    let mut frame = [0u8; 8];
+                    for channel in 0..channels {
+                        frame[channel] = bytes[channel * frames + i];
                     }
                     if !push_frame(producer, frame, cancel, stop) {
                         return Ok(count);
@@ -559,6 +579,7 @@ fn render(
     let align = stream.block_align();
     let sample_kind = stream.path().source.samples;
     let is_dop = stream.path().source.dop;
+    let bitstream = is_dop || matches!(sample_kind, SampleKind::Dsd);
     loop {
         if status.cancel.load(Ordering::Relaxed) {
             stream.stop()?;
@@ -572,6 +593,10 @@ fn render(
         }
         if device_cursor > 0 {
             stream.wait(500)?;
+            let extra = stream.take_underruns();
+            if extra > 0 {
+                status.underruns.fetch_add(extra, Ordering::Relaxed);
+            };
             let device = stream.frames_consumed()?.min(device_cursor);
             if device > last_device {
                 last_device = device;
@@ -611,7 +636,7 @@ fn render(
             return Err("播放端点未及时消费已提交的缓冲".into());
         }
         let volume = status.volume.load(Ordering::Relaxed);
-        if !is_dop && volume != 100 {
+        if !bitstream && volume != 100 {
             scale_pcm(&mut buffer[..valid * align], sample_kind, volume);
         }
         let target_energy = pcm_energy(&buffer[..valid * align], sample_kind);
@@ -630,7 +655,9 @@ fn render(
             .output_energy_bits
             .store(energy.to_bits(), Ordering::Relaxed);
         stream.write(buffer)?;
-        status.applied_volume.store(if is_dop { 100 } else { volume }, Ordering::Relaxed);
+        status
+            .applied_volume
+            .store(if bitstream { 100 } else { volume }, Ordering::Relaxed);
         let device_end = device_cursor + available as u64;
         submitted.push_back(Submitted {
             device_start: device_cursor,
@@ -676,6 +703,7 @@ fn scale_pcm(bytes: &mut [u8], kind: SampleKind, volume: u8) {
                 sample.copy_from_slice(&scaled.to_le_bytes());
             }
         }
+        SampleKind::Dsd => {}
     }
 }
 
@@ -704,6 +732,15 @@ fn pcm_energy(bytes: &[u8], kind: SampleKind) -> f32 {
             for sample in bytes.chunks_exact(4) {
                 let value = f32::from_le_bytes(sample.try_into().unwrap());
                 let value = if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 };
+                sum += f64::from(value) * f64::from(value);
+                count += 1;
+            }
+        }
+        SampleKind::Dsd => {
+            // 以 8 bit 字节的位密度衡量能量：0x69 idle 约等于 0，全 1/全 0 为最大。
+            for byte in bytes {
+                let ones = byte.count_ones();
+                let value = (ones as f32 * 2.0 - 8.0) / 8.0;
                 sum += f64::from(value) * f64::from(value);
                 count += 1;
             }
@@ -776,6 +813,7 @@ mod tests {
             &QueueOrder::default(),
             &status,
             &stop,
+            crate::player::DsdMode::default(),
         )
         .unwrap();
         let expected = [i32::MIN, -257, -1, 0, 1, 257, i32::MAX].repeat(16);

@@ -3,7 +3,9 @@
 pub mod container;
 pub mod dop;
 pub mod id3;
+pub mod native;
 
 pub use container::{DsdInfo, DsdStream, DsdVariant};
 pub use dop::{pack_dop, DopBlock, DopDecoder};
 pub use id3::{parse_id3v2, DsdTags};
+pub use native::{NativeDsdBlock, NativeDsdDecoder};
