@@ -31,7 +31,6 @@ use reprise_net::error::{Error, Result};
 use reprise_net::http::{HttpAll, HttpError};
 use reprise_net::urls::sanitize_filename;
 
-use crate::sources::proxy::{ProxyClient, ProxyPlatform};
 use crate::sources::SourceTrack;
 use crate::sources::naming::{NamingTemplates, TemplateFields, render_dir, render_stem};
 
@@ -157,8 +156,6 @@ impl QobuzSession {
 pub struct QobuzClient {
     http: Arc<dyn HttpAll>,
     session: QobuzSession,
-    /// 未登录时的免登录代理取流客户端（与网易云 GD Studio 旁路同定位）。
-    proxy: Option<Arc<ProxyClient>>,
 }
 
 impl std::fmt::Debug for QobuzClient {
@@ -177,17 +174,7 @@ impl QobuzClient {
                 "qobuz app_id/app_secret must not be empty (--app-id/--app-secret or env QOBUZ_APP_ID/QOBUZ_APP_SECRET)",
             ));
         }
-        Ok(QobuzClient {
-            http,
-            session,
-            proxy: None,
-        })
-    }
-
-    /// 挂载免登录代理：仅在 `user_auth_token` 为空时用于取直链，登录态仍优先自有账号。
-    pub fn with_proxy(mut self, proxy: Option<Arc<ProxyClient>>) -> Self {
-        self.proxy = proxy;
-        self
+        Ok(QobuzClient { http, session })
     }
 
     pub fn session(&self) -> &QobuzSession {
@@ -436,26 +423,8 @@ impl QobuzClient {
 
     // ---- 下载 ----
 
-    /// 取曲目 CDN 直链：已登录走签名 + 订阅令牌；未登录且挂载了代理时走免登录代理；
-    /// 无 URL（音质不可用/无订阅/代理无源）→ 干净报错。
+    /// 取曲目 CDN 直链（签名 + 订阅令牌）；无 URL（音质不可用/无订阅）→ 干净报错。
     pub fn get_file_url(&self, track_id: i64, format_id: i64) -> Result<String> {
-        if self.session.user_auth_token.is_empty() {
-            if let Some(proxy) = &self.proxy {
-                return proxy
-                    .resolve(
-                        ProxyPlatform::Qobuz,
-                        &track_id.to_string(),
-                        &format_id.to_string(),
-                    )
-                    .map_err(Error::new)?
-                    .ok_or_else(|| {
-                        Error::new(format!(
-                            "track {track_id} format {} has no proxy download URL",
-                            format::name(format_id)
-                        ))
-                    });
-            }
-        }
         let ts = timestamp();
         let sig = sign_track_file_url(format_id, track_id, &ts, &self.session.app_secret);
         let params = vec![

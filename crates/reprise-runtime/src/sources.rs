@@ -13,7 +13,6 @@ use std::fmt;
 
 pub mod naming;
 pub mod netease;
-pub mod proxy;
 pub mod qobuz;
 pub mod search;
 

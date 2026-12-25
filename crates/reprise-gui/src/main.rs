@@ -64,7 +64,6 @@ use reprise_runtime::sources::netease::client::QrState;
 use reprise_runtime::sources::netease::link::ResourceKind;
 use reprise_runtime::sources::netease::session::Session;
 use reprise_runtime::sources::netease::{ClientOptions, NeteaseClient, ResolveSource};
-use reprise_runtime::sources::proxy::ProxyClient;
 use reprise_runtime::sources::qobuz::{QobuzClient, QobuzSession};
 use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceResult};
 #[cfg(windows)]
@@ -1391,27 +1390,16 @@ pub fn qobuz_app_credentials() -> Option<(String, String)> {
 }
 
 /// Qobuz 客户端：优先用已保存会话（含登录 token），否则用环境变量里的应用凭据。
-/// 未登录时自动挂载免登录代理取流（与 CLI / 网易云 auto 语义一致）。
-fn qobuz_with_proxy(http: &Arc<dyn HttpAll>, client: QobuzClient) -> QobuzClient {
-    if client.session().user_auth_token.is_empty() {
-        client.with_proxy(Some(Arc::new(ProxyClient::new(http.clone()))))
-    } else {
-        client
-    }
-}
-
 pub fn qobuz_client(http: Arc<dyn HttpAll>) -> Option<QobuzClient> {
     if let Some(session) = QobuzSession::load(Path::new(STATE_DIR)) {
         if !session.app_id.is_empty() && !session.app_secret.is_empty() {
             if let Ok(client) = QobuzClient::new(http.clone(), session) {
-                return Some(qobuz_with_proxy(&http, client));
+                return Some(client);
             }
         }
     }
     let (id, secret) = qobuz_app_credentials()?;
-    QobuzClient::new(http.clone(), QobuzSession::unauthenticated(id, secret))
-        .ok()
-        .map(|c| qobuz_with_proxy(&http, c))
+    QobuzClient::new(http, QobuzSession::unauthenticated(id, secret)).ok()
 }
 
 /// Qobuz 是否有可用会话/应用凭据（供视图禁用或提示）。
