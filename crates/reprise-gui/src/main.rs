@@ -532,6 +532,7 @@ impl RepriseApp {
             library_watcher: None,
             library_watched_roots: Vec::new(),
         };
+        app.restore_playback_mode();
         app.refresh_input_styles(cx);
         let update_proxy = app.settings.proxy.clone();
         let update_tx = app.events_tx.clone();

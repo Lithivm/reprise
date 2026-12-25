@@ -6,7 +6,7 @@
 //!   CLI 解析时跳过该段（见 reprise-cli config.rs）。
 
 use reprise_runtime::library::{ReplayGainMode, ReplayGainSettings};
-use reprise_runtime::player::OutputPreference;
+use reprise_runtime::player::{OutputPreference, RepeatMode};
 use std::path::Path;
 
 pub const CONFIG_PATH: &str = "reprise.toml";
@@ -61,6 +61,8 @@ pub struct Settings {
     pub playback_endpoint_name: String,
     pub playback_output: OutputPreference,
     pub playback_volume: u8,
+    pub playback_shuffle: bool,
+    pub playback_repeat: RepeatMode,
     pub lyrics_offset_ms: i64,
 }
 
@@ -95,6 +97,8 @@ impl Default for Settings {
             playback_endpoint_name: String::new(),
             playback_output: OutputPreference::Shared,
             playback_volume: 100,
+            playback_shuffle: false,
+            playback_repeat: RepeatMode::Off,
             lyrics_offset_ms: 0,
         }
     }
@@ -237,6 +241,12 @@ impl Settings {
                 .and_then(toml::Value::as_integer)
                 .filter(|volume| (0..=100).contains(volume))
                 .unwrap_or(100) as u8;
+            s.playback_shuffle = bool_val(gui, "playback_shuffle", s.playback_shuffle);
+            s.playback_repeat = match gui.get("playback_repeat").and_then(toml::Value::as_str) {
+                Some("all") => RepeatMode::All,
+                Some("one") => RepeatMode::One,
+                _ => RepeatMode::Off,
+            };
             s.lyrics_offset_ms = gui
                 .get("lyrics_offset_ms")
                 .and_then(toml::Value::as_integer)
@@ -391,6 +401,19 @@ impl Settings {
             toml::Value::Integer(i64::from(self.playback_volume)),
         );
         gui.insert(
+            "playback_shuffle".into(),
+            toml::Value::Boolean(self.playback_shuffle),
+        );
+        let playback_repeat = match self.playback_repeat {
+            RepeatMode::Off => "off",
+            RepeatMode::All => "all",
+            RepeatMode::One => "one",
+        };
+        gui.insert(
+            "playback_repeat".into(),
+            toml::Value::String(playback_repeat.into()),
+        );
+        gui.insert(
             "lyrics_offset_ms".into(),
             toml::Value::Integer(self.lyrics_offset_ms),
         );
@@ -452,12 +475,16 @@ mod tests {
             OutputPreference::Shared
         );
         assert_eq!(defaults.playback_volume, 100);
+        assert!(!defaults.playback_shuffle);
+        assert_eq!(defaults.playback_repeat, RepeatMode::Off);
 
         let settings = Settings {
             playback_endpoint_id: "saved-endpoint-id".into(),
             playback_endpoint_name: "测试输出设备".into(),
             playback_output: OutputPreference::Shared,
             playback_volume: 67,
+            playback_shuffle: true,
+            playback_repeat: RepeatMode::One,
             ..defaults
         };
         settings.save(&path).unwrap();
@@ -469,6 +496,8 @@ mod tests {
         );
         assert_eq!(loaded.playback_output, OutputPreference::Shared);
         assert_eq!(loaded.playback_volume, 67);
+        assert!(loaded.playback_shuffle);
+        assert_eq!(loaded.playback_repeat, RepeatMode::One);
         assert!(std::fs::read_to_string(&path).unwrap().contains("C:/Music"));
 
         std::fs::write(&path, "[gui]\nplayback_shared = false\n").unwrap();

@@ -193,6 +193,14 @@ impl Player {
         }
     }
 
+    pub fn restore_mode(&mut self, shuffle: bool, repeat: RepeatMode) {
+        self.order = if shuffle {
+            QueueOrder::shuffled(self.queue.len(), self.selected)
+        } else {
+            QueueOrder::Sequential(repeat)
+        };
+    }
+
     pub fn repeat(&self) -> RepeatMode {
         match self.order {
             QueueOrder::Sequential(repeat) => repeat,

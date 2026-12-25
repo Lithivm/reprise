@@ -675,7 +675,7 @@ impl RepriseApp {
                 || "–:––".to_owned(),
                 |total| format!("−{}", fmt_player_clock(total.saturating_sub(displayed_ms))),
             ));
-        let control_palette = crate::Palette::for_theme("dark");
+        let control_palette = fullscreen_palette();
         let view_buttons = div()
             .flex()
             .gap_2()
@@ -1139,6 +1139,12 @@ impl RepriseApp {
         )
     }
 
+    pub fn restore_playback_mode(&mut self) {
+        self.player
+            .player
+            .restore_mode(self.settings.playback_shuffle, self.settings.playback_repeat);
+    }
+
     pub fn scan_player_endpoints(&mut self) {
         if self.player.scanning.is_none() {
             let (tx, rx) = mpsc::sync_channel(1);
@@ -1161,6 +1167,8 @@ impl RepriseApp {
         self.editing.playback_endpoint_name = self.settings.playback_endpoint_name.clone();
         self.editing.playback_output = self.settings.playback_output;
         self.editing.playback_volume = self.settings.playback_volume;
+        self.editing.playback_shuffle = self.settings.playback_shuffle;
+        self.editing.playback_repeat = self.settings.playback_repeat;
         self.player.error = self
             .settings
             .save(Path::new(CONFIG_PATH))
@@ -1536,11 +1544,7 @@ impl RepriseApp {
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Stateful<Div>) {
         let palette = if fullscreen {
-            crate::Palette {
-                accent: 0xffffff,
-                fg: 0xb8b8b8,
-                ..crate::Palette::for_theme("dark")
-            }
+            fullscreen_palette()
         } else {
             self.pal()
         };
@@ -1558,6 +1562,9 @@ impl RepriseApp {
                 cx,
                 |this, _, cx| {
                     this.player.player.toggle_shuffle();
+                    this.settings.playback_shuffle = this.player.player.shuffle_enabled();
+                    this.settings.playback_repeat = this.player.player.repeat();
+                    this.save_playback_settings();
                     cx.notify();
                 },
             )
@@ -1577,6 +1584,9 @@ impl RepriseApp {
                 cx,
                 |this, _, cx| {
                     this.player.player.cycle_repeat();
+                    this.settings.playback_shuffle = this.player.player.shuffle_enabled();
+                    this.settings.playback_repeat = this.player.player.repeat();
+                    this.save_playback_settings();
                     cx.notify();
                 },
             )
@@ -1739,7 +1749,7 @@ impl RepriseApp {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(if current {
-                                    palette.accent_text
+                                    0xffffffff
                                 } else {
                                     palette.fg
                                 }))
@@ -2222,6 +2232,14 @@ struct LyricPaintItem {
     secondaries: Vec<ShapedSecondary>,
     sweep_x: Option<f32>,
     words: Option<Vec<WordPaintItem>>,
+}
+
+fn fullscreen_palette() -> crate::Palette {
+    crate::Palette {
+        accent: 0xffffff,
+        fg: 0xb8b8b8,
+        ..crate::Palette::for_theme("dark")
+    }
 }
 
 fn player_icon_button(
