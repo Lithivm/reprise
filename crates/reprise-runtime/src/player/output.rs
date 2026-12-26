@@ -305,6 +305,13 @@ impl RenderStream {
         }
     }
 
+    pub fn set_dop_phase(&self, frame: u64) {
+        #[cfg(all(windows, feature = "asio"))]
+        if let Self::Asio(stream) = self {
+            stream.set_dop_phase(frame);
+        }
+    }
+
     pub fn start(&mut self) -> Result<(), OutputError> {
         match self {
             Self::Wasapi(stream) => stream.start(),

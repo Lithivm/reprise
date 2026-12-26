@@ -441,7 +441,7 @@ fn decode_queue(
             continue;
         }
         drop(control);
-        position += decode_frames(&mut decoder, &mut producer, &tags, status, stop)?;
+        position += decode_frames(&mut decoder, &mut producer, &tags, status, stop, position)?;
         if status.decode_interrupted.swap(false, Ordering::AcqRel)
             || lock.lock().unwrap().phase != 0
         {
@@ -504,6 +504,7 @@ fn decode_frames(
     tags: &ReplayGainTagValues,
     status: &Status,
     stop: &AtomicBool,
+    start_frame: u64,
 ) -> symphonia::core::errors::Result<u64> {
     let source = decoder.source_format();
     let channels = source.signal.channels.count();
@@ -532,10 +533,14 @@ fn decode_frames(
             Samples::Integer(samples) => {
                 if source.dop {
                     // DoP 字已是完整 24-bit（marker 在最高字节），不做 PCM 打包/移位。
+                    // marker 相位按累计输出帧号（而非轨内帧号）确定，跨轨 gapless 连续。
                     for samples in samples.chunks_exact(channels) {
+                        let marker = crate::dsd::dop::MARKERS
+                            [((start_frame + count) % 2) as usize];
                         let mut frame = [0u8; 8];
                         for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
                             bytes.copy_from_slice(&sample.to_le_bytes());
+                            bytes[3] = marker;
                         }
                         if !push_frame(producer, frame, status, stop) {
                             return Ok(count);
@@ -823,6 +828,7 @@ fn render(
         device_cursor = device_end;
         source_cursor += valid as u64;
         if submitted.len() == 1 && device_cursor == available as u64 {
+            stream.set_dop_phase(source_cursor + valid as u64);
             stream.start()?;
             status.active.store(true, Ordering::Release);
             clock_progress = Instant::now();

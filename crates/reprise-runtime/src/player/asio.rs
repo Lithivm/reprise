@@ -10,11 +10,13 @@
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_double, c_int, c_long, c_void, CStr, CString};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::dsd::dop::MARKERS;
 
 use super::asio_ffi::*;
 use super::output::{Endpoint, OutputError, OutputMode, OutputPath};
@@ -369,6 +371,8 @@ struct CallbackState {
     underruns: Arc<AtomicU64>,
     wake: Arc<(Mutex<u64>, Condvar)>,
     invalidated: Arc<AtomicBool>,
+    dop_pad: bool,
+    dop_pad_phase: AtomicU8,
     use_output_ready: bool,
 }
 
@@ -404,13 +408,30 @@ fn fill_half(state: &CallbackState, half: usize) -> bool {
             ..
         } => {
             for frame_index in 0..capacity {
-                let frame = match consumer.pop() {
+                let mut frame = match consumer.pop() {
                     Ok(frame) => frame,
                     Err(_) => {
                         missing = true;
                         [0u8; 8]
                     }
                 };
+                if state.dop_pad {
+                    // DoP 1.1：marker 按实际写出帧序号严格交替；ring 饿死时补合法
+                    // marker + DSD idle (0x69)，避免向 DAC 写入 0x00 非法帧。
+                    let phase = state.dop_pad_phase.fetch_add(1, Ordering::Relaxed) & 1;
+                    let marker = MARKERS[phase as usize];
+                    if missing {
+                        let word = (i32::from(marker) << 24) | (0x69 << 16) | (0x69 << 8);
+                        for channel in 0..channels {
+                            let offset = channel * 4;
+                            frame[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+                        }
+                    } else {
+                        for channel in 0..channels {
+                            frame[channel * 4 + 3] = marker;
+                        }
+                    }
+                }
                 for channel in 0..channels {
                     let Some((encoded, width)) =
                         encode_pcm_sample(canonical_from_frame(*kind, &frame, channel), types[channel])
@@ -920,6 +941,8 @@ impl AsioStream {
             underruns: Arc::clone(&underruns),
             wake: Arc::clone(&wake),
             invalidated: Arc::clone(&invalidated),
+            dop_pad: source.dop,
+            dop_pad_phase: AtomicU8::new(0),
             use_output_ready,
         }));
         cleanup.state = state;
@@ -983,6 +1006,15 @@ impl AsioStream {
             }
         }
         Ok(())
+    }
+
+    /// 让 DoP 欠载兜底帧的 marker 相位与当前源帧位置对齐（在 ASIOStart 前调用）。
+    pub fn set_dop_phase(&self, frame: u64) {
+        if self.state.is_null() {
+            return;
+        }
+        let state = unsafe { &*self.state };
+        state.dop_pad_phase.store((frame % 2) as u8, Ordering::Release);
     }
 
     pub fn start(&mut self) -> Result<(), OutputError> {
@@ -1307,6 +1339,65 @@ mod tests {
         let name = "DSD 转码器 (DoP/Native)";
         let acp = driver_to_acp(name).expect("ACP conversion failed");
         assert_eq!(acp_to_string(acp.as_bytes()), name);
+    }
+
+    #[test]
+    fn dop_underrun_pads_legal_markers_and_alternates_phase() {
+        let channels = 2;
+        let capacity = 4;
+        let mut ch0 = vec![0u8; capacity * 4];
+        let mut ch1 = vec![0u8; capacity * 4];
+        let (producer, consumer) = RingBuffer::<Frame>::new(4);
+        let state = CallbackState {
+            consumer: UnsafeCell::new(consumer),
+            buffers: vec![
+                [ch0.as_mut_ptr() as *mut c_void, ch0.as_mut_ptr() as *mut c_void],
+                [ch1.as_mut_ptr() as *mut c_void, ch1.as_mut_ptr() as *mut c_void],
+            ],
+            capacity,
+            channels,
+            block: BlockFormat::Pcm {
+                kind: SampleKind::Integer { valid_bits: 24 },
+                types: vec![ASIOST_INT32_LSB; channels],
+                widths: vec![4; channels],
+            },
+            delivered: Arc::new(AtomicU64::new(0)),
+            underruns: Arc::new(AtomicU64::new(0)),
+            wake: Arc::new((Mutex::new(0u64), Condvar::new())),
+            invalidated: Arc::new(AtomicBool::new(false)),
+            dop_pad: true,
+            dop_pad_phase: AtomicU8::new(0),
+            use_output_ready: false,
+        };
+        // 空 ring：全部 4 帧补 DoP idle + 交替 marker。
+        assert!(fill_half(&state, 0));
+        for frame_index in 0..capacity {
+            let marker = MARKERS[frame_index % 2];
+            let word = (i32::from(marker) << 24) | (0x69 << 16) | (0x69 << 8);
+            for buf in [&ch0, &ch1] {
+                assert_eq!(
+                    i32::from_le_bytes(buf[frame_index * 4..frame_index * 4 + 4].try_into().unwrap()),
+                    word
+                );
+            }
+        }
+        // 从奇数相位起写 1 个源帧再欠载：marker 不得连续相同。
+        state.dop_pad_phase.store(1, Ordering::Release);
+        let mut producer = producer;
+        let mut src = [0u8; 8];
+        src[0..4].copy_from_slice(&0x0569_6900u32.to_le_bytes());
+        src[4..8].copy_from_slice(&0x0569_6900u32.to_le_bytes());
+        producer.push(src).unwrap();
+        assert!(fill_half(&state, 1));
+        let words: Vec<u32> = (0..capacity)
+            .map(|i| u32::from_le_bytes(ch0[i * 4..i * 4 + 4].try_into().unwrap()))
+            .collect();
+        assert_eq!(&words[0..4], &[
+            0xFA69_6900, // 源帧被归一化到偶数位置之后的奇数相位
+            0x0569_6900,
+            0xFA69_6900,
+            0x0569_6900,
+        ]);
     }
 }
 #[cfg(test)]
