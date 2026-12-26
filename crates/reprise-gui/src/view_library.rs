@@ -1109,7 +1109,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    fn select_loudness_reference(&mut self, _id: &str, key: &str) {
+    fn select_loudness_reference(&mut self, _cx: &mut Context<Self>, _id: &str, key: &str) {
         let Some((_, _, lufs)) = library::loudness::REFERENCE_PRESETS
             .iter()
             .find(|(preset, _, _)| *preset == key)

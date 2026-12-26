@@ -63,7 +63,6 @@ fn zh(key: &str) -> &'static str {
         "player_wasapi_auto" => "WASAPI（独占优先）",
         "player_asio" => "ASIO",
         "player_asio_panel" => "ASIO 控制面板",
-        "player_asio_panel_busy" => "ASIO 控制面板已打开…",
         "player_asio_unavailable" => "当前构建未启用 ASIO 后端（需 --features asio / 发布构建）",
         "player_asio_legal" => "ASIO 是 Steinberg Media Technologies GmbH 的商标及软件。",
         "player_shared_allowed" => "允许共享回退",
@@ -73,8 +72,8 @@ fn zh(key: &str) -> &'static str {
         "player_device_missing" => "请选择播放设备",
         "dsd_title" => "DSD 直通",
         "dsd_mode" => "模式",
-        "dsd_mode_dop" => "DoP 1.1（独占硬解，24-in-32）",
-        "dsd_mode_native" => "Native DSD（ASIO 2.2 直通，需 ASIO 与支持 DSD 的驱动）",
+        "dsd_mode_dop" => "DoP 1.1",
+        "dsd_mode_native" => "Native DSD (ASIO 2.2)",
         "dsd_fallback" => "DoP 失败策略",
         "dsd_fallback_error" => "报错，不回退共享、PCM 或重采样",
         "dsd_current" => "当前路径",
@@ -389,7 +388,6 @@ fn zh(key: &str) -> &'static str {
             "Apple 设备管理要求每次使用前重新验证身份（重启软件后不会复用登录态）。请输入 Apple ID 与密码登录后查看设备槽位；本次运行期间登录后可直接刷新/解绑。"
         }
         "devices_login_and_load" => "登录并加载设备",
-        "settings_save_hint" => "保存后写入 reprise.toml。",
         "update_group" => "关于",
         "update_idle" => "尚未检查更新",
         "update_check" => "检查更新",
@@ -426,7 +424,6 @@ fn en(key: &str) -> &'static str {
         "player_wasapi_auto" => "WASAPI (Exclusive preferred)",
         "player_asio" => "ASIO",
         "player_asio_panel" => "ASIO Control Panel",
-        "player_asio_panel_busy" => "ASIO control panel open…",
         "player_asio_unavailable" => "ASIO backend not built (requires --features asio / release build)",
         "player_asio_legal" => "ASIO is a trademark and software of Steinberg Media Technologies GmbH.",
         "player_shared_allowed" => "Allow shared fallback",
@@ -436,8 +433,8 @@ fn en(key: &str) -> &'static str {
         "player_device_missing" => "Select an output device",
         "dsd_title" => "DSD Direct",
         "dsd_mode" => "Mode",
-        "dsd_mode_dop" => "DoP 1.1 (exclusive direct, 24-in-32)",
-        "dsd_mode_native" => "Native DSD (ASIO 2.2 direct, ASIO + DSD driver)",
+        "dsd_mode_dop" => "DoP 1.1",
+        "dsd_mode_native" => "Native DSD (ASIO 2.2)",
         "dsd_fallback" => "DoP failure policy",
         "dsd_fallback_error" => "Error, no shared/PCM fallback or resampling",
         "dsd_current" => "Current path",
@@ -768,7 +765,6 @@ fn en(key: &str) -> &'static str {
             "Apple device management requires a fresh authentication before each use (login state is not reused after an app restart). Enter your Apple ID and password to load device slots; after signing in once, refresh/unbind work for this session."
         }
         "devices_login_and_load" => "Sign in and load devices",
-        "settings_save_hint" => "Save to write changes to reprise.toml.",
         "update_group" => "About",
         "update_idle" => "No update check yet",
         "update_check" => "Check for updates",

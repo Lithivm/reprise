@@ -229,7 +229,6 @@ impl RepriseApp {
     fn adjust_lyrics_offset(&mut self, delta: i64, cx: &mut Context<Self>) {
         self.settings.lyrics_offset_ms =
             (self.settings.lyrics_offset_ms + delta).clamp(-5000, 5000);
-        self.editing.lyrics_offset_ms = self.settings.lyrics_offset_ms;
         let _ = self.settings.save(Path::new(CONFIG_PATH));
         cx.notify();
     }
@@ -1310,13 +1309,6 @@ impl RepriseApp {
     }
 
     fn save_playback_settings(&mut self) {
-        self.editing.playback_endpoint_id = self.settings.playback_endpoint_id.clone();
-        self.editing.playback_endpoint_name = self.settings.playback_endpoint_name.clone();
-        self.editing.playback_output = self.settings.playback_output;
-        self.editing.playback_volume = self.settings.playback_volume;
-        self.editing.playback_shuffle = self.settings.playback_shuffle;
-        self.editing.playback_repeat = self.settings.playback_repeat;
-        self.editing.dsd_mode = self.settings.dsd_mode.clone();
         self.player.error = self
             .settings
             .save(Path::new(CONFIG_PATH))
@@ -2085,7 +2077,7 @@ impl RepriseApp {
                 "playback-output",
                 &current,
                 options,
-                |this, _, key| {
+                |this, _, _, key| {
                     let Some((mode, endpoint_id)) = key.split_once(':') else {
                         return;
                     };
@@ -2168,12 +2160,8 @@ impl RepriseApp {
                     .when_some(driver, |row, _driver| {
                         row.child(widgets::text_button(
                             "settings-asio-panel",
-                            Some("settings-gear"),
-                            self.t(if busy {
-                                "player_asio_panel_busy"
-                            } else {
-                                "player_asio_panel"
-                            }),
+                            Some("cog-6-tooth"),
+                            self.t("player_asio_panel"),
                             palette,
                             widgets::ButtonKind::Secondary,
                             busy,
@@ -2193,8 +2181,12 @@ impl RepriseApp {
                         None,
                         self.t("dsd_mode_dop"),
                         palette,
-                        widgets::ButtonKind::Secondary,
-                        self.settings.dsd_mode == "dop",
+                        if self.settings.dsd_mode == "dop" {
+                            widgets::ButtonKind::Primary
+                        } else {
+                            widgets::ButtonKind::Secondary
+                        },
+                        false,
                         cx,
                         |this, _, cx| {
                             this.set_dsd_mode("dop");
@@ -2206,8 +2198,12 @@ impl RepriseApp {
                         None,
                         self.t("dsd_mode_native"),
                         palette,
-                        widgets::ButtonKind::Secondary,
-                        !ASIO_AVAILABLE || self.settings.dsd_mode == "native",
+                        if self.settings.dsd_mode == "native" {
+                            widgets::ButtonKind::Primary
+                        } else {
+                            widgets::ButtonKind::Secondary
+                        },
+                        !ASIO_AVAILABLE,
                         cx,
                         |this, _, cx| {
                             this.set_dsd_mode("native");
@@ -2251,18 +2247,23 @@ impl RepriseApp {
             })
         });
         let dsd = match current {
-            Some(path) => dsd
-                .child(
-                    div()
-                        .text_sm()
-                        .child(format!("{}: {}", self.t("dsd_current"), path)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(self.t("dsd_direct_path")),
-                ),
+            Some(path) => dsd.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("{}: {}", self.t("dsd_current"), path)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child(self.t("dsd_direct_path")),
+                    ),
+            ),
             None => dsd.child(
                 div()
                     .text_sm()
@@ -2278,7 +2279,7 @@ impl RepriseApp {
             div()
                 .flex()
                 .w_full()
-                .items_end()
+                .items_center()
                 .justify_between()
                 .gap_3()
                 .child(
@@ -2287,7 +2288,7 @@ impl RepriseApp {
                         .text_color(rgb(palette.muted))
                         .child(self.t("player_asio_legal")),
                 )
-                .child(crate::branding::asio_logo(100.0)),
+                .child(crate::branding::asio_logo(28.0)),
         );
         panel.child(dsd)
     }

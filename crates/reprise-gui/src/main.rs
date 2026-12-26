@@ -379,16 +379,11 @@ pub struct RepriseApp {
     pub events_tx: Sender<UiEvent>,
     pub logs_rx: Receiver<reprise_net::log::LogRecord>,
     pub settings: Settings,
-    pub editing: Settings,
-    /// 设置保存结果（Some(true)=已保存 / Some(false)=失败），用于界面反馈。
-    pub settings_saved: Option<bool>,
-    /// 设置保存失败的具体错误（供显示与复制）。
-    pub settings_save_error: Option<String>,
     /// 最近一次点击「复制错误」的按钮 key（用于按钮显示「已复制」反馈）。
     pub copied_error: Option<String>,
     /// 原生目录选择器打开中（保持动画帧以轮询结果）。
     pub picking_dir: bool,
-    /// 设置页字符串字段的编辑实体（保存时读回 editing）。
+    /// 设置页字符串字段的编辑实体（内容变更即写盘生效）。
     pub edit_out: Entity<TextInput>,
     pub edit_proxy: Entity<TextInput>,
     /// 日志缓冲（ring，最多 500 行）。
@@ -478,9 +473,6 @@ impl RepriseApp {
             events_tx: tx,
             logs_rx: log_rx,
             settings: settings.clone(),
-            editing: settings.clone(),
-            settings_saved: None,
-            settings_save_error: None,
             copied_error: None,
             picking_dir: false,
             edit_out: cx.new(|cx| {
@@ -545,13 +537,17 @@ impl RepriseApp {
                 manual: false,
             });
         });
-        for field in [
-            &app.edit_out,
-            &app.edit_proxy,
-            &app.log_query,
-            &app.library.query,
-        ] {
+        for field in [&app.log_query, &app.library.query] {
             cx.observe(field, |_, _, cx| cx.notify()).detach();
+        }
+        for field in [&app.edit_out, &app.edit_proxy] {
+            cx.observe(field, |this, field, cx| {
+                if field.read(cx).is_composing() {
+                    return;
+                }
+                this.apply_settings(cx);
+            })
+            .detach();
         }
         cx.observe_window_appearance(window, |this, window, cx| {
             this.appearance = window.appearance();
@@ -728,9 +724,7 @@ impl RepriseApp {
         }
         .into();
         self.settings.search_sources = settings.search_sources;
-        self.editing.search_sources = settings.search_sources;
         self.settings.search_filter = settings.search_filter.clone();
-        self.editing.search_filter = settings.search_filter.clone();
         if let Err(error) = settings.save_search_state(Path::new(CONFIG_PATH)) {
             eprintln!("搜索筛选保存失败：{error}");
         }
@@ -1174,7 +1168,6 @@ impl RepriseApp {
             UiEvent::OutDirPicked(path) => {
                 self.picking_dir = false;
                 if let Some(path) = path {
-                    self.editing.out_dir = path.clone();
                     self.edit_out.update(cx, |t, _| t.set_content(&path));
                 }
             }

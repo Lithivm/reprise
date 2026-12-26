@@ -17,7 +17,7 @@ pub struct Dropdown {
     bounds: gpui::Bounds<Pixels>,
     options: Vec<(String, String)>,
     current: String,
-    select: fn(&mut RepriseApp, &str, &str),
+    select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
 }
 
 pub fn dropdown(
@@ -26,7 +26,7 @@ pub fn dropdown(
     id: &'static str,
     current: &str,
     options: Vec<(&'static str, String)>,
-    select: fn(&mut RepriseApp, &str, &str),
+    select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
 ) -> Stateful<Div> {
     dropdown_owned(
         cx,
@@ -47,7 +47,7 @@ pub fn dropdown_owned(
     id: &'static str,
     current: &str,
     options: Vec<(String, String)>,
-    select: fn(&mut RepriseApp, &str, &str),
+    select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
 ) -> Stateful<Div> {
     let display = options
         .iter()
@@ -129,7 +129,7 @@ impl RepriseApp {
                         el.child(icon("check", pal.accent_text, 13.0))
                     });
                 click(row, cx, move |this, window, cx| {
-                    select(this, id, &key);
+                    select(this, cx, id, &key);
                     this.close_dropdown(window, cx);
                 })
             });
@@ -591,7 +591,7 @@ pub fn chain_editor<T: 'static>(
     owner: &'static str,
     chain: &[String],
     t_hint: &'static str,
-    on_edit: impl Fn(&mut T, ChainEdit) + Clone + 'static,
+    on_edit: impl Fn(&mut T, &mut Context<T>, ChainEdit) + Clone + 'static,
 ) -> Div {
     let mut caps = div().flex().flex_row().gap_1().items_center().flex_wrap();
     for (i, q) in chain.iter().enumerate() {
@@ -608,7 +608,7 @@ pub fn chain_editor<T: 'static>(
             el.interactivity().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                    on_edit(this, ChainEdit::Remove(i));
+                    on_edit(this, cx, ChainEdit::Remove(i));
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -649,7 +649,7 @@ pub fn chain_editor<T: 'static>(
             })
             .on_drop(cx.listener(move |this, info: &ChainDrag, _, cx| {
                 if info.owner == owner && info.from != i {
-                    drop_edit(this, ChainEdit::Move(info.from, i));
+                    drop_edit(this, cx, ChainEdit::Move(info.from, i));
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -668,7 +668,7 @@ pub fn chain_editor<T: 'static>(
         el.interactivity().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                on_edit(this, ChainEdit::Add);
+                on_edit(this, cx, ChainEdit::Add);
                 cx.stop_propagation();
                 cx.notify();
             }),

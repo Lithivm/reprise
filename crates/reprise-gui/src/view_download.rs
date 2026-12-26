@@ -710,7 +710,7 @@ impl RepriseApp {
             } else {
                 "chain_hint"
             }),
-            |this: &mut Self, edit| {
+            |this: &mut Self, _cx, edit| {
                 if let Some(modal) = this.modal.as_mut() {
                     widgets::apply_chain_edit(
                         &mut modal.chain,
@@ -812,7 +812,7 @@ impl RepriseApp {
                 "modal-concurrency",
                 &modal.concurrency.to_string(),
                 options,
-                |this, _, value| {
+                |this, _, _, value| {
                     if let (Some(modal), Ok(value)) = (this.modal.as_mut(), value.parse()) {
                         modal.concurrency = value;
                     }
@@ -1129,7 +1129,7 @@ impl RepriseApp {
             } else {
                 "chain_hint"
             }),
-            |this: &mut Self, edit| {
+            |this: &mut Self, _cx, edit| {
                 if let Some(modal) = this.modal.as_mut() {
                     widgets::apply_chain_edit(
                         &mut modal.chain,
@@ -1156,7 +1156,7 @@ impl RepriseApp {
                 "album-concurrency",
                 &modal.concurrency.to_string(),
                 options,
-                |this, _, value| {
+                |this, _, _, value| {
                     if let (Some(modal), Ok(value)) = (this.modal.as_mut(), value.parse()) {
                         modal.concurrency = value;
                     }

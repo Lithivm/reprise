@@ -1,9 +1,9 @@
-//! 设置页：草稿（`editing`）表单，保存写回同一份 `reprise.toml`（合并保留 CLI 键）。
+//! 设置页：点击即写回同一份 `reprise.toml`（合并保留 CLI 键）并立即生效。
 //! 主题/语言/并发/输出目录/每供应商质量链/cover/lyrics/代理。
 
 use std::path::Path;
 
-use gpui::{ClipboardItem, Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
 use crate::i18n::Lang;
@@ -15,25 +15,25 @@ use reprise_runtime::sources::Source;
 impl RepriseApp {
     pub fn view_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        let theme = self.editing.theme.clone();
-        let family = self.editing.theme_family.clone();
+        let theme = self.settings.theme.clone();
+        let family = self.settings.theme_family.clone();
         let modes: &[&str] = if family == "ayu" {
             &["dark", "light", "mirage", "system"]
         } else {
             &["dark", "light", "system"]
         };
-        let segments = self.editing.concurrency.to_string();
-        let tracks = self.editing.song_concurrency.to_string();
+        let segments = self.settings.concurrency.to_string();
+        let tracks = self.settings.song_concurrency.to_string();
         let qobuz = self
-            .editing
+            .settings
             .chain_qobuz
             .first()
             .cloned()
             .unwrap_or_else(|| "best".into());
-        let netease_source = self.editing.netease_source.clone();
-        let rg_mode = self.editing.replaygain_mode.clone();
-        let rg_preamp = format!("{}", self.editing.replaygain_preamp_db.round() as i32);
-        let selected_language = self.editing.language.unwrap_or_else(Lang::from_system);
+        let netease_source = self.settings.netease_source.clone();
+        let rg_mode = self.settings.replaygain_mode.clone();
+        let rg_preamp = format!("{}", self.settings.replaygain_preamp_db.round() as i32);
+        let selected_language = self.settings.language.unwrap_or_else(Lang::from_system);
         let mut language_switch = div()
             .flex()
             .rounded_full()
@@ -56,7 +56,9 @@ impl RepriseApp {
                     .child(label),
                 cx,
                 move |this, _, cx| {
-                    this.editing.language = Some(language);
+                    this.settings.language = Some(language);
+                    this.apply_settings(cx);
+                    this.refresh_input_styles(cx);
                     cx.notify();
                 },
             ));
@@ -136,9 +138,9 @@ impl RepriseApp {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(self.toggle(cx, 0, self.t("embed_cover"), self.editing.embed_cover))
-                    .child(self.toggle(cx, 1, self.t("fetch_lyrics"), self.editing.fetch_lyrics))
-                    .child(self.toggle(cx, 2, self.t("overwrite"), self.editing.overwrite)),
+                    .child(self.toggle(cx, 0, self.t("embed_cover"), self.settings.embed_cover))
+                    .child(self.toggle(cx, 1, self.t("fetch_lyrics"), self.settings.fetch_lyrics))
+                    .child(self.toggle(cx, 2, self.t("overwrite"), self.settings.overwrite)),
             );
         let transfer = self
             .settings_group("transfer_group", "transfer_hint")
@@ -213,7 +215,7 @@ impl RepriseApp {
                     cx,
                     3,
                     self.t("replaygain_prevent_clipping"),
-                    self.editing.replaygain_prevent_clipping,
+                    self.settings.replaygain_prevent_clipping,
                 )),
             );
         let devices = self
@@ -221,73 +223,6 @@ impl RepriseApp {
             .child(self.apple_devices_body(cx));
         let update = self.update_body(cx);
 
-        let save = widgets::icon_button(
-            "settings-save",
-            "check",
-            self.t("save"),
-            pal,
-            true,
-            false,
-            cx,
-            |this, _, cx| this.save_settings(cx),
-        );
-        let (status, color) = match self.settings_saved {
-            Some(true) if self.settings_draft(cx) == self.settings => {
-                (self.t("saved").to_owned(), pal.ok)
-            }
-            Some(false) => (
-                match self.settings_save_error.as_deref() {
-                    Some(error) if !error.is_empty() => {
-                        format!("{}: {error}", self.t("save_failed"))
-                    }
-                    _ => self.t("save_failed").to_owned(),
-                },
-                pal.danger,
-            ),
-            _ => (self.t("settings_save_hint").to_owned(), pal.muted),
-        };
-        let mut status_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(px(4.0))
-            .text_sm()
-            .text_color(rgb(color))
-            .child(status);
-        if self.settings_saved == Some(false) {
-            let key = "settings-save-error";
-            let copied = self.copied_error.as_deref() == Some(key);
-            let label = if copied {
-                self.t("error_copied")
-            } else {
-                self.t("copy_error")
-            };
-            let copy_text = self
-                .settings_save_error
-                .clone()
-                .unwrap_or_else(|| self.t("save_failed").to_owned());
-            status_row = status_row.child(widgets::chip(
-                "settings-save-error-copy",
-                label,
-                false,
-                pal,
-                cx,
-                move |this, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                    this.copied_error = Some("settings-save-error".to_owned());
-                    cx.notify();
-                },
-            ));
-        }
-        let footer = widgets::panel(pal)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .p(px(10.0))
-            .flex_shrink_0()
-            .child(status_row)
-            .child(save);
         #[cfg(windows)]
         let playback = Some(self.view_playback_settings(cx));
         #[cfg(not(windows))]
@@ -316,7 +251,6 @@ impl RepriseApp {
                         .child(update),
                 ),
             )
-            .child(footer)
     }
 
     fn settings_group(&self, label: &str, hint: &str) -> gpui::Div {
@@ -345,35 +279,19 @@ impl RepriseApp {
             )
     }
 
-    fn settings_draft(&self, cx: &Context<Self>) -> crate::settings::Settings {
-        let mut draft = self.editing.clone();
-        draft.out_dir = self.edit_out.read(cx).content();
-        draft.proxy = self.edit_proxy.read(cx).content();
-        draft
-    }
-
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        self.editing = self.settings_draft(cx);
-        let resolved = resolve_out_dir(&self.editing.out_dir);
-        if resolved != self.editing.out_dir {
-            self.editing.out_dir = resolved.clone();
+    /// 设置变更后立即写盘生效；输入框内容随取随存，无草稿/保存按钮。
+    pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.out_dir = self.edit_out.read(cx).content();
+        self.settings.proxy = self.edit_proxy.read(cx).content();
+        let resolved = resolve_out_dir(&self.settings.out_dir);
+        if resolved != self.settings.out_dir {
+            self.settings.out_dir = resolved.clone();
             self.edit_out.update(cx, |t, _| t.set_content(&resolved));
         }
-        match self.editing.save(std::path::Path::new(CONFIG_PATH)) {
-            Ok(()) => {
-                self.settings_save_error = None;
-                self.settings_saved = Some(true);
-                self.settings = self.editing.clone();
-                self.refresh_input_styles(cx);
-                self.toast_success(self.t("saved"));
-            }
-            Err(error) => {
-                let message = error.to_string();
-                self.toast_error(self.t("save_failed"), message.clone());
-                self.settings_save_error = Some(message);
-                self.settings_saved = Some(false);
-            }
+        if let Err(error) = self.settings.save(std::path::Path::new(CONFIG_PATH)) {
+            self.toast_error(self.t("save_failed"), error.to_string());
         }
+        cx.notify();
     }
 
     /// 原生 Windows 文件夹选择器（后台线程，结果经 UiEvent 回 UI）。
@@ -501,9 +419,9 @@ impl RepriseApp {
         let heading = widgets::source_name(self, source);
         let hint = self.t("chain_hint");
         let chain = match which {
-            0 => self.editing.chain_apple.clone(),
-            1 => self.editing.chain_qobuz.clone(),
-            _ => self.editing.chain_netease.clone(),
+            0 => self.settings.chain_apple.clone(),
+            1 => self.settings.chain_qobuz.clone(),
+            _ => self.settings.chain_netease.clone(),
         };
         let owner = match which {
             0 => "settings-chain-0",
@@ -516,14 +434,15 @@ impl RepriseApp {
             owner,
             &chain,
             hint,
-            move |this, edit: ChainEdit| {
+            move |this, cx, edit: ChainEdit| {
                 let chain = match which {
-                    0 => &mut this.editing.chain_apple,
-                    1 => &mut this.editing.chain_qobuz,
-                    _ => &mut this.editing.chain_netease,
+                    0 => &mut this.settings.chain_apple,
+                    1 => &mut this.settings.chain_qobuz,
+                    _ => &mut this.settings.chain_netease,
                 };
                 let opts = sources_capsules(source);
                 widgets::apply_chain_edit(chain, edit, &opts);
+                this.apply_settings(cx);
             },
         );
         div()
@@ -553,37 +472,45 @@ impl RepriseApp {
             on,
             pal,
             cx,
-            move |this, _, _| match which {
-                0 => this.editing.embed_cover = !this.editing.embed_cover,
-                1 => this.editing.fetch_lyrics = !this.editing.fetch_lyrics,
-                2 => this.editing.overwrite = !this.editing.overwrite,
-                _ => {
-                    this.editing.replaygain_prevent_clipping =
-                        !this.editing.replaygain_prevent_clipping
+            move |this, _, cx| {
+                match which {
+                    0 => this.settings.embed_cover = !this.settings.embed_cover,
+                    1 => this.settings.fetch_lyrics = !this.settings.fetch_lyrics,
+                    2 => this.settings.overwrite = !this.settings.overwrite,
+                    _ => {
+                        this.settings.replaygain_prevent_clipping =
+                            !this.settings.replaygain_prevent_clipping
+                    }
                 }
+                this.apply_settings(cx);
             },
         )
     }
 }
 
-fn apply_dropdown(this: &mut RepriseApp, id: &str, opt: &str) {
+fn apply_dropdown(this: &mut RepriseApp, cx: &mut Context<RepriseApp>, id: &str, opt: &str) {
+    let theme_changed = matches!(id, "set_theme" | "set_theme_family");
     match id {
         "set_theme_family" => {
-            this.editing.theme_family = opt.to_owned();
-            if opt != "ayu" && this.editing.theme == "mirage" {
-                this.editing.theme = "dark".into();
+            this.settings.theme_family = opt.to_owned();
+            if opt != "ayu" && this.settings.theme == "mirage" {
+                this.settings.theme = "dark".into();
             }
         }
-        "set_theme" => this.editing.theme = opt.to_owned(),
-        "set_conc" => this.editing.concurrency = opt.parse().unwrap_or(4),
-        "set_song_conc" => this.editing.song_concurrency = opt.parse().unwrap_or(4),
-        "set_qobuz_quality" => this.editing.chain_qobuz = vec![opt.to_owned()],
-        "set_netease_source" => this.editing.netease_source = opt.to_owned(),
-        "set_replaygain_mode" => this.editing.replaygain_mode = opt.to_owned(),
+        "set_theme" => this.settings.theme = opt.to_owned(),
+        "set_conc" => this.settings.concurrency = opt.parse().unwrap_or(4),
+        "set_song_conc" => this.settings.song_concurrency = opt.parse().unwrap_or(4),
+        "set_qobuz_quality" => this.settings.chain_qobuz = vec![opt.to_owned()],
+        "set_netease_source" => this.settings.netease_source = opt.to_owned(),
+        "set_replaygain_mode" => this.settings.replaygain_mode = opt.to_owned(),
         "set_replaygain_preamp" => {
-            this.editing.replaygain_preamp_db = opt.parse().unwrap_or(0.0);
+            this.settings.replaygain_preamp_db = opt.parse().unwrap_or(0.0);
         }
         _ => {}
+    }
+    this.apply_settings(cx);
+    if theme_changed {
+        this.refresh_input_styles(cx);
     }
 }
 

@@ -577,7 +577,6 @@ impl RepriseApp {
             ResolveSource::GdStudio => "gd",
         };
         self.settings.netease_source = setting.to_owned();
-        self.editing.netease_source = setting.to_owned();
         if let Err(error) = self.settings.save(Path::new(CONFIG_PATH)) {
             eprintln!("netease source save failed: {error}");
         }
