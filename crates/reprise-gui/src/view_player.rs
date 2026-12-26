@@ -37,7 +37,7 @@ const FS_BASE_HEIGHT: f32 = 1080.0;
 const FS_COVER_MAX: f32 = 552.0;
 const FS_BG_FADE_SECS: f32 = 0.9;
 
-pub(crate) struct FullscreenCoverVisual {
+pub struct FullscreenCoverVisual {
     palette: CoverPalette,
     fields: [Arc<RenderImage>; 2],
 }

@@ -645,7 +645,8 @@ impl Drop for Cleanup {
 }
 
 pub struct AsioStream {
-    callbacks: Box<AsiOCallbacks>,
+    // 仅用于保持 ASIO 回调结构体存活（驱动持有其指针），不直接读取。
+    _callbacks: Box<AsiOCallbacks>,
     path: OutputPath,
     capacity: usize,
     block_align: usize,
@@ -893,7 +894,7 @@ impl AsioStream {
         ACTIVE.store(state, Ordering::Release);
 
         let stream = Self {
-            callbacks: cleanup.callbacks.take().expect("ASIO callbacks"),
+            _callbacks: cleanup.callbacks.take().expect("ASIO callbacks"),
             path,
             capacity,
             block_align,
