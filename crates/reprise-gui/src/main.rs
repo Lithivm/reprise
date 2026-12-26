@@ -2112,7 +2112,11 @@ impl Render for RepriseApp {
 
         let content = match self.tab {
             Tab::Library => {
-                self.view_library(f32::from(window.viewport_size().height), cx)
+                self.view_library(
+                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().height),
+                    cx,
+                )
             }
             Tab::Download => {
                 self.view_download(f32::from(window.viewport_size().width) - 232.0, cx)

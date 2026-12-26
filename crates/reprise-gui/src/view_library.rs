@@ -398,6 +398,16 @@ fn album_menu_item(
 }
 
 impl RepriseApp {
+    /// 专辑卡片宽度：按内容区宽度自适应，默认窗口 ≥5 列，宽屏封面变大并保持 ≥6 列。
+    /// 内容区 = 视口宽 - 侧栏 232 - 页面左右边距 48。
+    fn album_card_width(viewport_width: f32) -> f32 {
+        const GAP: f32 = 16.0;
+        const MIN: f32 = 168.0;
+        const MAX: f32 = 340.0;
+        let content = (viewport_width - 232.0 - 48.0).max(MIN * 5.0 + GAP * 4.0);
+        ((content - GAP * 5.0) / 6.0).clamp(MIN, MAX)
+    }
+
     /// 从索引重新加载专辑墙/根目录/统计（不重扫文件）。
     pub fn library_reload(&mut self, _cx: &mut Context<Self>) {
         let Some(db) = open_library_db() else {
@@ -2283,7 +2293,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    pub fn view_library(&mut self, viewport_height: f32, cx: &mut Context<Self>) -> Div {
+    pub fn view_library(&mut self, viewport_width: f32, viewport_height: f32, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
         if self.library.selected_album.is_some() {
@@ -2481,6 +2491,7 @@ impl RepriseApp {
             .map(|results| results.tracks.clone())
             .unwrap_or_default();
 
+        let card_width = Self::album_card_width(viewport_width);
         let content = if needle.is_empty() {
             if albums.is_empty() {
                 widgets::empty(
@@ -2493,7 +2504,7 @@ impl RepriseApp {
             } else {
                 let mut grid = div().flex().flex_wrap().gap_4().content_start();
                 for (index, album) in albums.into_iter().enumerate() {
-                    grid = grid.child(self.render_album_card(index, album, cx));
+                    grid = grid.child(self.render_album_card(index, album, card_width, cx));
                 }
                 grid.into_any_element()
             }
@@ -2510,7 +2521,7 @@ impl RepriseApp {
                 let label = self.t("lib_search_albums");
                 let mut grid = div().flex().flex_wrap().gap_4().content_start();
                 for (index, album) in albums.into_iter().enumerate() {
-                    grid = grid.child(self.render_album_card(index, album, cx));
+                    grid = grid.child(self.render_album_card(index, album, card_width, cx));
                 }
                 results_stack = results_stack.child(
                     div()
@@ -2645,9 +2656,11 @@ impl RepriseApp {
         &mut self,
         index: usize,
         album: AlbumSummary,
+        card_width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
+        let scale = card_width / 168.0;
         let title = if album.title.trim().is_empty() {
             self.t("lib_album_unknown").to_owned()
         } else {
@@ -2655,11 +2668,11 @@ impl RepriseApp {
         };
         let cover = match self.library_cover(album.cover_path.as_deref()) {
             Some(image) => img(image)
-                .size(px(168.0))
+                .size(px(card_width))
                 .rounded_lg()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
-            None => widgets::cover(pal, "musical-note", 168.0).into_any_element(),
+            None => widgets::cover(pal, "musical-note", card_width).into_any_element(),
         };
         let key = album.key.clone();
         let meta = if album.album_artist.trim().is_empty() {
@@ -2678,20 +2691,20 @@ impl RepriseApp {
             .relative()
             .flex()
             .flex_col()
-            .gap_2()
-            .w(px(168.0))
+            .gap(px(8.0 * scale))
+            .w(px(card_width))
             .cursor_pointer()
             .child(cover)
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(14.0 * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(12.0 * scale))
                     .text_color(rgb(pal.muted))
                     .truncate()
                     .child(meta),
@@ -2702,7 +2715,7 @@ impl RepriseApp {
             let left = widgets::click(
                 div()
                     .id(("lib-move-left", index))
-                    .size(px(24.0))
+                    .size(px(24.0 * scale))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(pal.border))
@@ -2712,14 +2725,14 @@ impl RepriseApp {
                     .justify_center()
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(pal.card_hover)))
-                    .child(crate::icons::icon("chevron-left", pal.fg, 13.0)),
+                    .child(crate::icons::icon("chevron-left", pal.fg, 13.0 * scale)),
                 cx,
                 move |this, _, cx| this.move_album(&key_left, -1, cx),
             );
             let right = widgets::click(
                 div()
                     .id(("lib-move-right", index))
-                    .size(px(24.0))
+                    .size(px(24.0 * scale))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(pal.border))
@@ -2729,7 +2742,7 @@ impl RepriseApp {
                     .justify_center()
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(pal.card_hover)))
-                    .child(crate::icons::icon("chevron-right", pal.fg, 13.0)),
+                    .child(crate::icons::icon("chevron-right", pal.fg, 13.0 * scale)),
                 cx,
                 move |this, _, cx| this.move_album(&key_right, 1, cx),
             );
@@ -3523,5 +3536,23 @@ impl RepriseApp {
             .child(cover)
             .child(meta)
             .child(edit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_card_width_scales_with_viewport() {
+        // 默认窗口保持原先的 168px（一行 5 张）
+        assert_eq!(RepriseApp::album_card_width(1280.0), 168.0);
+        // 1080p 最大化：封面变大，一行 6 张
+        let card = RepriseApp::album_card_width(1920.0);
+        let content = 1920.0 - 232.0 - 48.0;
+        assert!(card > 240.0 && card <= 340.0);
+        assert_eq!(((content + 16.0) / (card + 16.0)).floor() as usize, 6);
+        // 4K 100%：维持上限，列数增加但封面不再缩小
+        assert_eq!(RepriseApp::album_card_width(3840.0), 340.0);
     }
 }
