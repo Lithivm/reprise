@@ -2143,6 +2143,7 @@ impl RepriseApp {
         let busy = self.player.asio_panel.is_some();
         let dsd = widgets::panel(palette)
             .flex()
+            .relative()
             .flex_col()
             .gap_2()
             .p(px(16.0))
@@ -2282,15 +2283,22 @@ impl RepriseApp {
                 .items_center()
                 .justify_between()
                 .gap_3()
+                .pr(px(118.0))
                 .child(
                     div()
                         .text_sm()
                         .text_color(rgb(palette.muted))
                         .child(self.t("player_asio_legal")),
-                )
-                .child(crate::branding::asio_logo(100.0)),
+                ),
         );
-        panel.child(dsd)
+        // 100px logo 绝对定位到 DSD 卡片右下角，不参与底部文案行的高度计算。
+        panel.child(dsd.child(
+            div()
+                .absolute()
+                .bottom(px(8.0))
+                .right(px(12.0))
+                .child(crate::branding::asio_logo(100.0)),
+        ))
     }
 }
 
