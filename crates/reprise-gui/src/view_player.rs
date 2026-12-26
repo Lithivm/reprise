@@ -749,7 +749,7 @@ impl RepriseApp {
                 .h(px(30.0 * ui)),
             );
         let transport = div()
-            .w_full()
+            .w(px(if compact { inner_width } else { cover_size }))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -788,6 +788,7 @@ impl RepriseApp {
         let metadata = div()
             .min_w_0()
             .w_full()
+            .when(!compact, |el| el.w(px(cover_size)))
             .flex()
             .flex_col()
             .justify_center()
@@ -820,7 +821,7 @@ impl RepriseApp {
         let right_width = if compact {
             inner_width
         } else {
-            inner_width - cover_size - column_gap
+            inner_width - left_width - column_gap
         };
         let max_chars = (right_width / (18.0 * ui)).clamp(10.0, 80.0) as usize;
         let bottom_text = if lyrics_opt.is_some() {
@@ -1144,7 +1145,7 @@ impl RepriseApp {
                 .child(transport)
         } else {
             let info = div()
-                .w(px(cover_size))
+                .w(px(if has_side_content { left_width } else { cover_size }))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
@@ -2654,6 +2655,17 @@ fn shape_lyric_text(
         .shape_line(text, px(size), std::slice::from_ref(&run), None)
 }
 
+/// 将扫亮边缘拆成多层前缀裁剪，逼近真实渐变（GPUI 无渐变遮罩）。
+/// 第 k 层覆盖到 `edge - feather + feather*k/N`，alpha 取 255/k，
+/// 重叠合成后残留不透明度恰好为 `(k-1)/N`，即从右到左线性变亮。
+fn sweep_prefixes(edge: f32, feather: f32) -> impl Iterator<Item = (u32, f32)> {
+    const STEPS: u32 = 10;
+    (1..=STEPS).map(move |k| {
+        let boundary = edge - feather + feather * (k as f32 / STEPS as f32);
+        (0xffffff00 | (255 / k), boundary)
+    })
+}
+
 fn lyrics_canvas(
     lyrics: Lyrics,
     rows: Vec<LyricVisualRow>,
@@ -2994,9 +3006,9 @@ fn lyrics_canvas(
                                 paint_word(window, cx, item.base_color, None);
                                 let edge = progress * w;
                                 let feather = (w * 0.35).clamp(4.0 * scale, 18.0 * scale);
-                                paint_word(window, cx, 0xffffff60, Some(edge));
-                                paint_word(window, cx, 0xffffffb0, Some(edge - feather * 0.5));
-                                paint_word(window, cx, 0xffffffff, Some(edge - feather));
+                                for (color, boundary) in sweep_prefixes(edge, feather) {
+                                    paint_word(window, cx, color, Some(boundary));
+                                }
                             }
                         }
                         cursor += w;
@@ -3060,9 +3072,9 @@ fn lyrics_canvas(
                         if let Some(sweep_x) = item.sweep_x {
                             let edge = (text_left + sweep_x).max(0.0);
                             let feather = 20.0_f32 * scale;
-                            paint_layout(window, cx, 0xffffff60, Some(edge));
-                            paint_layout(window, cx, 0xffffffb0, Some(edge - feather * 0.5));
-                            paint_layout(window, cx, 0xffffffff, Some(edge - feather));
+                            for (color, boundary) in sweep_prefixes(edge, feather) {
+                                paint_layout(window, cx, color, Some(boundary));
+                            }
                         }
                     }
                 }
