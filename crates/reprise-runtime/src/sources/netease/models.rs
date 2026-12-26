@@ -60,8 +60,8 @@ impl Level {
             Level::Lossless => "Lossless",
             Level::Hires => "Hi-Res",
             Level::Jyeffect => "高清环绕声",
-            Level::Sky => "Immersive",
-            Level::Jymaster => "Master",
+            Level::Sky => "沉浸环绕声",
+            Level::Jymaster => "超清母带",
         }
     }
 

@@ -10,7 +10,7 @@ use gpui::{
 use crate::RepriseApp;
 use crate::icons::icon;
 use crate::theme::Palette;
-use crate::view_download::quality_label;
+use crate::i18n::{Lang, quality_label};
 
 pub struct Dropdown {
     id: &'static str,
@@ -591,6 +591,7 @@ pub fn chain_editor<T: 'static>(
     owner: &'static str,
     chain: &[String],
     t_hint: &'static str,
+    lang: Lang,
     on_edit: impl Fn(&mut T, &mut Context<T>, ChainEdit) + Clone + 'static,
 ) -> Div {
     let mut caps = div().flex().flex_row().gap_1().items_center().flex_wrap();
@@ -618,7 +619,7 @@ pub fn chain_editor<T: 'static>(
         let drag = ChainDrag {
             owner,
             from: i,
-            label: quality_label(q).into(),
+            label: quality_label(lang, q).into(),
             bg: pal.card_hover,
             fg: pal.fg,
         };
@@ -637,7 +638,7 @@ pub fn chain_editor<T: 'static>(
             .text_color(rgb(pal.fg))
             .text_sm()
             .cursor_move()
-            .child(SharedString::from(quality_label(q)))
+            .child(SharedString::from(quality_label(lang, q)))
             .child(remove)
             .on_drag(drag, move |info: &ChainDrag, position, _, cx| {
                 cx.new(|_| ChainGhost {

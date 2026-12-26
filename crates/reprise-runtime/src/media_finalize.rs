@@ -251,7 +251,10 @@ pub fn is_alac_quality(quality: &str, variant: Option<&Variant>) -> bool {
         return variant.is_alac();
     }
     let normalized = quality.trim().to_lowercase();
-    normalized == "alac" || normalized == "hi-res" || normalized.contains("alac")
+    normalized == "alac"
+        || normalized == "hi-res"
+        || matches!(normalized.as_str(), "lossless-48" | "hi-res-96" | "hi-res-192")
+        || normalized.contains("alac")
 }
 
 /// Scan, repair, and tag damaged ALAC escape frames in a freshly written track

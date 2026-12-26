@@ -6,9 +6,9 @@ use std::path::Path;
 use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
-use crate::i18n::Lang;
+use crate::i18n::{Lang, quality_label};
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
-use crate::view_download::{quality_label, sources_capsules};
+use crate::view_download::sources_capsules;
 use crate::widgets::{self, ChainEdit};
 use reprise_runtime::sources::Source;
 
@@ -373,7 +373,7 @@ impl RepriseApp {
             ("set_theme_family", "nord") => "Nord".to_owned(),
             ("set_theme_family", "gruvbox") => "Gruvbox".to_owned(),
             ("set_theme_family", "nethub") => "Default".to_owned(),
-            ("set_qobuz_quality", value) => quality_label(value).to_owned(),
+            ("set_qobuz_quality", value) => quality_label(self.lang(), value),
             ("set_netease_source", "auto") => self.t("netease_source_auto").to_owned(),
             ("set_netease_source", "official") => self.t("netease_source_official").to_owned(),
             ("set_netease_source", "gd") => self.t("netease_source_gd").to_owned(),
@@ -434,6 +434,7 @@ impl RepriseApp {
             owner,
             &chain,
             hint,
+            self.lang(),
             move |this, cx, edit: ChainEdit| {
                 let chain = match which {
                     0 => &mut this.settings.chain_apple,

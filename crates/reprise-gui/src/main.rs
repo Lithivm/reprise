@@ -1464,6 +1464,13 @@ fn apple_chain_priority(chain: &[String]) -> Vec<String> {
             "" => continue,
             "lossless" | "alac" => "alac",
             "hi_res_lossless" | "hi-res" | "hires" => "hi-res",
+            "lossless-48" | "hi-res-96" | "hi-res-192" => {
+                let tier = raw.trim().to_lowercase();
+                if !mapped.iter().any(|existing| existing == &tier) {
+                    mapped.push(tier);
+                }
+                continue;
+            }
             "atmos" => "atmos",
             "ac3" => "ac3",
             "aac" | "mp3" => "aac",
@@ -2331,6 +2338,10 @@ mod tests {
             vec!["alac".to_owned(), "hi-res".to_owned(), "empty".to_owned()]
         );
         assert_eq!(apple_chain_priority(&[]), vec!["alac".to_owned()]);
+        assert_eq!(
+            apple_chain_priority(&["hi-res-192".into(), "hi-res-96".into(), "lossless-48".into()]),
+            vec!["hi-res-192".to_owned(), "hi-res-96".to_owned(), "lossless-48".to_owned()]
+        );
     }
 
     #[test]

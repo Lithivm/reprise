@@ -50,6 +50,26 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
 
 fn zh(key: &str) -> &'static str {
     match key {
+        "q_lossless_48" => "无损 · 24-bit/48kHz",
+        "q_hires_96" => "Hi-Res · 24-bit/96kHz",
+        "q_hires_192" => "Hi-Res · 24-bit/192kHz",
+        "q_alac_auto" => "ALAC · 自动最高",
+        "q_hires_auto" => "Hi-Res · 自动最高",
+        "q_atmos" => "杜比全景声",
+        "q_ac3" => "AC-3 环绕声",
+        "q_aac" => "AAC · 256 kbps",
+        "q_best" => "最佳 · 24-bit/192kHz",
+        "q_hires" => "Hi-Res · 24-bit/96kHz 及以上",
+        "q_cd" => "CD · 16-bit/44.1kHz",
+        "q_mp3" => "MP3 · 320 kbps",
+        "q_standard" => "标准 · MP3 128k",
+        "q_higher" => "较高 · MP3 192k",
+        "q_exhigh" => "极高 · MP3 320k",
+        "q_lossless" => "无损 · FLAC 16-bit/44.1–48kHz",
+        "q_jyeffect" => "高清环绕声 (VIP)",
+        "q_sky" => "沉浸环绕声 (SVIP)",
+        "q_jymaster" => "超清母带 (SVIP)",
+        "q_auto" => "自动",
         "player_play" => "播放",
         "player_pause" => "暂停",
         "player_resume" => "继续",
@@ -411,6 +431,26 @@ fn zh(key: &str) -> &'static str {
 
 fn en(key: &str) -> &'static str {
     match key {
+        "q_lossless_48" => "Lossless · 24-bit/48kHz",
+        "q_hires_96" => "Hi-Res · 24-bit/96kHz",
+        "q_hires_192" => "Hi-Res · 24-bit/192kHz",
+        "q_alac_auto" => "ALAC · Auto max",
+        "q_hires_auto" => "Hi-Res · Auto max",
+        "q_atmos" => "Dolby Atmos",
+        "q_ac3" => "AC-3 Surround",
+        "q_aac" => "AAC · 256 kbps",
+        "q_best" => "Best · 24-bit/192kHz",
+        "q_hires" => "Hi-Res · 24-bit/96kHz+",
+        "q_cd" => "CD · 16-bit/44.1kHz",
+        "q_mp3" => "MP3 · 320 kbps",
+        "q_standard" => "Standard · MP3 128k",
+        "q_higher" => "Higher · MP3 192k",
+        "q_exhigh" => "Very High · MP3 320k",
+        "q_lossless" => "Lossless · FLAC 16-bit/44.1–48kHz",
+        "q_jyeffect" => "HD Surround (VIP)",
+        "q_sky" => "Immersive Surround (SVIP)",
+        "q_jymaster" => "Ultra HD Master (SVIP)",
+        "q_auto" => "Auto",
         "player_play" => "Play",
         "player_pause" => "Pause",
         "player_resume" => "Resume",
@@ -784,4 +824,37 @@ fn en(key: &str) -> &'static str {
         "login_fail" => "Login failed",
         _ => "",
     }
+}
+
+/// 三源共用音质档位标签：中文场景使用网易云官方中文档位名，规格写明格式/码率/采样率。
+/// Apple 的 `alac`/`hi-res` 为兼容旧配置的自动档（不出现在新选项里）。
+pub fn quality_label(lang: Lang, quality: &str) -> String {
+    let key = match quality.trim().to_ascii_lowercase().as_str() {
+        // Apple Music：按采样率上限分档，取该档内源最高。
+        "lossless-48" => Some("q_lossless_48"),
+        "hi-res-96" => Some("q_hires_96"),
+        "hi-res-192" => Some("q_hires_192"),
+        "alac" => Some("q_alac_auto"),
+        "hi-res" | "hi_res_lossless" => Some("q_hires_auto"),
+        "atmos" => Some("q_atmos"),
+        "ac3" => Some("q_ac3"),
+        "aac" => Some("q_aac"),
+        // Qobuz：四档。
+        "best" => Some("q_best"),
+        "hires" => Some("q_hires"),
+        "cd" => Some("q_cd"),
+        "mp3" => Some("q_mp3"),
+        // 网易云：服务端全部 8 档。
+        "standard" => Some("q_standard"),
+        "higher" => Some("q_higher"),
+        "exhigh" => Some("q_exhigh"),
+        "lossless" => Some("q_lossless"),
+        "jyeffect" => Some("q_jyeffect"),
+        "sky" => Some("q_sky"),
+        "jymaster" => Some("q_jymaster"),
+        "auto" => Some("q_auto"),
+        _ => None,
+    };
+    key.map(|k| t(lang, k).to_owned())
+        .unwrap_or_else(|| quality.to_owned())
 }

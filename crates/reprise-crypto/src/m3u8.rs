@@ -4,7 +4,17 @@
 
 use crate::error::{Error, Result};
 
-pub const QUALITIES: [&str; 6] = ["alac", "hi-res", "atmos", "ac3", "aac", "auto"];
+pub const QUALITIES: [&str; 9] = [
+    "alac",
+    "hi-res",
+    "lossless-48",
+    "hi-res-96",
+    "hi-res-192",
+    "atmos",
+    "ac3",
+    "aac",
+    "auto",
+];
 pub const VIDEO_QUALITIES: [&str; 7] = ["best", "4k", "2160p", "1080p", "720p", "480p", "sd"];
 
 const AUDIO_GROUP_PREFIX: &str = "audio-";
@@ -480,24 +490,35 @@ impl MasterPlaylist {
             return Err(Error::new(format!("unknown quality: {quality}")));
         }
         if quality == "auto" {
-            for candidate in ["hi-res", "alac", "atmos", "ac3", "aac"] {
+            for candidate in ["hi-res-192", "hi-res-96", "lossless-48", "atmos", "ac3", "aac"] {
                 if let Some(chosen) = self.by_quality_capped(candidate, alac_max)? {
                     return Ok(Some(chosen));
                 }
             }
             return Ok(None);
         }
-        if quality == "alac" || quality == "hi-res" {
-            let candidates: Vec<&Variant> = self
+        // alac/hi-res 为旧别名（alac=≤192k 自动最高，hi-res=>48k 自动最高）；
+        // lossless-48 / hi-res-96 / hi-res-192 按采样率上限分档，取该上限内源最高。
+        if matches!(
+            quality,
+            "alac" | "hi-res" | "lossless-48" | "hi-res-96" | "hi-res-192"
+        ) {
+            let cap = match quality {
+                "lossless-48" => 48_000u32.min(alac_max),
+                "hi-res-96" => 96_000u32.min(alac_max),
+                _ => alac_max,
+            };
+            let mut candidates: Vec<&Variant> = self
                 .variants
                 .iter()
-                .filter(|v| v.is_alac() && v.sample_rate() <= alac_max)
+                .filter(|v| v.is_alac() && v.sample_rate() <= cap)
                 .collect();
-            let candidates: Vec<&Variant> = if quality == "hi-res" {
-                candidates.into_iter().filter(|v| v.is_hi_res()).collect()
-            } else {
-                candidates
-            };
+            match quality {
+                "hi-res" => candidates.retain(|v| v.is_hi_res()),
+                "hi-res-96" => candidates.retain(|v| v.is_hi_res() && v.sample_rate() <= 96_000),
+                "hi-res-192" => candidates.retain(|v| v.sample_rate() > 96_000),
+                _ => {}
+            }
             return Ok(max_first_by(&candidates, |v| {
                 (v.sample_rate(), v.bit_depth(), v.bandwidth)
             }));

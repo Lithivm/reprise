@@ -85,7 +85,8 @@ impl Default for Settings {
             overwrite: false,
             embed_cover: true,
             fetch_lyrics: true,
-            chain_apple: vec!["alac".into()],
+            // 等价于旧 alac（≤192kHz 自动取源最高），但档位显式可见。
+            chain_apple: vec!["hi-res-192".into(), "hi-res-96".into(), "lossless-48".into()],
             chain_netease: vec!["lossless".into(), "higher".into()],
             chain_qobuz: vec!["best".into()],
             search_sources: [true; 3],

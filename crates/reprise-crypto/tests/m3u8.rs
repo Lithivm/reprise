@@ -241,6 +241,46 @@ high.m3u8",
 }
 
 #[test]
+fn alac_tiers_select_expected_sample_rate() {
+    let master = parse_master(
+        "\
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-44100-16\"
+cd.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-48000-24\"
+lossless.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-88200-24\"
+hires88.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-96000-24\"
+hires96.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-176400-24\"
+hires176.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-192000-24\"
+hires192.m3u8",
+    )
+    .unwrap();
+    let pick = |q: &str| master.by_quality(q).unwrap().map(|v| v.uri.to_owned());
+    assert_eq!(pick("lossless-48"), Some("lossless.m3u8".into()));
+    assert_eq!(pick("hi-res-96"), Some("hires96.m3u8".into()));
+    assert_eq!(pick("hi-res-192"), Some("hires192.m3u8".into()));
+    // 旧别名保持原行为。
+    assert_eq!(pick("alac"), Some("hires192.m3u8".into()));
+    assert_eq!(pick("hi-res"), Some("hires192.m3u8".into()));
+    assert_eq!(pick("auto"), Some("hires192.m3u8".into()));
+    // 上限约束生效：仅 48k 源时高阶档无匹配。
+    let cd_only = parse_master(
+        "\
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-48000-24\"
+lossless.m3u8",
+    )
+    .unwrap();
+    assert_eq!(cd_only.by_quality("lossless-48").unwrap().unwrap().uri, "lossless.m3u8");
+    assert!(cd_only.by_quality("hi-res-96").unwrap().is_none());
+    assert!(cd_only.by_quality("hi-res-192").unwrap().is_none());
+}
+
+#[test]
 fn validate_audio_group_names() {
     for group in [
         "audio-HE-stereo-64",

@@ -22,7 +22,7 @@ pub const SUPPORTED_KINDS: [&str; 6] = [
     "music-video",
     "station",
 ];
-pub const SUPPORTED_QUALITIES: [&str; 6] = QUALITIES;
+pub const SUPPORTED_QUALITIES: [&str; 9] = QUALITIES;
 pub const DEFAULT_NAME_TEMPLATE: &str = "{disc}-{track:02d} {title}";
 pub const DEFAULT_PLAYLIST_NAME_TEMPLATE: &str = "{playlist_index:02d}. {artist} - {title}";
 /// 默认专辑目录：`<输出目录>/<专辑名>/`（单曲不建子目录，直接平铺）。

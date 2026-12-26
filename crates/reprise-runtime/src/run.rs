@@ -695,7 +695,10 @@ fn resolve_single_output_impl(
 
 /// hiro `lossless_mismatch_warning`：无损请求落到有损编码时告警（防伪无损）。
 pub fn lossless_mismatch_warning(requested_quality: &str, actual_codec: Option<&str>) -> Option<String> {
-    if !matches!(requested_quality, "alac" | "hi-res") {
+    if !matches!(
+        requested_quality,
+        "alac" | "hi-res" | "lossless-48" | "hi-res-96" | "hi-res-192"
+    ) {
         return None;
     }
     let codec = actual_codec.unwrap_or("").to_lowercase();

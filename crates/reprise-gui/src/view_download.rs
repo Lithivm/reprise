@@ -17,7 +17,7 @@ use reprise_runtime::sources::{
 
 use crate::{
     ModalState, RepriseApp, STATE_DIR, SearchFilter, Tab, UiEvent, build_http_client, icons::icon,
-    qobuz_client, widgets,
+    qobuz_client, widgets, i18n::quality_label,
 };
 
 pub(crate) const PROVIDERS: [Source; 3] = [Source::Apple, Source::Qobuz, Source::Netease];
@@ -427,7 +427,7 @@ impl RepriseApp {
                     )
                     .child(div().flex().flex_wrap().gap_1().children(
                         sources_capsules(source).into_iter().map(|quality| {
-                            widgets::badge(pal.card_hover, pal.muted, quality_label(quality))
+                            widgets::badge(pal.card_hover, pal.muted, quality_label(self.lang(), quality))
                         }),
                     ));
                 let mut hit = (*hit).clone();
@@ -710,6 +710,7 @@ impl RepriseApp {
             } else {
                 "chain_hint"
             }),
+            self.lang(),
             |this: &mut Self, _cx, edit| {
                 if let Some(modal) = this.modal.as_mut() {
                     widgets::apply_chain_edit(
@@ -1129,6 +1130,7 @@ impl RepriseApp {
             } else {
                 "chain_hint"
             }),
+            self.lang(),
             |this: &mut Self, _cx, edit| {
                 if let Some(modal) = this.modal.as_mut() {
                     widgets::apply_chain_edit(
@@ -1494,32 +1496,15 @@ fn fmt_duration(ms: i64) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
-pub fn quality_label(quality: &str) -> &str {
-    match quality {
-        "best" => "Best",
-        // Apple 档标注采样率/码率（Apple 官方：Lossless 最高 24-bit/48kHz，Hi-Res 最高 24-bit/192kHz，AAC 256kbps）；
-        // 网易云 lossless 与 Qobuz/网易云 hires 保持简短标签，避免误标。
-        "alac" => "Lossless · 24-bit/48kHz",
-        "lossless" => "Lossless",
-        "hi-res" | "hi_res_lossless" => "Hi-Res · 24-bit/192kHz",
-        "hires" => "Hi-Res",
-        "atmos" => "Atmos",
-        "aac" => "AAC · 256 kbps",
-        "auto" => "Auto",
-        "cd" => "CD",
-        "mp3" => "MP3",
-        "exhigh" => "Exhigh",
-        "higher" => "Higher",
-        "standard" => "Standard",
-        _ => quality,
-    }
-}
-
 pub fn sources_capsules(source: Source) -> Vec<&'static str> {
     match source {
-        Source::Apple => vec!["alac", "hi-res", "atmos", "aac", "auto"],
+        // 按实际采样率上限分档：48k / 96k / 192k，取该档内源最高；alac/hi-res 仅兼容旧配置。
+        Source::Apple => vec!["lossless-48", "hi-res-96", "hi-res-192", "atmos", "aac", "auto"],
         Source::Qobuz => vec!["best", "hires", "cd", "mp3"],
-        Source::Netease => vec!["lossless", "hires", "exhigh", "higher", "standard"],
+        // 网易云服务端全部 8 档（高→低），后三档需 VIP/SVIP。
+        Source::Netease => vec![
+            "jymaster", "sky", "jyeffect", "hires", "lossless", "exhigh", "higher", "standard",
+        ],
     }
 }
 
@@ -1597,5 +1582,24 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].0.0, SearchKind::Track);
         assert_eq!(groups[1].0.0, SearchKind::Album);
+    }
+
+    #[test]
+    fn quality_labels_localize_all_capsules() {
+        use crate::i18n::{Lang, quality_label};
+        for source in [Source::Apple, Source::Qobuz, Source::Netease] {
+            for q in sources_capsules(source) {
+                let zh = quality_label(Lang::Zh, q);
+                let en = quality_label(Lang::En, q);
+                assert_ne!(zh, q, "missing zh label for {q}");
+                assert_ne!(en, q, "missing en label for {q}");
+            }
+        }
+        assert_eq!(quality_label(Lang::Zh, "jyeffect"), "高清环绕声 (VIP)");
+        assert_eq!(quality_label(Lang::Zh, "sky"), "沉浸环绕声 (SVIP)");
+        assert_eq!(quality_label(Lang::Zh, "jymaster"), "超清母带 (SVIP)");
+        assert_eq!(quality_label(Lang::Zh, "lossless-48"), "无损 · 24-bit/48kHz");
+        assert_eq!(quality_label(Lang::Zh, "hi-res-96"), "Hi-Res · 24-bit/96kHz");
+        assert_eq!(quality_label(Lang::Zh, "hi-res-192"), "Hi-Res · 24-bit/192kHz");
     }
 }
