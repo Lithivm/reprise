@@ -28,7 +28,7 @@ const DSD_SILENCE: u8 = 0x69;
 const MAX_DRIVERS: usize = 64;
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 
-type Frame = [u8; 8];
+type Frame = [u8; 32];
 
 static ACTIVE: AtomicPtr<CallbackState> = AtomicPtr::new(null_mut());
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -412,7 +412,7 @@ fn fill_half(state: &CallbackState, half: usize) -> bool {
                     Ok(frame) => frame,
                     Err(_) => {
                         missing = true;
-                        [0u8; 8]
+                        [0u8; 32]
                     }
                 };
                 if state.dop_pad {
@@ -457,7 +457,7 @@ fn fill_half(state: &CallbackState, half: usize) -> bool {
                     Ok(frame) => frame,
                     Err(_) => {
                         missing = true;
-                        [DSD_SILENCE; 8]
+                        [DSD_SILENCE; 32]
                     }
                 };
                 for channel in 0..channels {
@@ -740,7 +740,7 @@ impl AsioStream {
     fn open_inner(driver: &str, source: SourceFormat) -> Result<Self, OutputError> {
         let dsd = matches!(source.samples, SampleKind::Dsd);
         let channels = source.signal.channels.count();
-        if !matches!(channels, 1 | 2) {
+        if channels == 0 || channels > 8 {
             return Err(OutputError::UnsupportedFormat);
         }
         if !dsd && source.signal.rate == 0 {
@@ -908,6 +908,7 @@ impl AsioStream {
             shared_mix_mask: None,
             shared_mix_bits: None,
             shared_mix_float: None,
+            downmixed: false,
             fallback: None,
         };
 
@@ -979,6 +980,10 @@ impl AsioStream {
         &self.path
     }
 
+    pub fn path_mut(&mut self) -> &mut OutputPath {
+        &mut self.path
+    }
+
     pub fn block_align(&self) -> usize {
         self.block_align
     }
@@ -999,7 +1004,7 @@ impl AsioStream {
             return Err(OutputError::Driver(None));
         }
         for chunk in data.chunks_exact(self.block_align) {
-            let mut frame = [0u8; 8];
+            let mut frame = [0u8; 32];
             frame[..self.block_align].copy_from_slice(chunk);
             if self.producer.push(frame).is_err() {
                 return Err(OutputError::Driver(None));
@@ -1220,7 +1225,7 @@ mod tests {
         // 编码为 ASIO 整数容器时不得再左移/截断，否则 marker 丢失。
         let kind = SampleKind::Integer { valid_bits: 24 };
         for word in [0x05_69_96_00u32 as i32, 0xFA_AA_55_00u32 as i32] {
-            let mut frame = [0u8; 8];
+            let mut frame = [0u8; 32];
             frame[..4].copy_from_slice(&word.to_le_bytes());
             frame[4..8].copy_from_slice(&word.to_le_bytes());
             for ty in [
@@ -1384,7 +1389,7 @@ mod tests {
         // 从奇数相位起写 1 个源帧再欠载：marker 不得连续相同。
         state.dop_pad_phase.store(1, Ordering::Release);
         let mut producer = producer;
-        let mut src = [0u8; 8];
+        let mut src = [0u8; 32];
         src[0..4].copy_from_slice(&0x0569_6900u32.to_le_bytes());
         src[4..8].copy_from_slice(&0x0569_6900u32.to_le_bytes());
         producer.push(src).unwrap();

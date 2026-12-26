@@ -55,6 +55,8 @@ pub struct Settings {
     pub replaygain_preamp_db: f64,
     /// 播放时按峰值防削波。
     pub replaygain_prevent_clipping: bool,
+    /// 多声道源在设备不支持时按 ATSC Lo/Ro 自动下混（默认开）。
+    pub downmix_multichannel: bool,
     /// 是否同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）。
     pub replaygain_write_r128: bool,
     pub playback_endpoint_id: String,
@@ -97,6 +99,7 @@ impl Default for Settings {
             replaygain_mode: "off".into(),
             replaygain_preamp_db: 0.0,
             replaygain_prevent_clipping: true,
+            downmix_multichannel: true,
             replaygain_write_r128: false,
             playback_endpoint_id: String::new(),
             playback_endpoint_name: String::new(),
@@ -232,6 +235,7 @@ impl Settings {
             );
             s.replaygain_write_r128 =
                 bool_val(gui, "replaygain_write_r128", s.replaygain_write_r128);
+            s.downmix_multichannel = bool_val(gui, "downmix_multichannel", s.downmix_multichannel);
             s.playback_endpoint_id = str_val(gui, "playback_endpoint_id", "");
             s.playback_endpoint_name = str_val(gui, "playback_endpoint_name", "");
             s.playback_output = match gui.get("playback_output").and_then(toml::Value::as_str) {
@@ -382,6 +386,10 @@ impl Settings {
         gui.insert(
             "replaygain_prevent_clipping".into(),
             toml::Value::Boolean(self.replaygain_prevent_clipping),
+        );
+        gui.insert(
+            "downmix_multichannel".into(),
+            toml::Value::Boolean(self.downmix_multichannel),
         );
         gui.insert(
             "replaygain_write_r128".into(),

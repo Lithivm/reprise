@@ -33,6 +33,7 @@ fn signal_path_reports_shared_conversions_and_digital_volume() {
         shared_mix_mask: None,
         shared_mix_bits: None,
         shared_mix_float: None,
+        downmixed: false,
         fallback: None,
     };
     assert!(exclusive.bit_perfect(100));

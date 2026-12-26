@@ -1351,6 +1351,9 @@ impl RepriseApp {
         self.player
             .player
             .set_dsd_mode(DsdMode::from_setting(&self.settings.dsd_mode));
+        self.player
+            .player
+            .set_downmix(self.settings.downmix_multichannel);
         self.player.player.update_output(
             &self.settings.playback_endpoint_id,
             self.settings.playback_output,

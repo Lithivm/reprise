@@ -84,6 +84,7 @@ fn dop_output_path_is_bit_perfect_and_ignores_volume() {
         shared_mix_mask: None,
         shared_mix_bits: None,
         shared_mix_float: None,
+        downmixed: false,
         fallback: None,
     };
     assert!(path.bit_perfect(100));

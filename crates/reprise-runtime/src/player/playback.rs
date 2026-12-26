@@ -22,7 +22,7 @@ use super::{
     Samples, TrackDecoder,
 };
 
-type Frame = [u8; 8];
+type Frame = [u8; 32];
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Default)]
@@ -66,6 +66,7 @@ struct Status {
     replaygain_mode: AtomicU8,
     replaygain_preamp_bits: AtomicU64,
     replaygain_prevent_clipping: AtomicBool,
+    downmix: AtomicBool,
     gain_db_bits: AtomicU64,
     ring_filled: AtomicU64,
     ring_capacity: AtomicU64,
@@ -108,6 +109,10 @@ impl Status {
             preamp_db: f64::from_bits(self.replaygain_preamp_bits.load(Ordering::Relaxed)),
             prevent_clipping: self.replaygain_prevent_clipping.load(Ordering::Relaxed),
         }
+    }
+
+    fn set_downmix(&self, enabled: bool) {
+        self.downmix.store(enabled, Ordering::Relaxed);
     }
 
     fn set_gain_db(&self, gain_db: Option<f64>) {
@@ -181,6 +186,7 @@ impl Playback {
             QueueOrder::default(),
             ReplayGainSettings::default(),
             crate::player::DsdMode::default(),
+            true,
         )
     }
 
@@ -194,6 +200,7 @@ impl Playback {
         order: QueueOrder,
         replaygain: ReplayGainSettings,
         dsd_mode: crate::player::DsdMode,
+        downmix: bool,
     ) -> io::Result<Self> {
         let status = Arc::new(Status::default());
         status.details.lock().unwrap().track_index = index;
@@ -203,6 +210,7 @@ impl Playback {
             .applied_volume
             .store(volume.min(100), Ordering::Relaxed);
         status.set_replaygain(replaygain);
+        status.set_downmix(downmix);
         let worker_status = Arc::clone(&status);
         let thread = thread::Builder::new()
             .name("wasapi-render".into())
@@ -296,6 +304,10 @@ impl Playback {
         self.status.set_replaygain(settings);
     }
 
+    pub fn set_downmix(&self, enabled: bool) {
+        self.status.set_downmix(enabled);
+    }
+
     pub fn shutdown(&self, timeout: Duration) -> bool {
         self.stop();
         let started = Instant::now();
@@ -332,8 +344,12 @@ fn play(
     if status.cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let mut stream =
-        RenderStream::open_with_preference(endpoint, decoder.source_format(), preference)?;
+    let mut stream = RenderStream::open_with_preference(
+        endpoint,
+        decoder.source_format(),
+        preference,
+        status.downmix.load(Ordering::Relaxed),
+    )?;
     status.boundaries.lock().unwrap().push(TrackBoundary {
         index,
         stream_frame: 0,
@@ -537,7 +553,7 @@ fn decode_frames(
                     for samples in samples.chunks_exact(channels) {
                         let marker = crate::dsd::dop::MARKERS
                             [((start_frame + count) % 2) as usize];
-                        let mut frame = [0u8; 8];
+                        let mut frame = [0u8; 32];
                         for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
                             bytes.copy_from_slice(&sample.to_le_bytes());
                             bytes[3] = marker;
@@ -563,7 +579,7 @@ fn decode_frames(
             Samples::Float(samples) => {
                 let factor = factor as f32;
                 for samples in samples.chunks_exact(channels) {
-                    let mut frame = [0; 8];
+                    let mut frame = [0; 32];
                     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
                         let scaled = if factor == 1.0 {
                             *sample
@@ -581,7 +597,7 @@ fn decode_frames(
             Samples::Dsd(bytes) => {
                 let frames = bytes.len() / channels;
                 for i in 0..frames {
-                    let mut frame = [0u8; 8];
+                    let mut frame = [0u8; 32];
                     for channel in 0..channels {
                         frame[channel] = bytes[channel * frames + i];
                     }
@@ -602,7 +618,7 @@ fn pack_integer(samples: &[i32], valid_bits: u32) -> Frame {
 }
 
 fn pack_integer_scaled(samples: &[i32], valid_bits: u32, factor: f64) -> Frame {
-    let mut frame = [0; 8];
+    let mut frame = [0; 32];
     let bytes_per_sample = if valid_bits == 16 { 2 } else { 4 };
     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(bytes_per_sample)) {
         let scaled = if factor == 1.0 {
@@ -682,6 +698,17 @@ fn render(
     let mut energy_written_at = Instant::now();
     let align = stream.block_align();
     let sample_kind = stream.path().source.samples;
+    let source_channels = stream.path().source.signal.channels;
+    let sample_bytes = match sample_kind {
+        SampleKind::Integer { valid_bits: 16 } => 2,
+        SampleKind::Integer { .. } | SampleKind::Float { .. } => 4,
+        SampleKind::Dsd => 1,
+    };
+    let src_align = source_channels.count() * sample_bytes;
+    let downmix = stream.path().downmixed && src_align != align;
+    if align != src_align && !downmix {
+        return Err("播放端点声道数与源不一致".into());
+    }
     let is_dop = stream.path().source.dop;
     let bitstream = is_dop || matches!(sample_kind, SampleKind::Dsd);
     let mut awaiting_start = false;
@@ -777,7 +804,27 @@ fn render(
             let Ok(frame) = frames.pop() else {
                 break;
             };
-            bytes.copy_from_slice(&frame[..align]);
+            if downmix {
+                let (bits, float) = match sample_kind {
+                    SampleKind::Integer { valid_bits } => (valid_bits, false),
+                    SampleKind::Float { .. } => (32, true),
+                    SampleKind::Dsd => unreachable!("DSD 不做 PCM 下混"),
+                };
+                super::downmix::downmix_frame(
+                    &frame[..src_align],
+                    source_channels.bits(),
+                    sample_bytes,
+                    bits,
+                    float,
+                    align / sample_bytes,
+                    sample_bytes,
+                    bits,
+                    float,
+                    bytes,
+                );
+            } else {
+                bytes.copy_from_slice(&frame[..align]);
+            }
             valid += 1;
         }
         if bitstream && valid < available {
@@ -1043,10 +1090,10 @@ mod tests {
 
     #[test]
     fn packs_unity_integers_in_wasapi_containers() {
-        assert_eq!(pack_integer(&[i32::MIN, 1], 32), [0, 0, 0, 128, 1, 0, 0, 0]);
-        assert_eq!(pack_integer(&[-1, 1], 24), [0, 255, 255, 255, 0, 1, 0, 0]);
+        assert_eq!(&pack_integer(&[i32::MIN, 1], 32)[..8], [0, 0, 0, 128, 1, 0, 0, 0]);
+        assert_eq!(&pack_integer(&[-1, 1], 24)[..8], [0, 255, 255, 255, 0, 1, 0, 0]);
         assert_eq!(
-            pack_integer(&[-32768, 32767], 16),
+            &pack_integer(&[-32768, 32767], 16)[..8],
             [0, 128, 255, 127, 0, 0, 0, 0]
         );
     }

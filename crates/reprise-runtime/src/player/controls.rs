@@ -73,7 +73,6 @@ impl QueueOrder {
     }
 }
 
-#[derive(Default)]
 pub struct Player {
     queue: Arc<[QueueTrack]>,
     selected: Option<usize>,
@@ -88,6 +87,29 @@ pub struct Player {
     edited_track: Option<usize>,
     replaygain: ReplayGainSettings,
     dsd_mode: DsdMode,
+    /// 多声道源在设备不支持时按 ATSC Lo/Ro 自动下混（默认开）。
+    downmix: bool,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            queue: Arc::new([]),
+            selected: None,
+            worker: None,
+            last: PlaybackSnapshot::default(),
+            pending: None,
+            paused: false,
+            pausing: false,
+            reopen: false,
+            order: QueueOrder::default(),
+            generation: 0,
+            edited_track: None,
+            replaygain: ReplayGainSettings::default(),
+            dsd_mode: DsdMode::default(),
+            downmix: true,
+        }
+    }
 }
 
 impl Player {
@@ -369,6 +391,13 @@ impl Player {
         self.dsd_mode = mode;
     }
 
+    pub fn set_downmix(&mut self, enabled: bool) {
+        self.downmix = enabled;
+        if let Some(worker) = &self.worker {
+            worker.set_downmix(enabled);
+        }
+    }
+
     pub fn update(&mut self, endpoint: &str, shared: bool, volume: u8) {
         self.update_output(endpoint, shared.into(), volume);
     }
@@ -424,6 +453,7 @@ impl Player {
                 self.order.clone(),
                 self.replaygain,
                 self.dsd_mode,
+                self.downmix,
             ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {

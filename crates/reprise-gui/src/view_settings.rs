@@ -217,6 +217,14 @@ impl RepriseApp {
                     self.t("replaygain_prevent_clipping"),
                     self.settings.replaygain_prevent_clipping,
                 )),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().child(self.toggle(
+                    cx,
+                    4,
+                    self.t("downmix_multichannel"),
+                    self.settings.downmix_multichannel,
+                )),
             );
         let devices = self
             .settings_group("devices_group", "devices_hint")
@@ -478,10 +486,11 @@ impl RepriseApp {
                     0 => this.settings.embed_cover = !this.settings.embed_cover,
                     1 => this.settings.fetch_lyrics = !this.settings.fetch_lyrics,
                     2 => this.settings.overwrite = !this.settings.overwrite,
-                    _ => {
+                    3 => {
                         this.settings.replaygain_prevent_clipping =
                             !this.settings.replaygain_prevent_clipping
                     }
+                    _ => this.settings.downmix_multichannel = !this.settings.downmix_multichannel,
                 }
                 this.apply_settings(cx);
             },

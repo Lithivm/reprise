@@ -1,5 +1,6 @@
 //! Streaming PCM decoding for local playback.
 
+mod downmix;
 mod mp4_edit;
 
 #[cfg(windows)]

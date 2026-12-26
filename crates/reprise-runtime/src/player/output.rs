@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+use symphonia::core::audio::Channels;
 use wasapi::{
     AudioClient, AudioClock, AudioRenderClient, Device, DeviceEnumerator, DeviceEventCallbacks,
     DeviceEventRegistration, DeviceState, Direction, Handle, SampleType, ShareMode, StreamMode,
@@ -41,11 +42,16 @@ pub struct OutputPath {
     pub shared_mix_mask: Option<u32>,
     pub shared_mix_bits: Option<u16>,
     pub shared_mix_float: Option<bool>,
+    /// 源多声道在输出端按 Lo/Ro 矩阵下混（非 bit-perfect）。
+    pub downmixed: bool,
     pub fallback: Option<OutputError>,
 }
 
 impl OutputPath {
     pub fn bit_perfect(&self, volume: u8) -> bool {
+        if self.downmixed {
+            return false;
+        }
         if self.source.dop {
             return self.mode != OutputMode::Shared;
         }
@@ -56,6 +62,9 @@ impl OutputPath {
 
     pub fn reasons(&self, volume: u8) -> Vec<OutputReason> {
         let mut reasons = Vec::new();
+        if self.downmixed {
+            reasons.push(OutputReason::ChannelMapped);
+        }
         if self.mode == OutputMode::Shared {
             reasons.push(OutputReason::SharedMode);
         }
@@ -238,10 +247,40 @@ pub enum RenderStream {
 
 impl RenderStream {
     pub fn open(id: &str, source: SourceFormat, allow_shared: bool) -> Result<Self, OutputError> {
-        Self::open_with_preference(id, source, allow_shared.into())
+        Self::open_with_preference(id, source, allow_shared.into(), false)
     }
 
     pub fn open_with_preference(
+        id: &str,
+        source: SourceFormat,
+        preference: OutputPreference,
+        allow_downmix: bool,
+    ) -> Result<Self, OutputError> {
+        let native = Self::open_native(id, source, preference);
+        let stream = match native {
+            Ok(stream) => stream,
+            Err(OutputError::UnsupportedFormat) if allow_downmix && can_downmix(source) => {
+                let stereo = SourceFormat {
+                    signal: symphonia::core::audio::SignalSpec {
+                        channels: Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
+                        ..source.signal
+                    },
+                    ..source
+                };
+                let mut fallback = Self::open_native(id, stereo, preference)?;
+                fallback.set_downmixed(source);
+                fallback
+            }
+            Err(error) => return Err(error),
+        };
+        // 共享模式 negotiate 出的 mix 声道数可能少于源：仅当允许下混时按 Lo/Ro 折叠。
+        if !allow_downmix && stream.path().downmixed {
+            return Err(OutputError::UnsupportedFormat);
+        }
+        Ok(stream)
+    }
+
+    fn open_native(
         id: &str,
         source: SourceFormat,
         preference: OutputPreference,
@@ -263,6 +302,20 @@ impl RenderStream {
             return Err(OutputError::NativeDsdUnsupported);
         }
         WasapiStream::open_with_preference(id, source, preference).map(Self::Wasapi)
+    }
+
+    fn set_downmixed(&mut self, original: SourceFormat) {
+        match self {
+            Self::Wasapi(stream) => {
+                stream.path.source = original;
+                stream.path.downmixed = true;
+            }
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => {
+                stream.path_mut().source = original;
+                stream.path_mut().downmixed = true;
+            }
+        }
     }
 
     pub fn path(&self) -> &OutputPath {
@@ -459,6 +512,7 @@ impl WasapiStream {
                 .as_ref()
                 .and_then(|format| format.get_subformat().ok())
                 .map(|kind| matches!(kind, SampleType::Float)),
+            downmixed: false,
             fallback,
         };
         Ok(Self {
@@ -574,6 +628,24 @@ impl Drop for WasapiStream {
     }
 }
 
+/// 是否允许按 Lo/Ro 矩阵把源下混到双声道（DSD/DoP 位流不做 PCM 下混）。
+fn can_downmix(source: SourceFormat) -> bool {
+    source.signal.channels.count() > 2
+        && !source.dop
+        && matches!(source.samples, SampleKind::Integer { .. } | SampleKind::Float { .. })
+}
+
+/// 1–8 声道标准平面布局（WAVEFORMATEXTENSIBLE  speaker mask 位）。
+/// 不含高度/对象声道（Atmos 等特殊格式另行评估）。
+const PLANAR_SPEAKER_MASK: u32 = 0x73F;
+
+fn is_planar_layout(channels: usize, mask: u32) -> bool {
+    (1..=8).contains(&channels)
+        && mask & !PLANAR_SPEAKER_MASK == 0
+        && mask.count_ones() as usize == channels
+        && (mask == 0x1 || mask == 0x4 || (channels >= 2 && mask & 0x3 == 0x3))
+}
+
 fn source_wave_format(source: SourceFormat) -> Result<WaveFormat, OutputError> {
     let (container, valid, kind) = match source.samples {
         SampleKind::Integer { valid_bits: 16 } => (16, 16, SampleType::Int),
@@ -584,7 +656,7 @@ fn source_wave_format(source: SourceFormat) -> Result<WaveFormat, OutputError> {
     };
     let channels = source.signal.channels.count();
     let mask = source.signal.channels.bits();
-    if !matches!((channels, mask), (1, 1 | 4) | (2, 3)) {
+    if !is_planar_layout(channels, mask) {
         return Err(OutputError::UnsupportedFormat);
     }
     Ok(WaveFormat::new(
@@ -671,5 +743,56 @@ mod tests {
                 "Realtek ASIO",
             ]
         );
+    }
+
+    #[test]
+    fn planar_multichannel_layouts_accepted_and_atmos_rejected() {
+        let make = |mask: u32| SourceFormat {
+            codec: symphonia::core::codecs::CODEC_TYPE_PCM_S16LE,
+            signal: symphonia::core::audio::SignalSpec {
+                rate: 48_000,
+                channels: Channels::from_bits_truncate(mask),
+            },
+            samples: SampleKind::Integer { valid_bits: 24 },
+            dop: false,
+        };
+        for mask in [0x4, 0x3, 0x7, 0x33, 0x37, 0x3F, 0x603, 0x13F, 0x63F] {
+            let fmt = source_wave_format(make(mask)).unwrap();
+            assert_eq!(fmt.get_nchannels(), mask.count_ones() as u16);
+            assert_eq!(fmt.get_dwchannelmask(), mask);
+        }
+        // 9+ 声道、高度/对象声道、缺少左右主声道均拒绝。
+        for mask in [0, 0x2, 0x8, 0x7FF, 0x2F63F, 0xFFFF] {
+            assert!(source_wave_format(make(mask)).is_err(), "mask={mask:#x}");
+        }
+    }
+
+    #[test]
+    fn downmixed_path_is_not_bit_perfect() {
+        let source = SourceFormat {
+            codec: symphonia::core::codecs::CODEC_TYPE_PCM_S16LE,
+            signal: symphonia::core::audio::SignalSpec {
+                rate: 48_000,
+                channels: Channels::from_bits_truncate(0x3F),
+            },
+            samples: SampleKind::Integer { valid_bits: 24 },
+            dop: false,
+        };
+        let mut path = OutputPath {
+            mode: OutputMode::Asio,
+            source,
+            container_bits: 32,
+            shared_mix_rate: None,
+            shared_mix_channels: None,
+            shared_mix_mask: None,
+            shared_mix_bits: None,
+            shared_mix_float: None,
+            downmixed: false,
+            fallback: None,
+        };
+        assert!(path.bit_perfect(100));
+        path.downmixed = true;
+        assert!(!path.bit_perfect(100));
+        assert_eq!(path.reasons(100), vec![OutputReason::ChannelMapped]);
     }
 }
