@@ -2279,7 +2279,7 @@ impl RepriseApp {
             div()
                 .flex()
                 .w_full()
-                .items_start()
+                .items_center()
                 .justify_between()
                 .gap_3()
                 .child(
