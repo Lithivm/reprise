@@ -2115,6 +2115,7 @@ impl Render for RepriseApp {
                 self.view_library(
                     f32::from(window.viewport_size().width),
                     f32::from(window.viewport_size().height),
+                    window.is_maximized(),
                     cx,
                 )
             }

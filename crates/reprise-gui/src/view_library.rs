@@ -398,14 +398,15 @@ fn album_menu_item(
 }
 
 impl RepriseApp {
-    /// 专辑卡片宽度：按内容区宽度自适应，默认窗口 ≥5 列，宽屏封面变大并保持 ≥6 列。
+    /// 专辑卡片宽度：默认窗口固定 5 列、最大化窗口固定 8 列，卡片按内容区均分。
     /// 内容区 = 视口宽 - 侧栏 232 - 页面左右边距 48。
-    fn album_card_width(viewport_width: f32) -> f32 {
+    fn album_card_width(viewport_width: f32, maximized: bool) -> f32 {
         const GAP: f32 = 16.0;
         const MIN: f32 = 168.0;
-        const MAX: f32 = 340.0;
+        const MAX: f32 = 420.0;
+        let columns = if maximized { 8.0 } else { 5.0 };
         let content = (viewport_width - 232.0 - 48.0).max(MIN * 5.0 + GAP * 4.0);
-        ((content - GAP * 5.0) / 6.0).clamp(MIN, MAX)
+        ((content - GAP * (columns - 1.0)) / columns).clamp(MIN, MAX)
     }
 
     /// 从索引重新加载专辑墙/根目录/统计（不重扫文件）。
@@ -2293,7 +2294,13 @@ impl RepriseApp {
         cx.notify();
     }
 
-    pub fn view_library(&mut self, viewport_width: f32, viewport_height: f32, cx: &mut Context<Self>) -> Div {
+    pub fn view_library(
+        &mut self,
+        viewport_width: f32,
+        viewport_height: f32,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
         if self.library.selected_album.is_some() {
@@ -2491,7 +2498,7 @@ impl RepriseApp {
             .map(|results| results.tracks.clone())
             .unwrap_or_default();
 
-        let card_width = Self::album_card_width(viewport_width);
+        let card_width = Self::album_card_width(viewport_width, maximized);
         let content = if needle.is_empty() {
             if albums.is_empty() {
                 widgets::empty(
@@ -3544,15 +3551,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn album_card_width_scales_with_viewport() {
-        // 默认窗口保持原先的 168px（一行 5 张）
-        assert_eq!(RepriseApp::album_card_width(1280.0), 168.0);
-        // 1080p 最大化：封面变大，一行 6 张
-        let card = RepriseApp::album_card_width(1920.0);
-        let content = 1920.0 - 232.0 - 48.0;
-        assert!(card > 240.0 && card <= 340.0);
-        assert_eq!(((content + 16.0) / (card + 16.0)).floor() as usize, 6);
-        // 4K 100%：维持上限，列数增加但封面不再缩小
-        assert_eq!(RepriseApp::album_card_width(3840.0), 340.0);
+    fn album_card_width_uses_five_or_eight_columns_by_window_state() {
+        let cols = |card: f32, viewport: f32| {
+            let content = viewport - 232.0 - 48.0;
+            ((content + 16.0) / (card + 16.0)).floor() as usize
+        };
+        // 默认窗口：5 列，保持 168px 下限
+        let normal = RepriseApp::album_card_width(1280.0, false);
+        assert!(normal >= 168.0);
+        assert_eq!(cols(normal, 1280.0), 5);
+        // 最大化：8 列，封面随窗口尺寸变大
+        let full = RepriseApp::album_card_width(1920.0, true);
+        assert!(full > normal);
+        assert_eq!(cols(full, 1920.0), 8);
+        let wide = RepriseApp::album_card_width(3840.0, true);
+        assert!(wide > full);
+        assert_eq!(cols(wide, 3840.0), 8);
     }
 }
