@@ -24,7 +24,7 @@
 
 - [x] **A1 SDK 与构建**：vendored `third_party/asio-sdk`（GPLv3，与 AGPL-3.0 兼容）+ 自研最小 FFI（`asio_ffi.rs` + C++ shim，`cc` 编译，不引 bindgen/LLVM）；`asio` 为默认关闭的可选 feature，GUI/CLI 默认开启；不自动下载 SDK。
 - [x] **A2 后端驱动**：`player/asio.rs` 与 WASAPI 并列的 `RenderStream` 实现：驱动枚举/加载、采样率/缓冲协商、bufferSwitch 回调/时钟、欠载计数、设备失效；全局单驱动租约。
-- [x] **A3 D4 native DSD**：`kAsioSetIoFormat(kASIODSDFormat)` 接入 DSF/DFF 1=+1 直通（`dsd/native.rs`）；`dsd_mode = native` 开放；失败报错不回退；DoP 仍走 WASAPI 独占。
+- [x] **A3 D4 native DSD**：`kAsioSetIoFormat(kASIODSDFormat)` 接入 DSF/DFF 1=+1 直通（`dsd/native.rs`）；`dsd_mode = native` 开放；失败报错不回退；DoP 可走 WASAPI 独占或 ASIO（均判 bit-perfect）。
 - [x] **A4 设置页**：GUI 端点下拉合并 ASIO 设备（`asio:<id>`）+ 官方 logo（原样、不用于产品名）+ ASIO 控制面板入口（先停播放）；DSD 模式 native/native 切换（无 ASIO 时置灰）。
 - [x] **A4 硬件验收**：本机 `YULONG Audio DSD DAC` 真机已验收 PCM/DoP/native DSD 播放与多位置 seek（`underruns=0`、`error=None`，用户确认破音消失）；`DSD 转码器 (DoP/Native)` 同样通过播放/seek 探针；`player_p0::asio_gui_playback_smoke` 两驱动通过。设备失效恢复仍并入 P1 验收矩阵。
 
@@ -37,6 +37,14 @@
   - 进度条长度与专辑封面宽度一致；
   - 封面最大显示尺寸已增大；左侧 45% / 右侧 55% 分栏、10 层前缀羽化过渡。
   - **设计参考（视觉复验时对照）**：真正的 Apple Music（用户有账号与订阅）在 **4K 与 1080p**（本机两块显示器，最常见的两种 DPI）下的**正常窗口**与**全屏**截图，作为版式/字号/比例基准。
+
+### 暂不做（已记录，待后续排期）
+
+- [ ] **SP-SIG-05 标签口径待定**：`PLAYER_SPEC.md` 的 SP-SIG-02(5) / SP-SIG-05(2) 要求「整数源容器比特宽度必须等于有效位深」，即 16-bit 源装进 24/32-bit ASIO 容器一律标 `BitDepthConverted`、不算 bit-perfect；但物理上左对齐零扩展数值无损。当前 `OutputPath::bit_perfect()` 未检查容器位宽，ASIO 下 `reasons()` 对 `BitPerfect=false` 不总能给出原因，ReplayGain 亦未入原因集合（用户已知开启 RG 会影响 bit-perfect）。待定口径：A 严格按规格 / B 按物理零改动放宽并修订 SPEC / C 双层口径（bit-perfect 严格 + 独立「数值无损」指示）。
+- [ ] **输出起始通道偏移 UI**（SP-EXT-02）：部分 ASIO 驱动按通道块输出（如仅 1/2 声道设备起始通道为 2/3 / 3/4），需要可配置起始通道；当前按驱动报告的前 N 个通道绑定。
+- [ ] **Atmos / 高度与对象声道**：E-AC-3 JOC、Dolby MAT、5.1.4 / 7.1.4 及以上布局暂不支持；当前只做 1–8 声道标准平面布局 PCM（`0x73F` mask 子集）与 ATSC Lo/Ro 自动下混，见 `DONE.md` 最新条目。
+- [ ] **DSD 多声道下混**：需 DSD→PCM 软解与 ΔΣ 重调制，与 SP-DSD「不做软解、纯直通」冲突，暂不实施。
+- [ ] **硬件数字回环验收（HW-07）**：用户已决定不做（数字输出按「肯定没问题」处理，且本机无数字输入捕捉设备）；P1 其余项（设备失效恢复、DAC DSD 指示灯、96 kHz/32 位指示、系统提示音与失焦行为）仍待补验。
 
 ## 本地资料库
 
