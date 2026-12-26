@@ -2279,7 +2279,7 @@ impl RepriseApp {
             div()
                 .flex()
                 .w_full()
-                .items_center()
+                .items_start()
                 .justify_between()
                 .gap_3()
                 .child(
@@ -2288,7 +2288,7 @@ impl RepriseApp {
                         .text_color(rgb(palette.muted))
                         .child(self.t("player_asio_legal")),
                 )
-                .child(crate::branding::asio_logo(28.0)),
+                .child(crate::branding::asio_logo(100.0)),
         );
         panel.child(dsd)
     }
