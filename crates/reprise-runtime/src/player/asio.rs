@@ -372,7 +372,7 @@ struct CallbackState {
     use_output_ready: bool,
 }
 
-// SAFETY: 驱动在回调线程串行调用；consumer 仅由 bufferSwitch 独占访问，
+// SAFETY: 驱动在回调线程串行调用；consumer 仅由 bufferSwitch 与 ASIOStart 前的预填充独占访问，
 // 其余字段为原子变量 / 互斥量 / 不可变配置。
 unsafe impl Sync for CallbackState {}
 
@@ -388,15 +388,10 @@ fn signal_invalidated(state: &CallbackState) {
     notify(state);
 }
 
-extern "C" fn buffer_switch(double_buffer_index: c_long, _direct_process: AsioBool) {
-    let pointer = ACTIVE.load(Ordering::Acquire);
-    if pointer.is_null() {
-        return;
-    }
-    // SAFETY: 回调只在驱动运行期间被调用，此时状态指针有效；consumer 仅由本回调访问。
-    let state = unsafe { &*pointer };
+/// 填满一个 ASIO 输出半缓冲，返回是否发生了欠载。
+/// 驱动回调线程与 ASIOStart 前的预填充均调用此函数（两者不会并发）。
+fn fill_half(state: &CallbackState, half: usize) -> bool {
     let consumer = unsafe { &mut *state.consumer.get() };
-    let half = (double_buffer_index & 1) as usize;
     let channels = state.channels;
     let capacity = state.capacity;
     let mut missing = false;
@@ -468,12 +463,24 @@ extern "C" fn buffer_switch(double_buffer_index: c_long, _direct_process: AsioBo
             }
         }
     }
+    missing
+}
+
+extern "C" fn buffer_switch(double_buffer_index: c_long, _direct_process: AsioBool) {
+    let pointer = ACTIVE.load(Ordering::Acquire);
+    if pointer.is_null() {
+        return;
+    }
+    // SAFETY: 回调只在驱动运行期间被调用，此时状态指针有效；consumer 仅由本回调访问。
+    let state = unsafe { &*pointer };
+    let half = (double_buffer_index & 1) as usize;
+    let missing = fill_half(state, half);
     if missing {
         state.underruns.fetch_add(1, Ordering::Relaxed);
     }
     state
         .delivered
-        .fetch_add(capacity as u64, Ordering::Relaxed);
+        .fetch_add(state.capacity as u64, Ordering::Relaxed);
     notify(state);
     if state.use_output_ready {
         unsafe {
@@ -548,50 +555,77 @@ extern "C" fn asio_message(
     }
 }
 
-/// 按 ASIOGetBufferSize 的约束选择驱动缓冲大小（A2：2 的幂 32–2048 优先，尊重 granularity）。
+/// 按 ASIOGetBufferSize 的约束选择驱动缓冲大小：尽量不少于 10ms，尊重 granularity。
 fn choose_buffer_size(
     min_size: c_long,
     max_size: c_long,
     preferred: c_long,
     granularity: c_long,
     dsd: bool,
+    rate: u32,
 ) -> Result<c_long, OutputError> {
     if min_size <= 0 || max_size < min_size.max(8) {
         return Err(OutputError::UnsupportedFormat);
     }
     let min_size = min_size.max(8);
-    let target = if (min_size..=max_size).contains(&preferred) {
-        preferred
+    // DSD 的 source.signal.rate 为每秒字节数，ASIO bufferSize 以 DSD 采样（bit）计。
+    let desired = (if rate > 0 {
+        let frames = u64::from(rate) / 100;
+        if dsd { frames * 8 } else { frames }
+    } else {
+        0u64
+    })
+    .clamp(min_size as u64, max_size as u64) as i64;
+    let base = if (min_size..=max_size).contains(&preferred) {
+        i64::from(preferred)
     } else if (min_size..=max_size).contains(&512) {
         512
     } else {
-        min_size
+        i64::from(min_size)
     };
-    let mut target = if granularity > 1 {
-        min_size + ((target - min_size) / granularity) * granularity
+    let mut target = base.max(desired);
+    if dsd {
+        target = (target + 7) / 8 * 8;
+    }
+    if target > i64::from(max_size) {
+        target = i64::from(max_size);
+    }
+    if granularity > 1 {
+        let gran = i64::from(granularity);
+        if target > i64::from(min_size) {
+            let steps = (target - i64::from(min_size) + gran - 1) / gran;
+            target = i64::from(min_size) + steps * gran;
+        }
+        if target > i64::from(max_size) {
+            target = i64::from(min_size) + (i64::from(max_size) - i64::from(min_size)) / gran * gran;
+        }
     } else if granularity == -1 {
-        let mut size = min_size;
-        while size.saturating_mul(2) <= target && size.saturating_mul(2) <= max_size {
+        let mut size = i64::from(min_size);
+        let max = i64::from(max_size);
+        while size.saturating_mul(2) <= max && size < target {
             size *= 2;
         }
-        size
-    } else {
-        target
-    };
-    if target > max_size {
-        target = max_size;
+        target = size;
     }
     if dsd {
-        target = target / 8 * 8;
-        if target < min_size {
-            let next = (min_size + 7) / 8 * 8;
-            if next > max_size {
+        // DSD 缓冲大小须为 8 采样（1 源帧）的整数倍。
+        if target % 8 != 0 {
+            let next = (target / 8 + 1) * 8;
+            target = if next <= i64::from(max_size) {
+                next
+            } else {
+                target / 8 * 8
+            };
+        }
+        if target < i64::from(min_size) {
+            let next = (i64::from(min_size) + 7) / 8 * 8;
+            if next > i64::from(max_size) {
                 return Err(OutputError::NativeDsdUnsupported);
             }
             target = next;
         }
     }
-    Ok(target)
+    Ok(target as c_long)
 }
 
 struct Cleanup {
@@ -776,7 +810,7 @@ impl AsioStream {
             )
         })?;
         let buffer_size =
-            choose_buffer_size(min_size, max_size, preferred, granularity, dsd)?;
+            choose_buffer_size(min_size, max_size, preferred, granularity, dsd, source.signal.rate)?;
 
         let mut buffer_infos: Vec<AsiOBufferInfo> = (0..channels)
             .map(|channel| AsiOBufferInfo {
@@ -955,6 +989,13 @@ impl AsioStream {
 
     pub fn start(&mut self) -> Result<(), OutputError> {
         self.check_invalidated()?;
+        if !self.state.is_null() {
+            // ASIO 规范：启动前宿主须先填满一个半缓冲，首个 bufferSwitch 填充另一半。
+            let state = unsafe { &*self.state };
+            if fill_half(state, 1) {
+                state.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         asio_check(unsafe { reprise_asio_start() })?;
         self.started = true;
         Ok(())
@@ -987,8 +1028,9 @@ impl AsioStream {
         self.check_invalidated()?;
         let free = self.producer.slots();
         let queued = self.ring_total.saturating_sub(free);
+        // 启动时预留两块，保证 ASIOStart 预填充后首回调仍有数据；稳态维持约两块排队。
         let room = (self.capacity * 2).saturating_sub(queued);
-        Ok(room.min(self.capacity).min(free))
+        Ok(room.min(free))
     }
 
     pub fn frames_consumed(&self) -> Result<u64, OutputError> {
@@ -1160,12 +1202,32 @@ mod tests {
 
     #[test]
     fn chooses_power_of_two_buffer_sizes() {
-        assert_eq!(choose_buffer_size(64, 2048, 512, -1, false).unwrap(), 512);
-        assert_eq!(choose_buffer_size(64, 2048, 500, -1, false).unwrap(), 256);
-        assert_eq!(choose_buffer_size(32, 1024, 0, 0, false).unwrap(), 512);
-        assert_eq!(choose_buffer_size(48, 512, 512, 16, false).unwrap(), 512);
+        assert_eq!(choose_buffer_size(64, 2048, 512, -1, false, 0).unwrap(), 512);
+        assert_eq!(choose_buffer_size(64, 2048, 500, -1, false, 0).unwrap(), 512);
+        assert_eq!(choose_buffer_size(32, 1024, 0, 0, false, 0).unwrap(), 512);
+        assert_eq!(choose_buffer_size(48, 512, 512, 16, false, 0).unwrap(), 512);
         // DSD 缓冲按位计数须为 8 的倍数。
-        assert_eq!(choose_buffer_size(63, 2048, 1023, 0, true).unwrap(), 1016);
+        assert_eq!(choose_buffer_size(63, 2048, 1023, 0, true, 0).unwrap(), 1024);
+    }
+
+    #[test]
+    fn chooses_at_least_ten_milliseconds() {
+        // 44.1kHz PCM：10ms ≈ 441 帧，向上取到 512。
+        assert_eq!(choose_buffer_size(8, 2048, 128, -1, false, 44_100).unwrap(), 512);
+        // DSD64：10ms ≈ 28224 bit，granularity=32 且 min=512 时正好对齐。
+        assert_eq!(
+            choose_buffer_size(512, 65_536, 8192, 32, true, 352_800).unwrap(),
+            28_224
+        );
+        // DSD256：上限不足 10ms 时取驱动上限。
+        assert_eq!(
+            choose_buffer_size(512, 65_536, 8192, 32, true, 1_411_200).unwrap(),
+            65_536
+        );
+        assert_eq!(
+            choose_buffer_size(512, 131_072, 8192, -1, true, 1_411_200).unwrap(),
+            131_072
+        );
     }
 
     #[test]
@@ -1266,3 +1328,4 @@ mod integration_tests {
         }
     }
 }
+

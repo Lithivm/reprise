@@ -311,7 +311,7 @@ fn play(
         details.duration = decoder.frame_count();
         details.output = Some(stream.path().clone());
     }
-    let scratch = vec![0; stream.capacity() * stream.block_align()];
+    let scratch = vec![0; stream.capacity() * stream.block_align() * 2];
     let ring_capacity = stream.capacity() * 8;
     let ring_target = stream.capacity() * 3;
     let (producer, mut consumer) = RingBuffer::new(ring_capacity);
@@ -449,15 +449,29 @@ fn decode_frames(
         let factor = gain_db.map_or(1.0, |db| 10f64.powf(db / 20.0));
         match block.samples {
             Samples::Integer(samples) => {
-                let SampleKind::Integer { valid_bits } = source.samples else {
-                    unreachable!()
-                };
-                for samples in samples.chunks_exact(channels) {
-                    let frame = pack_integer_scaled(samples, valid_bits, factor);
-                    if !push_frame(producer, frame, cancel, stop) {
-                        return Ok(count);
+                if source.dop {
+                    // DoP 字已是完整 24-bit（marker 在最高字节），不做 PCM 打包/移位。
+                    for samples in samples.chunks_exact(channels) {
+                        let mut frame = [0u8; 8];
+                        for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
+                            bytes.copy_from_slice(&sample.to_le_bytes());
+                        }
+                        if !push_frame(producer, frame, cancel, stop) {
+                            return Ok(count);
+                        }
+                        count += 1;
                     }
-                    count += 1;
+                } else {
+                    let SampleKind::Integer { valid_bits } = source.samples else {
+                        unreachable!()
+                    };
+                    for samples in samples.chunks_exact(channels) {
+                        let frame = pack_integer_scaled(samples, valid_bits, factor);
+                        if !push_frame(producer, frame, cancel, stop) {
+                            return Ok(count);
+                        }
+                        count += 1;
+                    }
                 }
             }
             Samples::Float(samples) => {
@@ -510,10 +524,10 @@ fn pack_integer_scaled(samples: &[i32], valid_bits: u32, factor: f64) -> Frame {
         } else {
             scale_integer(*sample, valid_bits, factor)
         };
-        let container = if valid_bits == 24 {
-            scaled << 8
-        } else {
+        let container = if valid_bits == 16 {
             scaled
+        } else {
+            scaled << (32 - valid_bits)
         };
         bytes.copy_from_slice(&container.to_le_bytes()[..bytes_per_sample]);
     }
@@ -629,6 +643,15 @@ fn render(
             bytes.copy_from_slice(&frame[..align]);
             valid += 1;
         }
+        if bitstream && valid < available {
+            fill_bitstream_silence(
+                &mut buffer[valid * align..],
+                align,
+                sample_kind,
+                is_dop,
+                source_cursor + valid as u64,
+            );
+        }
         if valid < available && !final_input {
             status.underruns.fetch_add(1, Ordering::Relaxed);
         }
@@ -671,6 +694,34 @@ fn render(
             stream.start()?;
             status.active.store(true, Ordering::Release);
             clock_progress = Instant::now();
+        }
+    }
+}
+
+fn fill_bitstream_silence(
+    bytes: &mut [u8],
+    align: usize,
+    kind: SampleKind,
+    dop: bool,
+    first_frame: u64,
+) {
+    if matches!(kind, SampleKind::Dsd) {
+        bytes.fill(0x69);
+        return;
+    }
+    if !dop {
+        bytes.fill(0);
+        return;
+    }
+    for (index, frame) in bytes.chunks_exact_mut(align).enumerate() {
+        let marker: u32 = if (first_frame + index as u64) % 2 == 0 {
+            0x05
+        } else {
+            0xFA
+        };
+        let word = ((marker << 24) | (0x69 << 16) | (0x69 << 8)) as i32;
+        for sample in frame.chunks_exact_mut(4) {
+            sample.copy_from_slice(&word.to_le_bytes());
         }
     }
 }
@@ -869,5 +920,60 @@ mod tests {
         assert_eq!(scale_integer(i32::MIN, 32, 2.0), i32::MIN);
         assert_eq!(scale_integer(8388607, 24, 2.0), 8388607);
         assert_eq!(scale_integer(-8388608, 24, 2.0), -8388608);
+        let wide = pack_integer_scaled(&[1, -1], 20, 1.0);
+        assert_eq!(i32::from_le_bytes(wide[0..4].try_into().unwrap()), 1 << 12);
+        assert_eq!(i32::from_le_bytes(wide[4..8].try_into().unwrap()), -1 << 12);
+    }
+
+    #[test]
+    fn dop_frames_keep_marker_and_payload() {
+        use crate::player::DsdMode;
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/dsd/dsf64.dsf");
+        let queue = [QueueTrack { path, title: "dop".into() }];
+        let (producer, mut consumer) = RingBuffer::new(4096);
+        let status = Status::default();
+        let stop = AtomicBool::new(false);
+        let decoder = TrackDecoder::open_with_mode(&queue[0].path, DsdMode::Dop).unwrap();
+        decode_queue(
+            decoder,
+            &queue,
+            0,
+            0,
+            producer,
+            &QueueOrder::default(),
+            &status,
+            &stop,
+            DsdMode::Dop,
+        )
+        .unwrap();
+        for frame in 0..4 {
+            let bytes = consumer.pop().unwrap();
+            let marker = if frame % 2 == 0 { 0x05 } else { 0xFA };
+            let ch0 = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+            let ch1 = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            assert_eq!(ch0 >> 24, marker);
+            assert_eq!(ch1 >> 24, marker);
+            assert_eq!(ch0 & 0xff, 0);
+            assert_eq!(ch1 & 0xff, 0);
+        }
+    }
+
+    #[test]
+    fn bitstream_tail_silence_uses_dsd_idle_and_dop_markers() {
+        let mut dsd = [0u8; 6];
+        fill_bitstream_silence(&mut dsd, 2, SampleKind::Dsd, false, 0);
+        assert_eq!(dsd, [0x69; 6]);
+
+        let mut dop = [0u8; 16];
+        fill_bitstream_silence(&mut dop, 8, SampleKind::Integer { valid_bits: 24 }, true, 0);
+        assert_eq!(&dop[0..4], &0x0569_6900u32.to_le_bytes());
+        assert_eq!(&dop[4..8], &0x0569_6900u32.to_le_bytes());
+        assert_eq!(&dop[8..12], &0xFA69_6900u32.to_le_bytes());
+        assert_eq!(&dop[12..16], &0xFA69_6900u32.to_le_bytes());
+        // seek 到奇数帧后 marker 相位反转。
+        fill_bitstream_silence(&mut dop, 8, SampleKind::Integer { valid_bits: 24 }, true, 5);
+        assert_eq!(&dop[0..4], &0xFA69_6900u32.to_le_bytes());
     }
 }

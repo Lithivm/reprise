@@ -685,6 +685,7 @@ impl RepriseApp {
         let rate = seek_preview
             .map(|(_, _, rate, _)| rate)
             .or_else(|| snapshot.output.as_ref().map(|output| output.source.signal.rate))
+            .or_else(|| self.player.last_output.as_ref().map(|output| output.source.signal.rate))
             .unwrap_or(44_100)
             .max(1);
         let progress_bar = fullscreen_progress_slider(
