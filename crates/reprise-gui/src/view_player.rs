@@ -30,6 +30,11 @@ pub struct PlayerTrackInfo {
 }
 
 const FS_LINE_HEIGHT: f32 = 84.0;
+/// 全屏版式基准高度：1080p 全屏取 1.0，更高分辨率（4K 高 DPI）等比放大，
+/// 避免全屏歌词字体相对显示器显得过细过小。
+const FS_BASE_HEIGHT: f32 = 1080.0;
+/// 专辑封面最大逻辑尺寸（原 460 再放大 20%）。
+const FS_COVER_MAX: f32 = 552.0;
 const FS_BG_FADE_SECS: f32 = 0.9;
 
 pub(crate) struct FullscreenCoverVisual {
@@ -386,6 +391,7 @@ impl RepriseApp {
         }
         self.sync_fullscreen();
         let pal = self.pal();
+        let ui = (viewport_height / FS_BASE_HEIGHT).clamp(1.0, 3.0);
         let snapshot = self.player.player.snapshot();
         let current = self.player.player.current().cloned();
         let info = current
@@ -590,18 +596,18 @@ impl RepriseApp {
                 )
             }
         };
-        let (shuffle_button, repeat_button) = self.playback_mode_buttons(true, cx);
+        let (shuffle_button, repeat_button) = self.playback_mode_buttons(true, ui, cx);
         let controls = div()
             .flex()
             .items_center()
-            .gap_4()
+            .gap(px(16.0 * ui))
             .child(shuffle_button)
             .child(control_button(
                 ("fullscreen-prev", 0u32),
                 "player-previous",
                 self.t("player_previous").to_owned(),
-                38.0,
-                16.0,
+                38.0 * ui,
+                16.0 * ui,
                 !can_prev,
                 cx,
                 |this, _, cx| {
@@ -613,8 +619,8 @@ impl RepriseApp {
                 ("fullscreen-toggle", 0u32),
                 toggle_icon,
                 toggle_label.to_owned(),
-                52.0,
-                22.0,
+                52.0 * ui,
+                22.0 * ui,
                 !busy && !paused && current.is_none(),
                 cx,
                 |this, _, cx| {
@@ -630,8 +636,8 @@ impl RepriseApp {
                 ("fullscreen-next", 0u32),
                 "player-next",
                 self.t("player_next").to_owned(),
-                38.0,
-                16.0,
+                38.0 * ui,
+                16.0 * ui,
                 !can_next,
                 cx,
                 |this, _, cx| {
@@ -653,19 +659,20 @@ impl RepriseApp {
         let has_lyrics = lyrics_opt.is_some();
         let has_side_content = has_lyrics || self.player.queue_open;
         let compact = has_side_content && (viewport_width < 900.0 || viewport_width < viewport_height);
-        let inset = if compact || !has_side_content { 24.0 } else { 48.0 };
+        let inset = if compact || !has_side_content { 24.0 * ui } else { 48.0 * ui };
         let top_inset = if compact || !has_side_content { 56.0 } else { inset };
         let inner_width = viewport_width - inset * 2.0;
         let inner_height = viewport_height - top_inset - inset;
-        let left_width = (inner_width - 32.0) * 0.45;
-        let offset_height = if self.settings.lyrics_offset_ms != 0 { 20.0 } else { 0.0 };
+        let column_gap = 32.0 * ui;
+        let left_width = (inner_width - column_gap) * 0.45;
+        let offset_height = if self.settings.lyrics_offset_ms != 0 { 20.0 * ui } else { 0.0 };
         let cover_size = if compact {
-            56.0
+            56.0 * ui
         } else {
             let available_width = if has_side_content { left_width } else { inner_width };
             available_width
-                .min(inner_height - 222.0 - offset_height)
-                .clamp(1.0, 460.0)
+                .min(inner_height - 222.0 * ui - offset_height)
+                .clamp(1.0, FS_COVER_MAX * ui)
         };
         let shown_progress = self.player.fs_progress_drag
             .or(seek_preview.map(|(_, _, _, fraction)| fraction))
@@ -678,6 +685,7 @@ impl RepriseApp {
         let progress_bar = fullscreen_progress_slider(
             shown_progress,
             duration,
+            ui,
             cx,
             |this, fraction| {
                 this.player.fs_progress_drag = Some(fraction);
@@ -701,10 +709,10 @@ impl RepriseApp {
             .map_or(base_position_ms, |total| (total as f64 * f64::from(shown_progress)).round() as u64);
         let time_labels = div()
             .w_full()
-            .h(px(16.0))
+            .h(px(16.0 * ui))
             .flex()
             .justify_between()
-            .text_size(px(12.0))
+            .text_size(px(12.0 * ui))
             .text_color(rgba(0xffffff99))
             .child(fmt_player_clock(displayed_ms))
             .child(duration_ms.map_or_else(
@@ -714,39 +722,47 @@ impl RepriseApp {
         let control_palette = fullscreen_palette();
         let view_buttons = div()
             .flex()
-            .gap_2()
-            .child(player_icon_button(
-                "fullscreen-lyrics-toggle", "document-text", self.t("player_lyrics"),
-                16.0, has_lyrics, !lyrics_available, control_palette, cx,
-                |this, _, cx| {
-                    if this.player.queue_open {
-                        this.player.queue_open = false;
-                        this.player.fs_lyrics_hidden = false;
-                    } else {
-                        this.player.fs_lyrics_hidden = !this.player.fs_lyrics_hidden;
-                    }
-                    cx.notify();
-                },
-            ))
-            .child(player_icon_button(
-                "fullscreen-queue-toggle", "queue-list", self.t("player_queue"),
-                17.0, self.player.queue_open, false, control_palette, cx, Self::toggle_playback_queue,
-            ));
+            .gap(px(8.0 * ui))
+            .child(
+                player_icon_button(
+                    "fullscreen-lyrics-toggle", "document-text", self.t("player_lyrics"),
+                    16.0 * ui, has_lyrics, !lyrics_available, control_palette, cx,
+                    |this, _, cx| {
+                        if this.player.queue_open {
+                            this.player.queue_open = false;
+                            this.player.fs_lyrics_hidden = false;
+                        } else {
+                            this.player.fs_lyrics_hidden = !this.player.fs_lyrics_hidden;
+                        }
+                        cx.notify();
+                    },
+                )
+                .w(px(26.0 * ui))
+                .h(px(30.0 * ui)),
+            )
+            .child(
+                player_icon_button(
+                    "fullscreen-queue-toggle", "queue-list", self.t("player_queue"),
+                    17.0 * ui, self.player.queue_open, false, control_palette, cx, Self::toggle_playback_queue,
+                )
+                .w(px(26.0 * ui))
+                .h(px(30.0 * ui)),
+            );
         let transport = div()
             .w_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
+            .gap(px(8.0 * ui))
             .child(div().w_full().child(progress_bar).child(time_labels))
             .child(controls)
             .child(view_buttons)
             .when(self.settings.lyrics_offset_ms != 0, |el| {
                 el.child(
                     div()
-                        .h(px(12.0))
-                        .text_size(px(12.0))
+                        .h(px(12.0 * ui))
+                        .text_size(px(12.0 * ui))
                         .text_color(rgba(0xffffff99))
                         .child(format!("歌词偏移 {:+.0} ms", self.settings.lyrics_offset_ms)),
                 )
@@ -779,7 +795,7 @@ impl RepriseApp {
             .child(
                 div()
                     .max_w_full()
-                    .text_size(px(if compact { 18.0 } else { 22.0 }))
+                    .text_size(px(if compact { 18.0 } else { 22.0 } * ui))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0xf5f5f7))
                     .truncate()
@@ -788,7 +804,7 @@ impl RepriseApp {
             .child(
                 div()
                     .max_w_full()
-                    .text_size(px(14.0))
+                    .text_size(px(14.0 * ui))
                     .text_color(rgba(0xffffffaa))
                     .truncate()
                     .child(subtitle.clone()),
@@ -796,7 +812,7 @@ impl RepriseApp {
 
         let position_ms = (base_position_ms as i64 + self.settings.lyrics_offset_ms).max(0) as u64;
         let pane_height = if compact {
-            inner_height - 56.0 - 134.0 - offset_height - 32.0
+            inner_height - 56.0 * ui - 134.0 * ui - offset_height - 32.0 * ui
         } else {
             inner_height
         }
@@ -804,9 +820,9 @@ impl RepriseApp {
         let right_width = if compact {
             inner_width
         } else {
-            inner_width - left_width - 32.0
+            inner_width - cover_size - column_gap
         };
-        let max_chars = (right_width / 18.0).clamp(10.0, 80.0) as usize;
+        let max_chars = (right_width / (18.0 * ui)).clamp(10.0, 80.0) as usize;
         let bottom_text = if lyrics_opt.is_some() {
             let mut bottom_parts = Vec::new();
             if !title.trim().is_empty() && title != self.t("player_idle") {
@@ -937,18 +953,18 @@ impl RepriseApp {
             *value += (target - *value) * smoothing;
         }
         let line_focus = self.player.fs_line_focus.clone();
-        let row_heights = lyric_row_heights(&rows, &line_focus);
+        let row_heights = lyric_row_heights(&rows, &line_focus, ui);
         let row_tops = lyric_row_tops(&row_heights);
         let first_center = row_tops
             .first()
             .zip(row_heights.first())
             .map(|(top, height)| top + height * 0.5)
-            .unwrap_or(FS_LINE_HEIGHT * 0.5);
+            .unwrap_or(FS_LINE_HEIGHT * ui * 0.5);
         let last_center = row_tops
             .last()
             .zip(row_heights.last())
             .map(|(top, height)| top + height * 0.5)
-            .unwrap_or(FS_LINE_HEIGHT * 0.5);
+            .unwrap_or(FS_LINE_HEIGHT * ui * 0.5);
         let min_scroll = first_center - pane_height * 0.5 - 4.0;
         let max_scroll = (last_center - pane_height * 0.5 + 4.0).max(min_scroll);
         let target_scroll = if near_end && !rows.is_empty() {
@@ -1017,7 +1033,7 @@ impl RepriseApp {
                         let scroll = this.player.fs_spring.value;
                         let local_y =
                             f32::from(event.position.y - area.top()) + scroll;
-                        let heights = lyric_row_heights(&click_rows, &click_focus);
+                        let heights = lyric_row_heights(&click_rows, &click_focus, ui);
                         let tops = lyric_row_tops(&heights);
                         let Some(row_index) = tops
                             .iter()
@@ -1054,7 +1070,7 @@ impl RepriseApp {
                 )
                 .on_scroll(cx.listener(
                     move |this, event: &gpui::ScrollEvent, _, cx| {
-                        let delta = event.delta.pixel_delta(px(FS_LINE_HEIGHT));
+                        let delta = event.delta.pixel_delta(px(FS_LINE_HEIGHT * ui));
                         let dy = f32::from(delta.y);
                         if dy == 0.0 {
                             return;
@@ -1084,6 +1100,7 @@ impl RepriseApp {
                     line_alphas,
                     line_focus,
                     bounds,
+                    ui,
                 ))
         } else {
             div()
@@ -1113,13 +1130,13 @@ impl RepriseApp {
         let layout = if compact {
             layout
                 .flex_col()
-                .gap_4()
+                .gap(px(16.0 * ui))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .flex_shrink_0()
-                        .gap_3()
+                        .gap(px(12.0 * ui))
                         .child(cover_element)
                         .child(metadata.flex_1()),
                 )
@@ -1127,17 +1144,17 @@ impl RepriseApp {
                 .child(transport)
         } else {
             let info = div()
-                .w(px(if has_side_content { left_width } else { cover_size }))
+                .w(px(cover_size))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_3()
+                .gap(px(12.0 * ui))
                 .child(cover_element)
                 .child(metadata)
                 .child(transport);
             if has_side_content {
-                layout.items_center().gap_8().child(info).child(
+                layout.items_center().gap(px(column_gap)).child(info).child(
                     div()
                         .flex()
                         .flex_col()
@@ -1172,12 +1189,13 @@ impl RepriseApp {
                 .child(background)
                 .child(layout)
                 // 顶部拖拽条：全屏页覆盖原生标题栏，需显式给 Windows 标题栏拖拽区。
+                // 避开右上角窗口按钮区，否则窗口控件的 NC 命中会被拖拽区抢先。
                 .child(
                     div()
                         .absolute()
                         .top_0()
                         .left_0()
-                        .right_0()
+                        .right(px(132.0))
                         .h(px(56.0))
                         .window_control_area(WindowControlArea::Drag),
                 )
@@ -1495,7 +1513,7 @@ impl RepriseApp {
                     .child(div().child(time_text.clone())),
             )
         });
-        let (shuffle_button, repeat_button) = self.playback_mode_buttons(false, cx);
+        let (shuffle_button, repeat_button) = self.playback_mode_buttons(false, 1.0, cx);
         let transport = div()
             .flex()
             .items_center()
@@ -1668,6 +1686,7 @@ impl RepriseApp {
     fn playback_mode_buttons(
         &self,
         fullscreen: bool,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Stateful<Div>) {
         let palette = if fullscreen {
@@ -1682,7 +1701,7 @@ impl RepriseApp {
                 if fullscreen { "fullscreen-shuffle" } else { "player-shuffle" },
                 "player-shuffle",
                 self.t("player_shuffle"),
-                15.0,
+                15.0 * scale,
                 shuffle,
                 false,
                 palette,
@@ -1695,6 +1714,8 @@ impl RepriseApp {
                     cx.notify();
                 },
             )
+            .w(px(26.0 * scale))
+            .h(px(30.0 * scale))
             .when(fullscreen && shuffle, |button| button.bg(rgba(0xffffff33))),
             player_icon_button(
                 if fullscreen { "fullscreen-repeat" } else { "player-repeat" },
@@ -1704,7 +1725,7 @@ impl RepriseApp {
                     RepeatMode::All => "player_repeat_all",
                     RepeatMode::One => "player_repeat_one",
                 }),
-                15.0,
+                15.0 * scale,
                 repeat != RepeatMode::Off,
                 false,
                 palette,
@@ -1717,6 +1738,8 @@ impl RepriseApp {
                     cx.notify();
                 },
             )
+            .w(px(26.0 * scale))
+            .h(px(30.0 * scale))
             .when(fullscreen && repeat != RepeatMode::Off, |button| {
                 button.bg(rgba(0xffffff33))
             }),
@@ -2238,8 +2261,8 @@ struct LyricSecondaryRow {
 }
 
 impl LyricSecondaryRow {
-    fn advance(&self) -> f32 {
-        if self.size >= 15.0 { 20.0 } else { 18.0 }
+    fn advance(&self, scale: f32) -> f32 {
+        (if self.size >= 15.0 { 20.0 } else { 18.0 }) * scale
     }
 }
 
@@ -2324,26 +2347,28 @@ fn attach_secondaries(
     }
 }
 
-fn row_secondaries_height(secondaries: &[LyricSecondaryRow]) -> f32 {
+fn row_secondaries_height(secondaries: &[LyricSecondaryRow], scale: f32) -> f32 {
     if secondaries.is_empty() {
         return 0.0;
     }
-    44.0 + secondaries.iter().map(LyricSecondaryRow::advance).sum::<f32>() + 4.0
+    (44.0 + secondaries.iter().map(|row| row.advance(1.0)).sum::<f32>() + 4.0) * scale
 }
 
 fn lyric_row_heights(
     rows: &[LyricVisualRow],
     line_focus: &[f32],
+    scale: f32,
 ) -> Vec<f32> {
+    let line_height = FS_LINE_HEIGHT * scale;
     let mut heights = Vec::with_capacity(rows.len());
     for row in rows {
         let focus = line_focus.get(row.source).copied().unwrap_or(0.0).clamp(0.0, 1.0);
         let extra = if row.secondaries.is_empty() || focus <= 0.0 {
             0.0
         } else {
-            (row_secondaries_height(&row.secondaries) - FS_LINE_HEIGHT).max(0.0) * focus
+            (row_secondaries_height(&row.secondaries, scale) - line_height).max(0.0) * focus
         };
-        heights.push(FS_LINE_HEIGHT + extra);
+        heights.push(line_height + extra);
     }
     heights
 }
@@ -2640,15 +2665,16 @@ fn lyrics_canvas(
     line_alphas: Vec<f32>,
     line_focus: Vec<f32>,
     pane_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    scale: f32,
 ) -> impl IntoElement {
-    let row_heights = lyric_row_heights(&rows, &line_focus);
+    let row_heights = lyric_row_heights(&rows, &line_focus, scale);
     let row_tops = lyric_row_tops(&row_heights);
     let paint_tops = row_tops.clone();
     canvas(
         move |bounds, window, _cx| {
             pane_bounds.set(bounds);
             let height = f32::from(bounds.size.height);
-            let active_font_size = 24.0 + 10.0 * focus.clamp(0.0, 1.0);
+            let active_font_size = (24.0 + 10.0 * focus.clamp(0.0, 1.0)) * scale;
             let mut agents: Vec<String> = Vec::new();
             for line in &lyrics.lines {
                 if !line.agent.is_empty() && !agents.contains(&line.agent) {
@@ -2665,7 +2691,7 @@ fn lyrics_canvas(
                 let Some(line) = lyrics.lines.get(row.source) else {
                     let base = shape_lyric_text(
                         row.text.clone().into(),
-                        13.0,
+                        13.0 * scale,
                         FontWeight::NORMAL,
                         0xffffff66,
                         window,
@@ -2714,17 +2740,17 @@ fn lyrics_canvas(
                     .map(|active| row.source.saturating_sub(active))
                     .unwrap_or(0);
                 let font_size = if is_background {
-                    18.0
+                    18.0 * scale
                 } else if is_active {
                     active_font_size
                 } else if is_future {
                     match future_distance {
-                        1 => 21.0,
-                        2 => 19.0,
-                        _ => 17.5,
+                        1 => 21.0 * scale,
+                        2 => 19.0 * scale,
+                        _ => 17.5 * scale,
                     }
                 } else {
-                    24.0
+                    24.0 * scale
                 };
                 let weight = if highlight_active {
                     FontWeight::BOLD
@@ -2747,13 +2773,13 @@ fn lyrics_canvas(
                         secondaries.push(ShapedSecondary {
                             shape: shape_lyric_text(
                                 secondary.text.clone().into(),
-                                secondary.size,
+                                secondary.size * scale,
                                 FontWeight::NORMAL,
                                 color,
                                 window,
                             ),
-                            height,
-                            advance: secondary.advance(),
+                            height: height * scale,
+                            advance: secondary.advance(scale),
                         });
                     }
                 }
@@ -2796,7 +2822,7 @@ fn lyrics_canvas(
                             (
                                 WordVisualState::Current(progress),
                                 1.0 + 0.10 * emphasis * curve,
-                                -5.0 * emphasis * curve,
+                                -5.0 * scale * emphasis * curve,
                             )
                         };
                         let shaped = shape_lyric_text(
@@ -2885,9 +2911,9 @@ fn lyrics_canvas(
             items
         },
         move |bounds, items, window, cx| {
-            let line_height = px(FS_LINE_HEIGHT);
-            let content_left = bounds.left() + px(28.0);
-            let content_width = (bounds.size.width - px(56.0)).max(px(40.0));
+            let line_height = px(FS_LINE_HEIGHT * scale);
+            let content_left = bounds.left() + px(28.0 * scale);
+            let content_width = (bounds.size.width - px(56.0 * scale)).max(px(40.0 * scale));
             let width = f32::from(content_width);
             for item in items {
                 let y = bounds.top() + px(paint_tops[item.row_index] - scroll);
@@ -2897,7 +2923,7 @@ fn lyrics_canvas(
                 }
                 let has_words = item.words.is_some();
                 let main_height = if item.active && (!item.secondaries.is_empty() || has_words) {
-                    px(48.0)
+                    px(48.0 * scale)
                 } else {
                     line_height
                 };
@@ -2967,7 +2993,7 @@ fn lyrics_canvas(
                             WordVisualState::Current(progress) => {
                                 paint_word(window, cx, item.base_color, None);
                                 let edge = progress * w;
-                                let feather = (w * 0.35).clamp(4.0, 18.0);
+                                let feather = (w * 0.35).clamp(4.0 * scale, 18.0 * scale);
                                 paint_word(window, cx, 0xffffff60, Some(edge));
                                 paint_word(window, cx, 0xffffffb0, Some(edge - feather * 0.5));
                                 paint_word(window, cx, 0xffffffff, Some(edge - feather));
@@ -3033,14 +3059,14 @@ fn lyrics_canvas(
                     if item.active {
                         if let Some(sweep_x) = item.sweep_x {
                             let edge = (text_left + sweep_x).max(0.0);
-                            let feather = 20.0_f32;
+                            let feather = 20.0_f32 * scale;
                             paint_layout(window, cx, 0xffffff60, Some(edge));
                             paint_layout(window, cx, 0xffffffb0, Some(edge - feather * 0.5));
                             paint_layout(window, cx, 0xffffffff, Some(edge - feather));
                         }
                     }
                 }
-                let mut secondary_y = 44.0;
+                let mut secondary_y = 44.0 * scale;
                 for secondary in &item.secondaries {
                     let _ = secondary.shape.paint(
                         point(content_left, y + px(secondary_y)),
@@ -3070,12 +3096,12 @@ fn lyrics_canvas(
                         let color = (0xffffff00u32) | alpha;
                         let dot = Bounds::new(
                             point(
-                                content_left + px(8.0 + index as f32 * 20.0),
-                                center_y - px(4.0),
+                                content_left + px((8.0 + index as f32 * 20.0) * scale),
+                                center_y - px(4.0 * scale),
                             ),
-                            size(px(8.0), px(8.0)),
+                            size(px(8.0 * scale), px(8.0 * scale)),
                         );
-                        window.paint_quad(fill(dot, rgba(color)).corner_radii(px(4.0)));
+                        window.paint_quad(fill(dot, rgba(color)).corner_radii(px(4.0 * scale)));
                     }
                 }
             }
@@ -3088,6 +3114,7 @@ fn lyrics_canvas(
 fn fullscreen_progress_slider(
     fraction: f32,
     seekable: Option<u64>,
+    scale: f32,
     cx: &mut Context<RepriseApp>,
     preview: impl Fn(&mut RepriseApp, f32) + 'static,
     commit: impl Fn(&mut RepriseApp, f32) + 'static,
@@ -3137,7 +3164,7 @@ fn fullscreen_progress_slider(
         .id("fullscreen-progress")
         .relative()
         .w_full()
-        .h(px(20.0))
+        .h(px(20.0 * scale))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -3146,7 +3173,7 @@ fn fullscreen_progress_slider(
             div()
                 .relative()
                 .w_full()
-                .h(px(4.0))
+                .h(px(4.0 * scale))
                 .rounded_full()
                 .bg(rgba(0xffffff33))
                 .child(
