@@ -49,7 +49,7 @@
 ## 文档与发版
 
 - [x] 中/en README（`README.md` / `README.en.md`）：顶部横版带字 logo + 一句话定位 + 徽章、上游解码库与 GD Studio 致谢、三核心功能与格式支持表、截图画廊（首页/资料库分中英版、全屏播放共用）、快速开始、许可与第三方声明；截图统一存放 `docs/screenshots/`。
-- [ ] 重新发版：待确认版本号后跑 `scripts/release.ps1`（产出 `dist/reprise-windows-x64.zip` + SHA-256），打 tag 并创建 GitHub Release（不主动 push）。
+- [x] 发版 v0.3.0：`scripts/release.ps1` 打包 `dist/reprise-windows-x64.zip`（SHA-256 `a0947ec21d399da19f9925f1ec3ddb1eae7e969790823aab847493077059cf5e`），已 push main / tag 并创建 GitHub Release。
 
 ## 本地资料库
 
