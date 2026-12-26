@@ -37,7 +37,7 @@ Reprise 的解码内核站在开源上游的肩膀上：Apple Music 的 FairPlay
 自动扫描本地目录，归并专辑、抓取封面与歌词、测量响度、支持元数据编辑与手工排序；专辑墙默认一行 5 张，窗口最大化后一行 8 张、封面同步放大。
 
 <p align="center">
-  <img src="docs/screenshots/library-zh.png" alt="Reprise 资料库界面" width="1100">
+  <img src="docs/screenshots/library-zh.webp" alt="Reprise 资料库界面" width="1100">
 </p>
 
 ## 3. WASAPI + ASIO 高保真播放器
@@ -45,7 +45,7 @@ Reprise 的解码内核站在开源上游的肩膀上：Apple Music 的 FairPlay
 信号路径以「不改一个样本」为目标：WASAPI 独占 / 共享与 ASIO（含 ASIO 2.2 Native DSD）双后端，无重采样、无多余 DSP；DoP 1.1 与 Native DSD 位流直通并跳过 ReplayGain / 音量 / PCM 处理；全屏歌词播放带封面取色与轻量律动背景。
 
 <p align="center">
-  <img src="docs/screenshots/fullscreen-player.png" alt="Reprise 全屏歌词播放" width="1100">
+  <img src="docs/screenshots/fullscreen-player.webp" alt="Reprise 全屏歌词播放" width="1100">
 </p>
 
 ### 格式与输出支持

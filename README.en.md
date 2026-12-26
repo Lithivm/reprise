@@ -37,7 +37,7 @@ Three sources share one download queue, naming template, quality priority chain 
 Scans local folders, groups albums, fetches covers and lyrics, measures loudness, and supports tag editing and manual ordering. The album wall shows 5 albums per row in the default window and 8 per row when maximized, with covers scaling accordingly.
 
 <p align="center">
-  <img src="docs/screenshots/library-en.png" alt="Reprise library view" width="1100">
+  <img src="docs/screenshots/library-en.webp" alt="Reprise library view" width="1100">
 </p>
 
 ## 3. WASAPI + ASIO Hi-Fi Player
@@ -45,7 +45,7 @@ Scans local folders, groups albums, fetches covers and lyrics, measures loudness
 The signal path aims to leave every sample untouched: WASAPI exclusive/shared and ASIO (including ASIO 2.2 Native DSD), with no resampling and no superfluous DSP; DoP 1.1 and Native DSD bitstreams pass through untouched, skipping ReplayGain, volume and PCM processing. Fullscreen lyrics playback includes cover-derived color and subtle reactive motion.
 
 <p align="center">
-  <img src="docs/screenshots/fullscreen-player.png" alt="Reprise fullscreen lyrics playback" width="1100">
+  <img src="docs/screenshots/fullscreen-player.webp" alt="Reprise fullscreen lyrics playback" width="1100">
 </p>
 
 ### Format and Output Support
