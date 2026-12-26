@@ -297,6 +297,14 @@ impl RenderStream {
         }
     }
 
+    pub fn clear(&mut self) {
+        match self {
+            Self::Wasapi(_) => {}
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.clear(),
+        }
+    }
+
     pub fn start(&mut self) -> Result<(), OutputError> {
         match self {
             Self::Wasapi(stream) => stream.start(),

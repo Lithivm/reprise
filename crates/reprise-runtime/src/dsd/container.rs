@@ -362,46 +362,52 @@ impl<R: Read + Seek> DsdStream<R> {
             return Ok(0);
         }
         out.clear();
-        out.reserve(deliver * ch);
+        out.resize(deliver * ch, 0);
         if self.info.variant == DsdVariant::Dff {
             // DFF 音频按通道交错存储；一次读完整个请求范围再按通道拆分。
             self.reader
                 .seek(SeekFrom::Start(self.data_start + self.pos * ch as u64))?;
             self.buf.resize(deliver * ch, 0);
             self.reader.read_exact(&mut self.buf)?;
-            for c in 0..ch {
-                for frame in 0..deliver {
-                    out.push(self.buf[frame * ch + c]);
+            for frame in 0..deliver {
+                for c in 0..ch {
+                    out[c * deliver + frame] = self.buf[frame * ch + c];
                 }
             }
             self.pos += deliver as u64;
-            return Ok(deliver);
-        }
-        let mut cur = self.pos;
-        let mut left = deliver;
-        let block = self.block;
-        while left > 0 {
-            let b = cur / block as u64;
-            let lo = (cur % block as u64) as usize;
-            let hi = ((cur + left as u64).min((b + 1) * block as u64) - b * block as u64) as usize;
-            let n = hi - lo;
-            let group_size = block * ch;
-            self.reader
-                .seek(SeekFrom::Start(self.data_start + b * group_size as u64))?;
-            self.buf.resize(group_size, 0);
-            self.reader.read_exact(&mut self.buf)?;
-            for c in 0..ch {
-                let src = &self.buf[c * block + lo..c * block + hi];
-                if self.lsb_first {
-                    out.extend(src.iter().map(|byte| byte.reverse_bits()));
-                } else {
-                    out.extend_from_slice(src);
+        } else {
+            let mut cur = self.pos;
+            let mut left = deliver;
+            let mut written = 0;
+            let block = self.block;
+            while left > 0 {
+                let b = cur / block as u64;
+                let lo = (cur % block as u64) as usize;
+                let hi =
+                    ((cur + left as u64).min((b + 1) * block as u64) - b * block as u64) as usize;
+                let n = hi - lo;
+                let group_size = block * ch;
+                self.reader
+                    .seek(SeekFrom::Start(self.data_start + b * group_size as u64))?;
+                self.buf.resize(group_size, 0);
+                self.reader.read_exact(&mut self.buf)?;
+                for c in 0..ch {
+                    let src = &self.buf[c * block + lo..c * block + hi];
+                    let dst = &mut out[c * deliver + written..c * deliver + written + n];
+                    if self.lsb_first {
+                        for (d, s) in dst.iter_mut().zip(src) {
+                            *d = s.reverse_bits();
+                        }
+                    } else {
+                        dst.copy_from_slice(src);
+                    }
                 }
+                written += n;
+                cur += n as u64;
+                left -= n;
             }
-            cur += n as u64;
-            left -= n;
+            self.pos = cur;
         }
-        self.pos = cur;
         if self.pos == total {
             // 末字节多余位不是有效 DSD 样本，填静音 idle 图样避免满幅阶跃。
             let pad = (total * 8 - self.info.samples) as u32;

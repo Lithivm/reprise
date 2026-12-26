@@ -107,6 +107,67 @@ fn seek_matches_sequential_read_for_both_containers() {
 }
 
 #[test]
+fn dsf_cross_block_reads_keep_channels_planar() {
+    use std::io::Cursor;
+
+    // 构造跨多个 DSF 块的多声道样本，验证 read_bytes 始终输出 ch0[0..n], ch1[0..n]，
+    // 而不是在每个块边界把两个通道的片段交替拼接（seek 后非块对齐读取会触发）。
+    let block = 4096usize;
+    let bytes_per_ch = block * 3 + 576;
+    let padded = bytes_per_ch.div_ceil(block) * block;
+    let sample = |i: usize, c: usize| ((i * 3 + c * 7 + 11) ^ (i >> 8)) as u8;
+    let mut audio = Vec::new();
+    for b in 0..padded / block {
+        for c in 0..2 {
+            for i in b * block..(b + 1) * block {
+                let byte = if i < bytes_per_ch {
+                    sample(i, c).reverse_bits()
+                } else {
+                    0x69
+                };
+                audio.push(byte);
+            }
+        }
+    }
+    // DSF 头：28 字节 DSD 头 + 52 字节 fmt + 12 字节 data 头。
+    let mut dsf = Vec::new();
+    dsf.extend_from_slice(b"DSD ");
+    dsf.extend_from_slice(&28u64.to_le_bytes());
+    dsf.extend_from_slice(&(92 + audio.len() as u64).to_le_bytes());
+    dsf.extend_from_slice(&0u64.to_le_bytes());
+    dsf.extend_from_slice(b"fmt ");
+    dsf.extend_from_slice(&52u64.to_le_bytes());
+    for v in [1u32, 0, 3, 2, 2_822_400, 1] {
+        dsf.extend_from_slice(&v.to_le_bytes());
+    }
+    dsf.extend_from_slice(&(bytes_per_ch as u64 * 8).to_le_bytes());
+    dsf.extend_from_slice(&(block as u32).to_le_bytes());
+    dsf.extend_from_slice(&0u32.to_le_bytes());
+    dsf.extend_from_slice(b"data");
+    dsf.extend_from_slice(&(12 + audio.len() as u64).to_le_bytes());
+    dsf.extend_from_slice(&audio);
+
+    let mut stream = DsdStream::open(Cursor::new(dsf)).unwrap();
+    for (start, len) in [(4095usize, 4096usize), (8189, 4096), (12287, 577)] {
+        stream.seek_bytes(start as u64).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(stream.read_bytes(len, &mut out).unwrap(), len);
+        assert_eq!(out.len(), len * 2);
+        for i in 0..len {
+            let pos = start + i;
+            for c in 0..2 {
+                let want = if pos < bytes_per_ch {
+                    sample(pos, c)
+                } else {
+                    0x69
+                };
+                assert_eq!(out[c * len + i], want, "start={start} len={len} ch{c} i={i}");
+            }
+        }
+    }
+}
+
+#[test]
 fn library_scan_recognizes_dsf_and_dff() {
     for name in ["dsf64.dsf", "dff64.dff"] {
         let path = fixture(name);

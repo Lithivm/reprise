@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -58,6 +58,8 @@ struct Status {
     position: AtomicU64,
     underruns: AtomicU64,
     cancel: AtomicBool,
+    decode_interrupted: AtomicBool,
+    seek: (Mutex<SeekControl>, Condvar),
     volume: AtomicU8,
     applied_volume: AtomicU8,
     active: AtomicBool,
@@ -69,6 +71,16 @@ struct Status {
     ring_capacity: AtomicU64,
     ring_target: AtomicU64,
     output_energy_bits: std::sync::atomic::AtomicU32,
+}
+
+#[derive(Default)]
+struct SeekControl {
+    /// 外部最新 seek 请求（后来者覆盖前者）。
+    request: Option<u64>,
+    /// render 交给 decode 的目标帧。
+    target: Option<u64>,
+    /// 0=正常，1=解码暂停，2=解码器定位，3=定位完成，4=解码已停稳。
+    phase: u8,
 }
 
 impl Status {
@@ -254,6 +266,28 @@ impl Playback {
         self.status.cancel.store(true, Ordering::Relaxed);
     }
 
+    /// ASIO 端点支持不重建驱动的原地 seek：清缓冲后从新位置续流，
+    /// 避免 DSD 格式/驱动反复重启导致破音。返回是否接受原地 seek。
+    pub fn seek_to(&self, frame: u64) -> bool {
+        let dsd = self
+            .status
+            .details
+            .lock()
+            .unwrap()
+            .output
+            .as_ref()
+            .is_some_and(|output| {
+                output.mode == super::OutputMode::Asio
+                    && (output.source.dop
+                        || matches!(output.source.samples, super::SampleKind::Dsd))
+            });
+        if !dsd {
+            return false;
+        }
+        self.status.seek.0.lock().unwrap().request = Some(frame);
+        true
+    }
+
     pub fn set_volume(&self, volume: u8) {
         self.status.volume.store(volume.min(100), Ordering::Relaxed);
     }
@@ -369,7 +403,50 @@ fn decode_queue(
     let mut track_start = 0;
     let mut tags = read_replaygain_tags(&queue[index].path).unwrap_or_default();
     loop {
+        if status.cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let (lock, cv) = &status.seek;
+        let mut control = lock.lock().unwrap();
+        if control.phase == 1 {
+            // render 已暂停 ASIO 并等待本线程退出 decode_frames；phase!=0 期间不会推送旧帧。
+            control.phase = 4; // 已停稳，等待 render 清空缓冲
+            cv.notify_all();
+            while control.phase == 4
+                && !status.cancel.load(Ordering::Relaxed)
+                && !stop.load(Ordering::Relaxed)
+            {
+                control = cv.wait_timeout(control, Duration::from_millis(10)).unwrap().0;
+            }
+            if control.phase == 2 {
+                let target = control.target.take().unwrap_or(0);
+                drop(control);
+                let actual = decoder.seek_frame(target)?;
+                position = actual;
+                track_start = actual;
+                let source = decoder.source_format();
+                let mut boundaries = status.boundaries.lock().unwrap();
+                boundaries.clear();
+                boundaries.push(TrackBoundary {
+                    index,
+                    stream_frame: 0,
+                    duration: decoder.frame_count(),
+                    source,
+                });
+                tags = read_replaygain_tags(&queue[index].path).unwrap_or_default();
+                control = lock.lock().unwrap();
+                control.phase = 3;
+                cv.notify_all();
+            }
+            continue;
+        }
+        drop(control);
         position += decode_frames(&mut decoder, &mut producer, &tags, status, stop)?;
+        if status.decode_interrupted.swap(false, Ordering::AcqRel)
+            || lock.lock().unwrap().phase != 0
+        {
+            continue;
+        }
         if status.cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -433,6 +510,10 @@ fn decode_frames(
     let cancel = &status.cancel;
     let mut count = 0;
     while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+        if status.seek.0.lock().unwrap().phase != 0 {
+            status.decode_interrupted.store(true, Ordering::Release);
+            break;
+        }
         let Some(block) = decoder.read_block()? else {
             break;
         };
@@ -456,7 +537,7 @@ fn decode_frames(
                         for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
                             bytes.copy_from_slice(&sample.to_le_bytes());
                         }
-                        if !push_frame(producer, frame, cancel, stop) {
+                        if !push_frame(producer, frame, status, stop) {
                             return Ok(count);
                         }
                         count += 1;
@@ -467,7 +548,7 @@ fn decode_frames(
                     };
                     for samples in samples.chunks_exact(channels) {
                         let frame = pack_integer_scaled(samples, valid_bits, factor);
-                        if !push_frame(producer, frame, cancel, stop) {
+                        if !push_frame(producer, frame, status, stop) {
                             return Ok(count);
                         }
                         count += 1;
@@ -486,7 +567,7 @@ fn decode_frames(
                         };
                         bytes.copy_from_slice(&scaled.to_le_bytes());
                     }
-                    if !push_frame(producer, frame, cancel, stop) {
+                    if !push_frame(producer, frame, status, stop) {
                         return Ok(count);
                     }
                     count += 1;
@@ -499,7 +580,7 @@ fn decode_frames(
                     for channel in 0..channels {
                         frame[channel] = bytes[channel * frames + i];
                     }
-                    if !push_frame(producer, frame, cancel, stop) {
+                    if !push_frame(producer, frame, status, stop) {
                         return Ok(count);
                     }
                     count += 1;
@@ -543,11 +624,15 @@ fn scale_integer(sample: i32, valid_bits: u32, factor: f64) -> i32 {
 fn push_frame(
     producer: &mut Producer<Frame>,
     frame: Frame,
-    cancel: &AtomicBool,
+    status: &Status,
     stop: &AtomicBool,
 ) -> bool {
     while producer.push(frame).is_err() {
-        if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+        if status.cancel.load(Ordering::Relaxed)
+            || stop.load(Ordering::Relaxed)
+            || status.seek.0.lock().unwrap().phase != 0
+        {
+            status.decode_interrupted.store(true, Ordering::Release);
             return false;
         }
         thread::sleep(Duration::from_millis(2));
@@ -594,6 +679,7 @@ fn render(
     let sample_kind = stream.path().source.samples;
     let is_dop = stream.path().source.dop;
     let bitstream = is_dop || matches!(sample_kind, SampleKind::Dsd);
+    let mut awaiting_start = false;
     loop {
         if status.cancel.load(Ordering::Relaxed) {
             stream.stop()?;
@@ -604,6 +690,52 @@ fn render(
                 }
             }
             return Ok(());
+        }
+        let (lock, cv) = &status.seek;
+        let mut control = lock.lock().unwrap();
+        let frame = control.request.take();
+        if let Some(frame) = frame {
+            // 原地 seek：仅停 ASIO 并清空两端缓冲，不重建驱动/切换 DSD 格式。
+            stream.stop()?;
+            control.phase = 1;
+            cv.notify_all();
+            while control.phase == 1
+                && !done.load(Ordering::Acquire)
+                && !status.cancel.load(Ordering::Relaxed)
+            {
+                control = cv.wait_timeout(control, Duration::from_millis(10)).unwrap().0;
+            }
+            stream.clear();
+            while frames.pop().is_ok() {}
+            control.target = Some(frame);
+            control.phase = 2;
+            cv.notify_all();
+            while control.phase == 2
+                && !done.load(Ordering::Acquire)
+                && !status.cancel.load(Ordering::Relaxed)
+            {
+                control = cv.wait_timeout(control, Duration::from_millis(10)).unwrap().0;
+            }
+            control.phase = 0;
+            cv.notify_all();
+            drop(control);
+            submitted.clear();
+            device_cursor = 0;
+            source_cursor = frame;
+            position = frame;
+            last_device = 0;
+            clock_progress = Instant::now();
+            status.position.store(frame, Ordering::Relaxed);
+            awaiting_start = true;
+            continue;
+        }
+        drop(control);
+        if awaiting_start {
+            if frames.slots() < target && !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            awaiting_start = false;
         }
         if device_cursor > 0 {
             stream.wait(500)?;

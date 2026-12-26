@@ -309,7 +309,18 @@ impl Player {
         if self.paused {
             self.last.position = frame;
         } else if self.worker.is_some() {
-            self.restart(frame);
+            if self.pending.is_none()
+                && self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.seek_to(frame))
+            {
+                self.last.position = frame;
+                self.generation = self.generation.wrapping_add(1);
+                self.last.generation = self.generation;
+            } else {
+                self.restart(frame);
+            }
         } else if self.selected.is_some() {
             self.last.position = frame;
             self.pending = Some(frame);

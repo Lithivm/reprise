@@ -1002,6 +1002,18 @@ impl AsioStream {
         Ok(())
     }
 
+    pub fn clear(&mut self) {
+        // 仅在 ASIOStop 后由渲染线程调用；清空内部环形缓冲并重置交付计数。
+        if self.state.is_null() {
+            return;
+        }
+        let state = unsafe { &*self.state };
+        let consumer = unsafe { &mut *state.consumer.get() };
+        while consumer.pop().is_ok() {}
+        state.delivered.store(0, Ordering::Release);
+        state.underruns.store(0, Ordering::Release);
+    }
+
     pub fn wait(&mut self, timeout_ms: u32) -> Result<(), OutputError> {
         self.check_invalidated()?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
