@@ -358,12 +358,17 @@ fn prune_empty_dirs(files: &[String], roots: &[std::path::PathBuf]) {
     }
 }
 
-fn meta_cell(pal: crate::theme::Palette, label: &'static str, value: String) -> Div {
+fn meta_cell(
+    pal: crate::theme::Palette,
+    label: &'static str,
+    value: String,
+    scale: f32,
+) -> Div {
     div()
         .flex()
         .items_start()
         .gap_1()
-        .text_sm()
+        .text_size(px(14.0 * scale))
         .child(div().text_color(rgb(pal.muted)).child(format!("{label}:")))
         .child(div().child(value))
 }
@@ -2278,12 +2283,12 @@ impl RepriseApp {
         cx.notify();
     }
 
-    pub fn view_library(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn view_library(&mut self, viewport_height: f32, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
         if self.library.selected_album.is_some() {
             if let Some(detail) = self.library.detail.clone() {
-                return self.render_album_detail(&detail, cx);
+                return self.render_album_detail(&detail, viewport_height, cx);
             }
         }
         let mut page = widgets::page().child(widgets::page_header(
@@ -2859,9 +2864,16 @@ impl RepriseApp {
         }
     }
 
-    fn render_album_detail(&mut self, detail: &AlbumDetail, cx: &mut Context<Self>) -> Div {
+    fn render_album_detail(
+        &mut self,
+        detail: &AlbumDetail,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         let album = &detail.album;
+        // 仅上半部分（封面与专辑信息）随分辨率等比缩放，下方歌曲列表保持原尺寸。
+        let ui = (viewport_height / 1080.0).clamp(1.0, 3.0);
         let title = if album.title.trim().is_empty() {
             self.t("lib_album_unknown").to_owned()
         } else {
@@ -2873,7 +2885,7 @@ impl RepriseApp {
             0,
             format!("album:{}", album.key),
             album_cover_image.clone(),
-            200.0,
+            200.0 * ui,
             true,
             CoverTarget::Album {
                 paths: detail.tracks.iter().map(|t| t.path.clone()).collect(),
@@ -2914,13 +2926,19 @@ impl RepriseApp {
         let album_meta = div()
             .flex()
             .flex_wrap()
-            .gap_x_4()
-            .gap_y_1()
-            .child(meta_cell(pal, self.t("lib_meta_album"), dash(&album.title)))
+            .gap_x(px(16.0 * ui))
+            .gap_y(px(4.0 * ui))
+            .child(meta_cell(
+                pal,
+                self.t("lib_meta_album"),
+                dash(&album.title),
+                ui,
+            ))
             .child(meta_cell(
                 pal,
                 self.t("lib_meta_album_artist"),
                 dash(&album.album_artist),
+                ui,
             ))
             .child(meta_cell(
                 pal,
@@ -2929,6 +2947,7 @@ impl RepriseApp {
                     .year
                     .map(|y| y.to_string())
                     .unwrap_or_else(|| "—".to_owned()),
+                ui,
             ))
             .child(meta_cell(
                 pal,
@@ -2938,6 +2957,7 @@ impl RepriseApp {
                 } else {
                     genres.join(" / ")
                 },
+                ui,
             ));
 
         let close = widgets::icon_button(
@@ -3049,23 +3069,28 @@ impl RepriseApp {
         let header = div()
             .flex()
             .items_start()
-            .gap_4()
+            .gap(px(16.0 * ui))
             .flex_shrink_0()
             .child(cover)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(8.0 * ui))
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(24.0))
+                            .text_size(px(24.0 * ui))
                             .font_weight(FontWeight::BOLD)
                             .child(title),
                     )
-                    .child(div().text_sm().text_color(rgb(pal.muted)).child(meta_line))
+                    .child(
+                        div()
+                            .text_size(px(14.0 * ui))
+                            .text_color(rgb(pal.muted))
+                            .child(meta_line),
+                    )
                     .child(album_meta),
             )
             .child(actions);
