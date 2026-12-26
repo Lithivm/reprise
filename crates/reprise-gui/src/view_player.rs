@@ -483,12 +483,14 @@ impl RepriseApp {
             let Some(visual) = visual.filter(|_| opacity > 0.0) else {
                 continue;
             };
-            let blend = 0.5 - 0.5 * (elapsed * 0.42).cos();
+            let blend = 0.5 - 0.5 * (elapsed * 0.55).cos();
             for (index, field) in visual.fields.iter().enumerate() {
-                let angle = elapsed * (0.34 + index as f32 * 0.07) + index as f32 * 2.4;
-                let zoom = 1.50 + 0.16 * angle.sin() + 0.20 * energy;
-                let left = viewport_width * ((1.0 - zoom) * 0.5 + 0.15 * angle.cos());
-                let top = viewport_height * ((1.0 - zoom) * 0.5 + 0.15 * angle.sin());
+                let angle = elapsed * (0.48 + index as f32 * 0.10) + index as f32 * 2.4;
+                let zoom = 1.62 + 0.24 * angle.sin() + 0.36 * energy;
+                // 位移与缩放联动，避免放大到下限附近时露出画布边缘。
+                let pan = ((zoom - 1.0) * 0.45).min(0.28);
+                let left = viewport_width * ((1.0 - zoom) * 0.5 + pan * angle.cos());
+                let top = viewport_height * ((1.0 - zoom) * 0.5 + pan * angle.sin());
                 let layer_opacity = if index == 0 { opacity } else { opacity * blend };
                 background = background.child(
                     img(Arc::clone(field))
@@ -920,9 +922,12 @@ impl RepriseApp {
         let interlude = lyrics_opt
             .as_ref()
             .and_then(|lyrics| lyrics.interlude_at_with_lead(position_ms, 700));
+        let interlude_active = lyrics_opt
+            .as_ref()
+            .and_then(|lyrics| lyrics.interlude_at(position_ms));
         let near_end = duration_ms
             .is_some_and(|end| end > 0 && position_ms + 2_000 >= end);
-        let highlight = if near_end || interlude.is_some() {
+        let highlight = if near_end || interlude_active.is_some() {
             None
         } else {
             display_active
@@ -2784,6 +2789,7 @@ fn lyrics_canvas(
                 let future_distance = active
                     .map(|active| row.source.saturating_sub(active))
                     .unwrap_or(0);
+                let row_focus = line_focus.get(row.source).copied().unwrap_or(0.0);
                 let font_size = if is_background {
                     18.0 * scale
                 } else if is_active {
@@ -2795,7 +2801,8 @@ fn lyrics_canvas(
                         _ => 17.5 * scale,
                     }
                 } else {
-                    24.0 * scale
+                    // 进入间奏时随 line_focus 平滑回落，避免字号从 34 直接跳到 24。
+                    (24.0 + 10.0 * row_focus) * scale
                 };
                 let weight = if highlight_active {
                     FontWeight::BOLD
@@ -3143,19 +3150,21 @@ fn lyrics_canvas(
                 }
             }
             if let Some((start, end)) = interlude {
-                let appear_start = start.saturating_sub(700);
+                let appear_start = start.saturating_sub(650);
                 if position_ms >= appear_start && position_ms < end {
                     let center_y = bounds.top() + bounds.size.height * 0.5;
-                    let fade_in =
-                        ((position_ms.saturating_sub(appear_start) as f32) / 450.0).clamp(0.0, 1.0);
-                    let fade_out =
-                        ((end.saturating_sub(position_ms) as f32) / 350.0).clamp(0.0, 1.0);
+                    let smooth = |t: f32| {
+                        let t = t.clamp(0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    };
+                    let fade_in = smooth((position_ms.saturating_sub(appear_start) as f32) / 650.0);
+                    let fade_out = smooth((end.saturating_sub(position_ms) as f32) / 350.0);
                     let fade = fade_in * fade_out;
                     let elapsed = position_ms.saturating_sub(appear_start) as f32 / 1000.0;
                     for index in 0..3u64 {
-                        let phase = elapsed * 4.2 - index as f32 * 0.8;
-                        let breath = (phase.sin() * 0.5 + 0.5).powf(1.6);
-                        let alpha = ((0.22 + 0.72 * breath) * fade * 255.0).min(255.0) as u32;
+                        let phase = elapsed * 3.6 - index as f32 * 0.7;
+                        let breath = (phase.sin() * 0.5 + 0.5).powf(1.4);
+                        let alpha = ((0.32 + 0.58 * breath) * fade * 255.0).min(255.0) as u32;
                         let color = (0xffffff00u32) | alpha;
                         let dot = Bounds::new(
                             point(

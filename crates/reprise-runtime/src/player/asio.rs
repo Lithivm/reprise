@@ -555,7 +555,7 @@ extern "C" fn asio_message(
     }
 }
 
-/// 按 ASIOGetBufferSize 的约束选择驱动缓冲大小：尽量不少于 10ms，尊重 granularity。
+/// 按 ASIOGetBufferSize 的约束选择驱动缓冲大小：PCM 约 10ms，DSD 约 40ms，尊重 granularity。
 fn choose_buffer_size(
     min_size: c_long,
     max_size: c_long,
@@ -569,8 +569,9 @@ fn choose_buffer_size(
     }
     let min_size = min_size.max(8);
     // DSD 的 source.signal.rate 为每秒字节数，ASIO bufferSize 以 DSD 采样（bit）计。
+    // DSD 位率高、回调密集，缓冲目标显著大于 PCM，避免在 GUI 负载下欠载卡顿。
     let desired = (if rate > 0 {
-        let frames = u64::from(rate) / 100;
+        let frames = u64::from(rate) / if dsd { 25 } else { 100 };
         if dsd { frames * 8 } else { frames }
     } else {
         0u64
@@ -1028,8 +1029,8 @@ impl AsioStream {
         self.check_invalidated()?;
         let free = self.producer.slots();
         let queued = self.ring_total.saturating_sub(free);
-        // 启动时预留两块，保证 ASIOStart 预填充后首回调仍有数据；稳态维持约两块排队。
-        let room = (self.capacity * 2).saturating_sub(queued);
+        // 启动时预留三块，保证 ASIOStart 预填充后仍有充足余量；稳态维持约三块排队。
+        let room = (self.capacity * 3).saturating_sub(queued);
         Ok(room.min(free))
     }
 
@@ -1211,22 +1212,22 @@ mod tests {
     }
 
     #[test]
-    fn chooses_at_least_ten_milliseconds() {
+    fn chooses_dsd_buffer_larger_than_pcm() {
         // 44.1kHz PCM：10ms ≈ 441 帧，向上取到 512。
         assert_eq!(choose_buffer_size(8, 2048, 128, -1, false, 44_100).unwrap(), 512);
-        // DSD64：10ms ≈ 28224 bit，granularity=32 且 min=512 时正好对齐。
+        // DSD64：40ms ≈ 112896 bit，power-of-two 向上取到 131072（46.4ms）。
         assert_eq!(
-            choose_buffer_size(512, 65_536, 8192, 32, true, 352_800).unwrap(),
-            28_224
+            choose_buffer_size(512, 131_072, 8192, -1, true, 352_800).unwrap(),
+            131_072
         );
-        // DSD256：上限不足 10ms 时取驱动上限。
+        // DSD256：上限不足 40ms 时取驱动上限。
         assert_eq!(
             choose_buffer_size(512, 65_536, 8192, 32, true, 1_411_200).unwrap(),
             65_536
         );
         assert_eq!(
-            choose_buffer_size(512, 131_072, 8192, -1, true, 1_411_200).unwrap(),
-            131_072
+            choose_buffer_size(2048, 524_288, 131_072, -1, true, 1_411_200).unwrap(),
+            524_288
         );
     }
 
@@ -1328,4 +1329,3 @@ mod integration_tests {
         }
     }
 }
-

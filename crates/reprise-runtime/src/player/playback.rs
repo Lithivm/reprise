@@ -311,7 +311,7 @@ fn play(
         details.duration = decoder.frame_count();
         details.output = Some(stream.path().clone());
     }
-    let scratch = vec![0; stream.capacity() * stream.block_align() * 2];
+    let scratch = vec![0; stream.capacity() * stream.block_align() * 3];
     let ring_capacity = stream.capacity() * 8;
     let ring_target = stream.capacity() * 3;
     let (producer, mut consumer) = RingBuffer::new(ring_capacity);
