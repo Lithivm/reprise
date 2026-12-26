@@ -47,7 +47,7 @@ pub struct OutputPath {
 impl OutputPath {
     pub fn bit_perfect(&self, volume: u8) -> bool {
         if self.source.dop {
-            return self.mode == OutputMode::Exclusive;
+            return self.mode != OutputMode::Shared;
         }
         self.mode != OutputMode::Shared
             && volume == 100

@@ -718,9 +718,6 @@ impl AsioStream {
 
     fn open_inner(driver: &str, source: SourceFormat) -> Result<Self, OutputError> {
         let dsd = matches!(source.samples, SampleKind::Dsd);
-        if dsd && !source.dop {
-            // 仅处理 native DSD（DoP 走 PCM 24-in-32 路径）。
-        }
         let channels = source.signal.channels.count();
         if !matches!(channels, 1 | 2) {
             return Err(OutputError::UnsupportedFormat);
@@ -1186,6 +1183,59 @@ mod tests {
     }
 
     #[test]
+    fn dop_words_survive_asio_pcm_encoding() {
+        // DoP 1.1 的 24-bit 字：marker 在最高字节，低 16 位为两个 DSD 字节。
+        // 编码为 ASIO 整数容器时不得再左移/截断，否则 marker 丢失。
+        let kind = SampleKind::Integer { valid_bits: 24 };
+        for word in [0x05_69_96_00u32 as i32, 0xFA_AA_55_00u32 as i32] {
+            let mut frame = [0u8; 8];
+            frame[..4].copy_from_slice(&word.to_le_bytes());
+            frame[4..8].copy_from_slice(&word.to_le_bytes());
+            for ty in [
+                ASIOST_INT32_LSB,
+                ASIOST_INT32_LSB24,
+                ASIOST_INT24_LSB,
+                ASIOST_INT32_MSB24,
+                ASIOST_INT24_MSB,
+            ] {
+                assert!(pcm_type_supported(ty, kind), "type {ty} rejects 24-bit");
+                let mut encoded = [0u8; 8];
+                for channel in 0..2 {
+                    let (bytes, width) =
+                        encode_pcm_sample(canonical_from_frame(kind, &frame, channel), ty)
+                            .unwrap();
+                    encoded[channel * width..(channel + 1) * width]
+                        .copy_from_slice(&bytes[..width]);
+                }
+                let width = driver_pcm_info(ty).unwrap().0;
+                let payload = &encoded[..width];
+                let decoded = if matches!(
+                    ty,
+                    ASIOST_INT32_MSB24 | ASIOST_INT24_MSB
+                ) {
+                    let mut clone = payload.to_vec();
+                    clone.reverse();
+                    clone
+                } else {
+                    payload.to_vec()
+                };
+                let expected: Vec<u8> = if ty == ASIOST_INT32_LSB {
+                    // 32-bit 容器左对齐：DoP 字直接占满 32 bit。
+                    word.to_le_bytes().to_vec()
+                } else {
+                    (word as u32 >> 8).to_le_bytes()[..3].to_vec()
+                };
+                assert_eq!(
+                    &decoded[..expected.len()],
+                    &expected[..],
+                    "DoP word 0x{:08x} corrupted for ASIO type {ty}",
+                    word as u32
+                );
+            }
+        }
+    }
+
+    #[test]
     fn validates_pcm_types_by_valid_bits() {
         assert!(pcm_type_supported(
             ASIOST_INT32_LSB,
@@ -1329,7 +1379,8 @@ mod integration_tests {
         let dsd = SourceFormat {
             codec: CODEC_TYPE_FLAC,
             signal: SignalSpec {
-                rate: 2_822_400,
+                // 播放器帧单位 = 每通道 1 DSD 字节，ASIO 位率由此 ×8。
+                rate: 352_800,
                 channels: Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
             },
             samples: SampleKind::Dsd,

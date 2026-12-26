@@ -89,6 +89,13 @@ fn dop_output_path_is_bit_perfect_and_ignores_volume() {
     assert!(path.bit_perfect(100));
     assert!(path.bit_perfect(42));
     assert!(path.reasons(42).is_empty());
+    // DoP 走 ASIO 24-in-32 直通时同样是位精确。
+    let asio = OutputPath {
+        mode: OutputMode::Asio,
+        ..path
+    };
+    assert!(asio.bit_perfect(42));
+    assert!(asio.reasons(42).is_empty());
 }
 
 fn read_all_source(path: &Path) -> reprise_runtime::player::SourceFormat {

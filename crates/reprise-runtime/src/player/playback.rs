@@ -794,7 +794,7 @@ fn render(
         if !bitstream && volume != 100 {
             scale_pcm(&mut buffer[..valid * align], sample_kind, volume);
         }
-        let target_energy = pcm_energy(&buffer[..valid * align], sample_kind);
+        let target_energy = pcm_energy(&buffer[..valid * align], sample_kind, is_dop);
         let energy_now = Instant::now();
         let dt = energy_now
             .duration_since(energy_written_at)
@@ -890,7 +890,21 @@ fn scale_pcm(bytes: &mut [u8], kind: SampleKind, volume: u8) {
     }
 }
 
-fn pcm_energy(bytes: &[u8], kind: SampleKind) -> f32 {
+fn pcm_energy(bytes: &[u8], kind: SampleKind, dop: bool) -> f32 {
+    if dop {
+        // DoP 字小端存放为 [0x00, d1, d0, marker]，只取 DSD 载荷计算位密度能量。
+        let mut sum = 0.0_f64;
+        let mut count = 0u64;
+        for word in bytes.chunks_exact(4) {
+            for &byte in &word[1..3] {
+                let ones = byte.count_ones();
+                let value = (ones as f32 * 2.0 - 8.0) / 8.0;
+                sum += f64::from(value) * f64::from(value);
+                count += 1;
+            }
+        }
+        return energy_from_sum(sum, count);
+    }
     let mut sum = 0.0_f64;
     let mut count = 0u64;
     match kind {
@@ -929,6 +943,10 @@ fn pcm_energy(bytes: &[u8], kind: SampleKind) -> f32 {
             }
         }
     }
+    energy_from_sum(sum, count)
+}
+
+fn energy_from_sum(sum: f64, count: u64) -> f32 {
     if count == 0 {
         return 0.0;
     }
@@ -959,14 +977,24 @@ mod tests {
     fn pcm_energy_is_silent_for_zero_and_high_for_full_scale() {
         let silent = [0u8; 16];
         let float = SampleKind::Float { lossless: true };
-        assert_eq!(pcm_energy(&silent, float), 0.0);
+        assert_eq!(pcm_energy(&silent, float, false), 0.0);
         let full = [f32::to_le_bytes(1.0), f32::to_le_bytes(-1.0)].concat();
-        assert!(pcm_energy(&full, float) > 0.95);
+        assert!(pcm_energy(&full, float, false) > 0.95);
         let quiet = [f32::to_le_bytes(0.05), f32::to_le_bytes(-0.05)].concat();
-        let quiet_energy = pcm_energy(&quiet, float);
+        let quiet_energy = pcm_energy(&quiet, float, false);
         assert!(quiet_energy > 0.0 && quiet_energy < 0.3);
         let pcm16 = [i16::to_le_bytes(i16::MAX), i16::to_le_bytes(i16::MIN)].concat();
-        assert!(pcm_energy(&pcm16, SampleKind::Integer { valid_bits: 16 }) > 0.95);
+        assert!(pcm_energy(
+            &pcm16,
+            SampleKind::Integer { valid_bits: 16 },
+            false
+        ) > 0.95);
+        // DoP 静音字（marker + 0x69 载荷）应视为静音，不被 marker 当作 PCM 幅度。
+        let dop_idle = [0x00, 0x69, 0x69, 0x05, 0x00, 0x69, 0x69, 0xFA];
+        assert_eq!(
+            pcm_energy(&dop_idle, SampleKind::Integer { valid_bits: 24 }, true),
+            0.0
+        );
     }
 
     #[test]
