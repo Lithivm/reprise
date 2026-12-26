@@ -6,7 +6,7 @@
 //!   再走统一的下载与打标流程（标签载荷仍用 AMDL 对齐的 `TrackMetadata`，
 //!   见 `reprise-auth::live::catalog::CatalogTrack::to_track_metadata`）。
 //!
-//! 设计背景与已确认决策见仓库根 `MULTI_SOURCE.md` 与 `TODO.md` 的「多源扩展」节。
+//! 设计背景与已确认决策见 `docs/MULTI_SOURCE.md` 与 `TODO.md` 的「多源扩展」节。
 //! 实现路线：借参考逻辑 + ureq 自实现（不引 tokio/reqwest）。
 
 use std::fmt;

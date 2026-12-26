@@ -3,7 +3,7 @@
 > **地位**：播放部分的规范性来源。实现、测试、UI 展示与后续扩展均以本文件为准；与 `PLAYER_RESEARCH.md` 冲突时以本文件为准（调研文档保留为依据与背景）。本规范不因开发机器是否有声卡而妥协。
 > **规范用语**：**必须 / 不得**（MUST / MUST NOT，可验收）、**应该**（SHOULD，偏离需说明）、**可以**（MAY，可选）。
 > **平台范围**：首期 Windows（WASAPI）。解码、信号路径、队列与状态机为平台无关逻辑；输出后端可替换（后续 ASIO）。
-> **关联文档**：`PLAYER_RESEARCH.md`（调研依据）、`TODO.md`（进度与排期）。
+> **关联文档**：`PLAYER_RESEARCH.md`（调研依据）、`../TODO.md`（进度与排期）。
 > **状态**：v0.1 首版，待实现验证后修订。
 
 ## 1. 目标与非目标
@@ -189,7 +189,7 @@
 ## 12. 后续扩展接口（SP-EXT，非本期实现）
 
 - **SP-EXT-01** 处理链接口：为数字音量、ReplayGain、EQ、淡入淡出、重采样预留结构化阶段；每个阶段必须能报告自身 `Processing` 标志，`BitPerfect` 仍按 SP-SIG-02 推导。
-- **SP-EXT-02** 输出后端接口：ASIO 作为与 WASAPI 并列的输出后端实现同一设备租约/信号路径/状态机语义；ASIO 配置页使用 Steinberg 官方 ASIO logo（原样、不修改、遵守 ASIO Usage Guidelines，不用于产品名）。ASIO SDK 以 GPLv3  vendored 于 `third_party/asio-sdk`（与 AGPL-3.0 兼容），自研最小 FFI + `cc` 编译（不引 bindgen/LLVM），`asio` 为默认关闭的可选 feature；native DSD 随本阶段实施（SP-DSD-07）。实现见 `DONE.md`「ASIO 输出后端与 native DSD」。
+- **SP-EXT-02** 输出后端接口：ASIO 作为与 WASAPI 并列的输出后端实现同一设备租约/信号路径/状态机语义；ASIO 配置页使用 Steinberg 官方 ASIO logo（原样、不修改、遵守 ASIO Usage Guidelines，不用于产品名）。ASIO SDK 以 GPLv3  vendored 于 `third_party/asio-sdk`（与 AGPL-3.0 兼容），自研最小 FFI + `cc` 编译（不引 bindgen/LLVM），`asio` 为默认关闭的可选 feature；native DSD 随本阶段实施（SP-DSD-07）。实现见 `../DONE.md`「ASIO 输出后端与 native DSD」。
 - **SP-EXT-03** APE/WavPack 解码、系统媒体控制（SMTC）、多声道直通、硬件音量控制（如使用）均作为后续扩展；加入时必须更新本规范对应条款与验收矩阵。DSD 见 SP-DSD。
 
 ## 13. 开放问题（SP-OPEN）
@@ -198,9 +198,9 @@
 2. 音频硬件音量控制（`IAudioEndpointVolume`）是否作为独立于应用数字音量的可选路径。
 3. 多声道（>2）直通的端点能力判定与布局匹配细节。
 4. 硬件回环 bit-perfect 实测样张/流程是否固定为每次发布验收项。
-5. 后续阶段（音量/ReplayGain/EQ/重采样/ASIO）的逐期范围与排期（见 `TODO.md`）；DSD 软解如后续需要，按 SP-DSD-01 评估。
+5. 后续阶段（音量/ReplayGain/EQ/重采样/ASIO）的逐期范围与排期（见 `../TODO.md`）；DSD 软解如后续需要，按 SP-DSD-01 评估。
 
 ## 14. 追溯
 
 - 调研依据：`PLAYER_RESEARCH.md`（WASAPI 语义、MMCSS、mpv/Ardour/CamillaDSP/JUCE 行为参考、专业软件可靠性）。
-- 进度：`TODO.md`。
+- 进度：`../TODO.md`。

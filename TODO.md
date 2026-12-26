@@ -12,7 +12,7 @@
 
 ## 本地播放器
 
-- [ ] **P1 播放器剩余验收矩阵**：完成其余验收矩阵，含实际设备失效及恢复、96 kHz/32 位 DAC 指示、系统提示音与失焦行为、硬件数字回环。逐项结果见 `PLAYER_SPEC.md`；已落地部分见 `DONE.md`。
+- [ ] **P1 播放器剩余验收矩阵**：完成其余验收矩阵，含实际设备失效及恢复、96 kHz/32 位 DAC 指示、系统提示音与失焦行为、硬件数字回环。逐项结果见 `docs/PLAYER_SPEC.md`；已落地部分见 `DONE.md`。
 - P2 体验扩展（ReplayGain 播放接入/设置页 UI/侧栏监控）已完成，见 `DONE.md`；其他处理与后端按 SP-EXT 单独评估。
 
 ### DSD 直通（SP-DSD，不做软解；D1–D4 已完成，见 DONE.md）
@@ -40,7 +40,7 @@
 
 ### 暂不做（已记录，待后续排期）
 
-- [ ] **SP-SIG-05 标签口径待定**：`PLAYER_SPEC.md` 的 SP-SIG-02(5) / SP-SIG-05(2) 要求「整数源容器比特宽度必须等于有效位深」，即 16-bit 源装进 24/32-bit ASIO 容器一律标 `BitDepthConverted`、不算 bit-perfect；但物理上左对齐零扩展数值无损。当前 `OutputPath::bit_perfect()` 未按容器位宽判定（不做 bit-perfect UI 显示）；ASIO 侧已补齐 `output_valid_bits` / `bound_channels` / `device_channels` 与 `ReplayGainApplied` 原因（真正丢精度仍报 `BitDepthConverted`，而 `pcm_type_supported` 已在开流时拒绝源位深 > 驱动有效位）。待定口径：A 严格按规格 / B 按物理零改动放宽并修订 SPEC / C 双层口径（bit-perfect 严格 + 独立「数值无损」指示）。
+- [ ] **SP-SIG-05 标签口径待定**：`docs/PLAYER_SPEC.md` 的 SP-SIG-02(5) / SP-SIG-05(2) 要求「整数源容器比特宽度必须等于有效位深」，即 16-bit 源装进 24/32-bit ASIO 容器一律标 `BitDepthConverted`、不算 bit-perfect；但物理上左对齐零扩展数值无损。当前 `OutputPath::bit_perfect()` 未按容器位宽判定（不做 bit-perfect UI 显示）；ASIO 侧已补齐 `output_valid_bits` / `bound_channels` / `device_channels` 与 `ReplayGainApplied` 原因（真正丢精度仍报 `BitDepthConverted`，而 `pcm_type_supported` 已在开流时拒绝源位深 > 驱动有效位）。待定口径：A 严格按规格 / B 按物理零改动放宽并修订 SPEC / C 双层口径（bit-perfect 严格 + 独立「数值无损」指示）。
 - [ ] **输出起始通道偏移 UI**（SP-EXT-02）：部分 ASIO 驱动按通道块输出（如仅 1/2 声道设备起始通道为 2/3 / 3/4），需要可配置起始通道；当前按驱动报告的前 N 个通道绑定。
 - [ ] **Atmos / 高度与对象声道**：E-AC-3 JOC、Dolby MAT、5.1.4 / 7.1.4 及以上布局暂不支持；当前只做 1–8 声道标准平面布局 PCM（`0x73F` mask 子集）与 ATSC Lo/Ro 自动下混，见 `DONE.md` 最新条目。
 - [ ] **DSD 多声道下混**：需 DSD→PCM 软解与 ΔΣ 重调制，与 SP-DSD「不做软解、纯直通」冲突，暂不实施。
@@ -75,4 +75,4 @@
 
 - [ ] **Apple Music 正式目录 API 搜索（远期）**：把 Apple 搜索主路径从 iTunes Search API 迁到 `amp-api.music.apple.com/v1/catalog/{storefront}/search`（MusicKit/Apple Music API，需 developer token，可选 media-user-token），补齐 storefront/语言、token 刷新与匿名 fallback，评估替换现有 iTunes `entity=song` 反推专辑补丁。
 - [ ] **radio 功能**：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、`runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。不阻塞 CLI 主路径；CLI 的 `radio` 子命令可后补。
-- [ ] **高性能本地播放器（远期工程；评估见 `PLAYER_RESEARCH.md`，规范见 `PLAYER_SPEC.md`）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。范围收窄为最纯粹的高保真播放：不做 DSP/可视化/上采样；内核=解码（symphonia）→ 缓冲/时钟 → 输出（WASAPI 独占优先 + 共享兜底，ASIO 可选后置）+ 播放状态机 + 基础 UI。工作量巨大，仍未排期；规范性要求（决策/引擎不变量/验收矩阵）以 `PLAYER_SPEC.md` 为准。
+- [ ] **高性能本地播放器（远期工程；评估见 `docs/PLAYER_RESEARCH.md`，规范见 `docs/PLAYER_SPEC.md`）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。范围收窄为最纯粹的高保真播放：不做 DSP/可视化/上采样；内核=解码（symphonia）→ 缓冲/时钟 → 输出（WASAPI 独占优先 + 共享兜底，ASIO 可选后置）+ 播放状态机 + 基础 UI。工作量巨大，仍未排期；规范性要求（决策/引擎不变量/验收矩阵）以 `docs/PLAYER_SPEC.md` 为准。

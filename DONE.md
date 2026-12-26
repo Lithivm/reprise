@@ -148,7 +148,7 @@ CLI 设计原则（先定接口再实现）：
 
 ## 本地资料库（L1–L4 已完成；剩余项见 TODO.md）
 
-> 定位：GUI 首个默认首页“资料库”的本地音乐管理能力；CLI 只负责下载，不要求等价曲库命令。调研记录见 `LIBRARY_RESEARCH.md`。设计已结合真实下载产物（Radiohead《The Bends》12 首 ALAC/M4A）采样验证并定稿。
+> 定位：GUI 首个默认首页“资料库”的本地音乐管理能力；CLI 只负责下载，不要求等价曲库命令。调研记录见 `docs/LIBRARY_RESEARCH.md`。设计已结合真实下载产物（Radiohead《The Bends》12 首 ALAC/M4A）采样验证并定稿。
 
 **已确认决策**：
 - **索引模型**：文件系统是唯一事实来源，SQLite 仅作可删除重建的查询缓存；扫描只读，根目录等用户设置进配置，不依赖索引。
@@ -190,7 +190,7 @@ CLI 设计原则（先定接口再实现）：
 - [x] **L2 元数据/封面编辑**（部分收尾）
   - 已做：单曲元数据双列编辑弹窗（内嵌写回、原子替换、失败不变原文件）；封面悬浮编辑（单曲/专辑，内嵌+外置替换）；专辑菜单（删除=移入回收站并清理封面/歌词侧车/空目录、打开文件位置）；后台增量重扫刷新索引；曲目展开元数据展示
   - 滞后：冲突检测、备份、局部刷新（用户确认当前全局重扫足够）；歌词编辑暂不做（全屏歌词展示已另行完成）；专辑级统一微调不做（多选批量编辑用于散曲合并/部分字段修订，见 L4）
-- [x] **L3 响度测量与写入**（主体完成，见 `LOUDNESS_RESEARCH.md`）
+- [x] **L3 响度测量与写入**（主体完成，见 `docs/LOUDNESS_RESEARCH.md`）
   - 选型：`symphonia`（all features，纯 Rust/MPL-2.0）+ `ebur128`（MIT）+ 自研多相插值 True Peak（倍数 1/2/4/8 可编辑，48-tap 窗 sinc）；真实 M4A/ALAC 专辑验证可解码测量（12 首 x4 并行后 ≈15.7s release）
   - 测量：每曲 EBU R128 集成响度 + LRA + True Peak；专辑用多实例门限聚合（`loudness_global_multiple`）与最大峰值
   - 写入：ReplayGain 四件套（`REPLAYGAIN_TRACK/ALBUM_GAIN/PEAK`，原子替换、失败隔离）；参考响度预设（ReplayGain -18 / EBU -23 / Streaming -14 / Apple -16，可切换并持久化 `[gui].replaygain_target_lufs`）；`replaygain_true_peak_oversample` 可编辑并持久化
@@ -210,12 +210,12 @@ CLI 设计原则（先定接口再实现）：
   - [x] 播放归一化纯函数：`library/replaygain.rs` 解析 `REPLAYGAIN_*` 并回退 R128 Q7.8（+5 dB 到 -18 LUFS）、preamp 与峰值防削波、album 回退 track、仅 R128 无峰值不预测削波；6 单测（含写读回环）
 
 **待调研**：
-- [x] 调研成熟开源资料库的索引/扫描/专辑归并/编辑/响度设计（Navidrome、Strawberry、beets、Kodi、Jellyfin、gonic、Quod Libet）；成果见 `LIBRARY_RESEARCH.md`
-- [x] 结合真实下载产物确认 6 条暂定设计、封面/歌词识别规则（见 `LIBRARY_RESEARCH.md` 采样节）；更多旧库边界情况用测试 fixture 覆盖
+- [x] 调研成熟开源资料库的索引/扫描/专辑归并/编辑/响度设计（Navidrome、Strawberry、beets、Kodi、Jellyfin、gonic、Quod Libet）；成果见 `docs/LIBRARY_RESEARCH.md`
+- [x] 结合真实下载产物确认 6 条暂定设计、封面/歌词识别规则（见 `docs/LIBRARY_RESEARCH.md` 采样节）；更多旧库边界情况用测试 fixture 覆盖
 
 ## 多源扩展（当前优先：网易云 + Qobuz）
 
-> 战略：reprised 差异化 = **Rust 原生 + GPUI 桌面 + 多源**（hiro/AMDL 均 Apple 单源）。调研详见 `MULTI_SOURCE.md` / `ECOSYSTEM.md` / `COMPARISON.md`。
+> 战略：reprised 差异化 = **Rust 原生 + GPUI 桌面 + 多源**（hiro/AMDL 均 Apple 单源）。调研详见 `docs/MULTI_SOURCE.md` / `docs/ECOSYSTEM.md` / `docs/COMPARISON.md`。
 
 **已确认决策**：
 - **源**：网易云（中文曲库）+ Qobuz（hi-res FLAC）；TIDAL 缓议；Spotify 不做 hifi 源（无无损）。
@@ -237,8 +237,8 @@ CLI 设计原则（先定接口再实现）：
 ## 本地播放器
 
 - [x] **P0 软件验证**：整数 WAV → 原值 PCM → Mock 端点，覆盖预填、暂停恢复、seek 清空及尾帧排空（SP-ACC-SW-01/03/05 的原型验证）。
-- [x] **P0 格式验证**：5 个 fixture 核实显式 32-bit FLAC 帧、32-bit ALAC CAF escape 帧、Ogg Opus、MP3 与 AAC/M4A 裁切，结果见 `PLAYER_RESEARCH.md`。
-- [x] **P0 Windows 验证**：WASAPI 探针实测端点枚举、独占协商、事件整块写入、端点时钟和设备重开，结果见 `PLAYER_RESEARCH.md`。
+- [x] **P0 格式验证**：5 个 fixture 核实显式 32-bit FLAC 帧、32-bit ALAC CAF escape 帧、Ogg Opus、MP3 与 AAC/M4A 裁切，结果见 `docs/PLAYER_RESEARCH.md`。
+- [x] **P0 Windows 验证**：WASAPI 探针实测端点枚举、独占协商、事件整块写入、端点时钟和设备重开，结果见 `docs/PLAYER_RESEARCH.md`。
 
 **P1 播放器（已落地部分；剩余验收项见 TODO.md）**：
   - [x] 运行库逐包 PCM 解码与帧级定位首批实现。测试覆盖整数 WAV、24-in-32、f32 样本位模式、WAV 定位和 MP3 裁切后定位。
@@ -305,7 +305,7 @@ CLI 设计原则（先定接口再实现）：
 
 ## DSD 直通（D1–D3 已完成；native DSD 见下方 ASIO 阶段）
 
-> 范围与约束见 `PLAYER_SPEC.md` SP-DSD：仅 DSF/DFF 未压缩 DSD 直通，不做软解；DoP 1.1 强制独占、不回退共享/PCM/重采样；native DSD 随 ASIO 阶段。新增依赖：无。
+> 范围与约束见 `docs/PLAYER_SPEC.md` SP-DSD：仅 DSF/DFF 未压缩 DSD 直通，不做软解；DoP 1.1 强制独占、不回退共享/PCM/重采样；native DSD 随 ASIO 阶段。新增依赖：无。
 
 - [x] **D1 容器与资料库**：`reprise-runtime/src/dsd/container.rs` 零依赖解析 DSF 1.01（LSB-first 位序反转、块对齐、ID3 定位）与 DSDIFF（大端 PROP/SNDR + 交错转按通道），统一输出 MSB-first 1=+1 字节流，支持 seek、DSD64–1024 与 44.1/48 kHz 家族；`dsd/id3.rs` 最小 ID3v2.3/2.4 文本帧解析（DFF `ID3 ` 块，DSF 由 lofty 原生支持）；资料库 `SUPPORTED_EXTENSIONS` 增加 `dsf`/`dff`、`read_meta` 接入 DFF 属性与标签；响度 `measure_album` 对 DSD 跳过并标注「DSD 不支持响度扫描」且不写标签
 - [x] **D2 DoP 1.1 硬解**：`dsd/dop.rs` 按 DoP 1.1 将每通道 16 bit DSD 装入 24-bit 左对齐 PCM 字，marker `0x05`/`0xFA` 逐帧交替、seek 保持相位；`TrackDecoder` 改为 Pcm/Dop 双后端，`SourceFormat.dop` 标记；`RenderStream` 对 DoP 强制独占、禁用 WAVEFORMATEX 回退、失败统一报 `DopExclusiveRequired`；`decode_frames`/`render` 对 DoP 旁路 ReplayGain 与音量缩放；`OutputPath::bit_perfect`/`reasons` 按 DSD 直通语义处理；GUI 信号路径显示 `DoP DSD64 / 176.4k`
@@ -315,7 +315,7 @@ CLI 设计原则（先定接口再实现）：
 
 ## ASIO 输出后端与 native DSD（A1–A4 软件部分已完成；硬件验收待真实设备）
 
-> 范围与约束见 `PLAYER_SPEC.md` SP-EXT-02 / SP-DSD-07。行为基准：Steinberg ASIO SDK 2.3（`third_party/asio-sdk`，GPLv3）。
+> 范围与约束见 `docs/PLAYER_SPEC.md` SP-EXT-02 / SP-DSD-07。行为基准：Steinberg ASIO SDK 2.3（`third_party/asio-sdk`，GPLv3）。
 
 - [x] **A1 SDK 与构建**：放弃 `asio-sys`/bindgen 路线（MinGW 下 bindgen 因 `x86intrin.h`/虚基类布局失败，且引 LLVM 依赖违反「轻」），改为 vendored `third_party/asio-sdk`（common + host 侧约 124K，GPLv3）+ 自研最小 FFI：`player/asio_ffi.rs`（`#[repr(C)]` 声明，`ffi_layout_matches_sdk` 用 C++ 侧 `offsetof` 实测对照 16 项）+ `player/asio_shim.cpp`（`extern "C"` 包装全部 `reprise_asio_*`，因 SDK 的 `extern "C"` 块仅覆盖 macOS）；`reprise-runtime/build.rs` 仅在 `--features asio` + Windows 时用 `cc` 编译（WinLibs g++，链接 advapi32/ole32/user32）；不自动下载 SDK（缺文件报错并提示 `REPRISE_ASIO_SDK` 覆盖）；GUI/CLI 的 Cargo.toml 默认开启 `asio` feature
 - [x] **A2 后端驱动**：`player/asio.rs`（约 1130 行）与 WASAPI 并列的 `RenderStream`：驱动枚举（HKLM\SOFTWARE\ASIO）、采样率/缓冲协商（granularity 步长 / 2 的幂 / DSD 下 8 的倍数）、PCM/DSD 双分支 bufferSwitch、`kAsioResetRequest`→设备失效、resync/overload→欠载计数；全局单驱动租约（`BUSY` CAS + `ACTIVE` 原子指针）；SPSC 环（`rtrb`，容量×8）+ 2 缓冲延迟报告 `frames_consumed`；PCM 按驱动 sample type 位精确编码（左对齐 MSB 反转字节、`INT32_LSB16/18/20/24` 右移）；native DSD/DoP 一律 bitstream（跳过 ReplayGain/音量）

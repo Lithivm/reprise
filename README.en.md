@@ -89,4 +89,4 @@ reprise netease song <id> --source auto --json
 - The project as a whole is **AGPL-3.0-only** (see `LICENSE`); portions derived from Kotone and KGG-Decryptor retain their **MIT** terms and attribution (see `LICENSE-MIT`).
 - The ASIO SDK (`third_party/asio-sdk`) is Steinberg **GPLv3**, vendored in this repository and compiled only under the `asio` feature; the ASIO logo is used solely to indicate driver compatibility and does not imply Steinberg endorsement.
 - Login-free NetEase resolution uses the **GD Music Studio (music.gdstudio.xyz)** public API under **CC BY-NC 4.0**: study and personal use only, no commercial use; the third-party service may throttle or become unavailable at any time.
-- Upstream provenance and licenses are documented in `AGENTS.md` ("Reference Sources and Porting Discipline") and source file headers; design decisions and verification records live in `DESIGN.md`, `PLAYER_SPEC.md` and `DONE.md`.
+- Upstream provenance and licenses are documented in `AGENTS.md` ("Reference Sources and Porting Discipline") and source file headers; design decisions and verification records live in `docs/DESIGN.md`, `docs/PLAYER_SPEC.md` and `DONE.md`.

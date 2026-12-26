@@ -23,11 +23,11 @@ Rust workspace，edition 2021。分层，依赖只能向下；业务逻辑只写
 
 ## 多源
 
-Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；跨源统一搜索（`search`）、命名模板（`--name-template`）、音质回退（`--quality-priority`）、完整性校验（`verify`）。各源加密机制与可行性调研见 `MULTI_SOURCE.md`。
+Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；跨源统一搜索（`search`）、命名模板（`--name-template`）、音质回退（`--quality-priority`）、完整性校验（`verify`）。各源加密机制与可行性调研见 `docs/MULTI_SOURCE.md`。
 
 ## 参考来源与移植纪律
 
-**以核心解码为纲**（把加密流还原成可播放文件才是下载的核心，API/CLI 整合属于外围）：Apple Music 的 FairPlay 密钥派生与流解密源头可追到 Sorrow 原脚本及 [zhaarey/apple-music-downloader](https://github.com/zhaarey/apple-music-downloader) / `zhaarey/wrapper`（Android 原生库派生），纯实现路线由 [SyngUp/Kotone](https://github.com/SyngUp/Kotone)（SPC v2/GUID，MIT）与 [SyngUp/Hiro](https://github.com/SyngUp/Hiro)（AGPL-3.0，`reprise-crypto`/`reprise-auth`/`reprise-cli` 的直接行为基准）承接；中文平台本地缓存解密（NCM/KWM/KGM/QMC）算法源头为 `unlock-music`，本项目直接移植自 [Aaron-gx/KGG-Decryptor](https://github.com/Aaron-gx/KGG-Decryptor)（MIT），在线 eapi 与下载引擎参照 [XDflight/NeteaseMusicDownloader](https://github.com/XDflight/NeteaseMusicDownloader)（AGPL-3.0）；Qobuz 无流加密，仅 API 签名/取流参照 [loxoron218/qobuz-api](https://github.com/loxoron218/qobuz-api)（GPL-3.0，不复制源码）。生态全貌见 `ECOSYSTEM.md` / `MULTI_SOURCE.md`，能力对比见 `COMPARISON.md`，此处不再展开；每处派生仍在源码头部注明出处与许可。
+**以核心解码为纲**（把加密流还原成可播放文件才是下载的核心，API/CLI 整合属于外围）：Apple Music 的 FairPlay 密钥派生与流解密源头可追到 Sorrow 原脚本及 [zhaarey/apple-music-downloader](https://github.com/zhaarey/apple-music-downloader) / `zhaarey/wrapper`（Android 原生库派生），纯实现路线由 [SyngUp/Kotone](https://github.com/SyngUp/Kotone)（SPC v2/GUID，MIT）与 [SyngUp/Hiro](https://github.com/SyngUp/Hiro)（AGPL-3.0，`reprise-crypto`/`reprise-auth`/`reprise-cli` 的直接行为基准）承接；中文平台本地缓存解密（NCM/KWM/KGM/QMC）算法源头为 `unlock-music`，本项目直接移植自 [Aaron-gx/KGG-Decryptor](https://github.com/Aaron-gx/KGG-Decryptor)（MIT），在线 eapi 与下载引擎参照 [XDflight/NeteaseMusicDownloader](https://github.com/XDflight/NeteaseMusicDownloader)（AGPL-3.0）；Qobuz 无流加密，仅 API 签名/取流参照 [loxoron218/qobuz-api](https://github.com/loxoron218/qobuz-api)（GPL-3.0，不复制源码）。生态全貌见 `docs/ECOSYSTEM.md` / `docs/MULTI_SOURCE.md`，能力对比见 `docs/COMPARISON.md`，此处不再展开；每处派生仍在源码头部注明出处与许可。
 
 - **照参考实现的行为写**，不凭记忆猜格式；每模块带对照测试（`crates/*/tests/` 下的向量/fixture/mock HTTP），测试通过后才在 `TODO.md` 勾选并移入 `DONE.md`；对照范围含错误路径与边界条件。
 - fixture 已入库，Rust 测试不得依赖 Python；新增向量用 `scripts/gen_*.py` 生成后提交。
@@ -59,10 +59,10 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 | --- | --- | --- |
 | `TODO.md` | 未完成待办（唯一来源） | 开工前：看当前阶段与未完成项 |
 | `DONE.md` | 已完成档案（阶段/模块/测试与验收细节） | 查历史实现与已做范围时 |
-| `MULTI_SOURCE.md` | 多源扩展调研（各源加密机制/可行性） | 新增下载源时 |
-| `COMPARISON.md` | reprised vs hiro vs AppleMusicDecrypt 能力对比 | 了解能力边界与差异时 |
-| `ECOSYSTEM.md` | Apple Music 解密生态调研 + reprised 定位 | 找差异化/借鉴生态时 |
-| `DESIGN.md` | 设计决策：分层/持久化布局/GUI 与 gpui 陷阱/测试策略/未决项 | 改架构或持久化、写 GUI、踩 gpui 坑时 |
-| `PLAYER_SPEC.md` | 本地高保真播放器规范（bit-perfect 定义/信号路径/引擎/设备生命周期/验收矩阵，播放部分的规范性来源） | 实施播放功能、改设备/输出逻辑时 |
-| `PLAYER_RESEARCH.md` | 本地高保真播放调研（开源参照/Rust 库选型/WASAPI 独占与共享/ASIO/P0–P2） | 评估或实施播放功能时（背景依据） |
-| `LOUDNESS_RESEARCH.md` | 响度（ReplayGain/EBU R128）调研、解码/测量选型、标签约定与 L3 设计 | 评估/实施响度扫描或播放增益时 |
+| `docs/MULTI_SOURCE.md` | 多源扩展调研（各源加密机制/可行性） | 新增下载源时 |
+| `docs/COMPARISON.md` | reprised vs hiro vs AppleMusicDecrypt 能力对比 | 了解能力边界与差异时 |
+| `docs/ECOSYSTEM.md` | Apple Music 解密生态调研 + reprised 定位 | 找差异化/借鉴生态时 |
+| `docs/DESIGN.md` | 设计决策：分层/持久化布局/GUI 与 gpui 陷阱/测试策略/未决项 | 改架构或持久化、写 GUI、踩 gpui 坑时 |
+| `docs/PLAYER_SPEC.md` | 本地高保真播放器规范（bit-perfect 定义/信号路径/引擎/设备生命周期/验收矩阵，播放部分的规范性来源） | 实施播放功能、改设备/输出逻辑时 |
+| `docs/PLAYER_RESEARCH.md` | 本地高保真播放调研（开源参照/Rust 库选型/WASAPI 独占与共享/ASIO/P0–P2） | 评估或实施播放功能时（背景依据） |
+| `docs/LOUDNESS_RESEARCH.md` | 响度（ReplayGain/EBU R128）调研、解码/测量选型、标签约定与 L3 设计 | 评估/实施响度扫描或播放增益时 |

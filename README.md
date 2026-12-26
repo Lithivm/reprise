@@ -89,4 +89,4 @@ reprise netease song <id> --source auto --json
 - 本项目整体采用 **AGPL-3.0-only**（见 `LICENSE`）；派生自 Kotone 与 KGG-Decryptor 的部分保留 **MIT** 许可与署名（见 `LICENSE-MIT`）。
 - ASIO SDK（`third_party/asio-sdk`）为 Steinberg **GPLv3**，随仓库 vendored，仅在 `asio` feature 下编译；ASIO 徽标仅用于表明驱动兼容性，不构成 Steinberg 背书。
 - 网易云免登录解析使用 **GD音乐台（music.gdstudio.xyz）** 公共 API，遵循 **CC BY-NC 4.0**：仅供学习交流、禁止商用，第三方服务可能限流或失效。
-- 各上游项目的出处与许可详见 `AGENTS.md`「参考来源与移植纪律」及源码头部注释；设计决策与验收记录见 `DESIGN.md`、`PLAYER_SPEC.md`、`DONE.md`。
+- 各上游项目的出处与许可详见 `AGENTS.md`「参考来源与移植纪律」及源码头部注释；设计决策与验收记录见 `docs/DESIGN.md`、`docs/PLAYER_SPEC.md`、`DONE.md`。

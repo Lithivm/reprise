@@ -2,7 +2,7 @@
 
 > 目的：为资料库 L3「响度测量与写入」确定行为基准、解码/测量选型、标签约定、设置与轻量性评估。
 > 范围：离线扫描并写回标签 + 未来播放器读取并应用增益；不做实时响度处理、不做 DSP。
-> 状态：已按本文方案 A 实施 L3（`reprise-runtime/src/library/loudness.rs` + GUI 结果弹窗）；进度见 `TODO.md`；播放器内核见 `PLAYER_RESEARCH.md`。
+> 状态：已按本文方案 A 实施 L3（`reprise-runtime/src/library/loudness.rs` + GUI 结果弹窗）；进度见 `../TODO.md`；播放器内核见 `PLAYER_RESEARCH.md`。
 
 ## 1. 行为基准：foobar2000
 
