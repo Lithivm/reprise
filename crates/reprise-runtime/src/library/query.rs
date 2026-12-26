@@ -102,16 +102,48 @@ fn album_from_row(row: &Row<'_>) -> rusqlite::Result<(AlbumSummary, String, Stri
 const ALBUM_COLUMNS: &str =
     "album_key, title, album_artist, year, cover_path, track_count, duration_ms, sort_title, sort_artist";
 
+/// 首字排序分组：字母 → 中文 → 数字 → 符号（空串归符号组，排在末尾附近）。
+fn sort_rank(value: &str) -> u8 {
+    match value.chars().next() {
+        Some(c) if is_cjk(c) => 1,
+        Some(c) if c.is_alphabetic() => 0,
+        Some(c) if c.is_numeric() => 2,
+        _ => 3,
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2A6DF
+            | 0x2A700..=0x2B73F
+            | 0x2B740..=0x2B81F
+            | 0x2B820..=0x2CEAF
+            | 0x2CEB0..=0x2EBEF
+            | 0x30000..=0x3134F
+    )
+}
+
 fn sort_albums(
     mut rows: Vec<(AlbumSummary, String, String)>,
     sort: AlbumSort,
 ) -> Vec<AlbumSummary> {
     rows.sort_by(|(a, a_title, a_artist), (b, b_title, b_artist)| {
-        let ord = (a_title.as_str(), a_artist.as_str(), a.key.as_str()).cmp(&(
-            b_title.as_str(),
-            b_artist.as_str(),
-            b.key.as_str(),
-        ));
+        let ord = (
+            sort_rank(a_title),
+            a_title.as_str(),
+            a_artist.as_str(),
+            a.key.as_str(),
+        )
+            .cmp(&(
+                sort_rank(b_title),
+                b_title.as_str(),
+                b_artist.as_str(),
+                b.key.as_str(),
+            ));
         match sort {
             AlbumSort::TitleAsc => ord,
             AlbumSort::TitleDesc => ord.reverse(),
@@ -406,21 +438,41 @@ mod tests {
     #[test]
     fn list_albums_sorts_and_gathers_singleton_into_unknown() {
         let (root, db, _state) = setup("sort");
-        // beta 只有一首可见曲目 → 汇聚进「未知专辑」（title 为空，排最前）。
+        // beta 只有一首可见曲目 → 汇聚进「未知专辑」（title 为空，排末尾）。
         let asc = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
         let titles: Vec<&str> = asc.iter().map(|a| a.title.as_str()).collect();
-        assert_eq!(titles, vec!["", "Alpha"]);
-        assert_eq!(asc[0].key, "unknown");
-        assert_eq!(asc[0].track_count, 1);
-        assert_eq!(asc[1].track_count, 2);
+        assert_eq!(titles, vec!["Alpha", ""]);
+        assert_eq!(asc[0].track_count, 2);
+        assert_eq!(asc[1].key, "unknown");
+        assert_eq!(asc[1].track_count, 1);
         let desc = list_albums(&db, AlbumSort::TitleDesc, None).unwrap();
         let titles: Vec<&str> = desc.iter().map(|a| a.title.as_str()).collect();
-        assert_eq!(titles, vec!["Alpha", ""]);
+        assert_eq!(titles, vec!["", "Alpha"]);
 
         let filtered = list_albums(&db, AlbumSort::TitleAsc, Some("alp")).unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].title, "Alpha");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_albums_orders_letters_before_chinese_digits_and_symbols() {
+        let root = temp_dir("sort-categories");
+        for name in ["beta", "Alpha", "中文专辑", "01 - 数字", "#符号", "éclair"] {
+            write_wav(&root.join(name).join("a.wav"));
+            write_wav(&root.join(name).join("b.wav"));
+        }
+        let state = temp_dir("sort-categories-state");
+        let mut db = LibraryDb::open(&state.join("library.db")).unwrap();
+        scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
+        let asc = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
+        let titles: Vec<&str> = asc.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["Alpha", "beta", "éclair", "中文专辑", "01 - 数字", "#符号"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
@@ -446,7 +498,7 @@ mod tests {
         scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
         let albums = list_albums(&db, AlbumSort::TitleAsc, None).unwrap();
         let titles: Vec<&str> = albums.iter().map(|a| a.title.as_str()).collect();
-        assert_eq!(titles, vec!["", "Solo"]);
+        assert_eq!(titles, vec!["Solo", ""]);
         let solo = albums.iter().find(|a| a.title == "Solo").unwrap();
         assert_eq!(solo.track_count, 2);
         assert_eq!(
