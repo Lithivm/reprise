@@ -2931,11 +2931,29 @@ fn lyrics_canvas(
                             }
                         } else {
                             let progress = line.progress(position_ms);
-                            let swept = (progress * line.text.len() as f32).round() as usize;
-                            let local = swept
-                                .saturating_sub(row.start)
-                                .min(row.text.len());
-                            f32::from(shaped.x_for_index(local))
+                            let swept = progress * line.text.len() as f32;
+                            let local_f = (swept - row.start as f32)
+                                .clamp(0.0, row.text.len() as f32);
+                            let mut lo = (local_f.floor() as usize).min(row.text.len());
+                            while lo > 0 && !row.text.is_char_boundary(lo) {
+                                lo -= 1;
+                            }
+                            let hi = if lo < row.text.len() {
+                                lo + row.text[lo..]
+                                    .chars()
+                                    .next()
+                                    .map_or(0, |ch| ch.len_utf8())
+                            } else {
+                                lo
+                            };
+                            let frac = if hi > lo {
+                                ((local_f - lo as f32) / (hi - lo) as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let x_lo = f32::from(shaped.x_for_index(lo));
+                            let x_hi = f32::from(shaped.x_for_index(hi));
+                            x_lo + (x_hi - x_lo) * frac
                         });
                     }
                     base = Some(shaped);
