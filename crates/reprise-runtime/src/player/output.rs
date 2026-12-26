@@ -44,12 +44,20 @@ pub struct OutputPath {
     pub shared_mix_float: Option<bool>,
     /// 源多声道在输出端按 Lo/Ro 矩阵下混（非 bit-perfect）。
     pub downmixed: bool,
+    /// ASIO 驱动实际有效位深（整数/浮点样本有效位）；WASAPI 为 None。
+    pub output_valid_bits: Option<u32>,
+    /// ASIO 实际绑定的输出通道（起始通道，数量）；WASAPI 为 None。
+    pub bound_channels: Option<(u16, u16)>,
+    /// ASIO 驱动报告的总输出通道数；WASAPI 为 None。
+    pub device_channels: Option<u16>,
+    /// 本曲目当前是否实际施加了 ReplayGain 增益（位流恒为 false）。
+    pub replaygain_applied: bool,
     pub fallback: Option<OutputError>,
 }
 
 impl OutputPath {
     pub fn bit_perfect(&self, volume: u8) -> bool {
-        if self.downmixed {
+        if self.downmixed || self.replaygain_applied {
             return false;
         }
         if self.source.dop {
@@ -75,11 +83,8 @@ impl OutputPath {
         if !bitstream && volume < 100 {
             reasons.push(OutputReason::VolumeApplied);
         }
-        if self
-            .shared_mix_rate
-            .is_some_and(|rate| rate != self.source.signal.rate)
-        {
-            reasons.push(OutputReason::Resampled);
+        if self.replaygain_applied && !bitstream {
+            reasons.push(OutputReason::ReplayGainApplied);
         }
         let source_float = matches!(self.source.samples, SampleKind::Float { .. });
         let source_bits = match self.source.samples {
@@ -87,6 +92,16 @@ impl OutputPath {
             SampleKind::Float { .. } => 32,
             SampleKind::Dsd => 1,
         };
+        // ASIO 驱动有效位深低于源位深时属于真实精度损失；零扩展不在此列。
+        if self.output_valid_bits.is_some_and(|bits| bits < source_bits) {
+            reasons.push(OutputReason::BitDepthConverted);
+        }
+        if self
+            .shared_mix_rate
+            .is_some_and(|rate| rate != self.source.signal.rate)
+        {
+            reasons.push(OutputReason::Resampled);
+        }
         if self
             .shared_mix_float
             .is_some_and(|float| float != source_float)
@@ -121,6 +136,7 @@ pub enum OutputReason {
     SampleFormatConverted,
     BitDepthConverted,
     ChannelMapped,
+    ReplayGainApplied,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +342,14 @@ impl RenderStream {
         }
     }
 
+    pub fn path_mut(&mut self) -> &mut OutputPath {
+        match self {
+            Self::Wasapi(stream) => &mut stream.path,
+            #[cfg(all(windows, feature = "asio"))]
+            Self::Asio(stream) => stream.path_mut(),
+        }
+    }
+
     pub fn block_align(&self) -> usize {
         match self {
             Self::Wasapi(stream) => stream.block_align(),
@@ -513,6 +537,10 @@ impl WasapiStream {
                 .and_then(|format| format.get_subformat().ok())
                 .map(|kind| matches!(kind, SampleType::Float)),
             downmixed: false,
+            output_valid_bits: None,
+            bound_channels: None,
+            device_channels: None,
+            replaygain_applied: false,
             fallback,
         };
         Ok(Self {
@@ -788,11 +816,54 @@ mod tests {
             shared_mix_bits: None,
             shared_mix_float: None,
             downmixed: false,
+            output_valid_bits: None,
+            bound_channels: None,
+            device_channels: None,
+            replaygain_applied: false,
             fallback: None,
         };
         assert!(path.bit_perfect(100));
         path.downmixed = true;
         assert!(!path.bit_perfect(100));
         assert_eq!(path.reasons(100), vec![OutputReason::ChannelMapped]);
+    }
+
+    #[test]
+    fn asio_reasons_cover_replaygain_and_real_bit_depth_loss_only() {
+        let source = SourceFormat {
+            codec: symphonia::core::codecs::CODEC_TYPE_PCM_S16LE,
+            signal: symphonia::core::audio::SignalSpec {
+                rate: 48_000,
+                channels: Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
+            },
+            samples: SampleKind::Integer { valid_bits: 16 },
+            dop: false,
+        };
+        let mut path = OutputPath {
+            mode: OutputMode::Asio,
+            source,
+            container_bits: 32,
+            shared_mix_rate: None,
+            shared_mix_channels: None,
+            shared_mix_mask: None,
+            shared_mix_bits: None,
+            shared_mix_float: None,
+            downmixed: false,
+            // 16-in-32 零扩展：无损，不报 BitDepthConverted。
+            output_valid_bits: Some(24),
+            bound_channels: Some((0, 2)),
+            device_channels: Some(2),
+            replaygain_applied: false,
+            fallback: None,
+        };
+        assert!(path.bit_perfect(100));
+        assert!(path.reasons(100).is_empty());
+        path.replaygain_applied = true;
+        assert!(!path.bit_perfect(100));
+        assert_eq!(path.reasons(100), vec![OutputReason::ReplayGainApplied]);
+        // 真实精度损失（驱动有效位低于源有效位）才报 BitDepthConverted。
+        path.replaygain_applied = false;
+        path.output_valid_bits = Some(14);
+        assert_eq!(path.reasons(100), vec![OutputReason::BitDepthConverted]);
     }
 }

@@ -899,6 +899,11 @@ impl AsioStream {
         } else {
             pcm_container_bits(types[0])
         };
+        let output_valid_bits = if dsd {
+            Some(1)
+        } else {
+            driver_pcm_info(types[0]).map(|(_, bits)| bits)
+        };
         let path = OutputPath {
             mode: OutputMode::Asio,
             source,
@@ -909,6 +914,10 @@ impl AsioStream {
             shared_mix_bits: None,
             shared_mix_float: None,
             downmixed: false,
+            output_valid_bits,
+            bound_channels: Some((0, channels as u16)),
+            device_channels: Some(outputs as u16),
+            replaygain_applied: false,
             fallback: None,
         };
 

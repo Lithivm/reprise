@@ -34,6 +34,10 @@ fn signal_path_reports_shared_conversions_and_digital_volume() {
         shared_mix_bits: None,
         shared_mix_float: None,
         downmixed: false,
+        output_valid_bits: None,
+        bound_channels: None,
+        device_channels: None,
+        replaygain_applied: false,
         fallback: None,
     };
     assert!(exclusive.bit_perfect(100));

@@ -119,6 +119,11 @@ impl Status {
         self.gain_db_bits
             .store(gain_db.unwrap_or(f64::NAN).to_bits(), Ordering::Relaxed);
     }
+
+    fn gain_db(&self) -> Option<f64> {
+        let gain_db = f64::from_bits(self.gain_db_bits.load(Ordering::Relaxed));
+        gain_db.is_finite().then_some(gain_db)
+    }
 }
 
 struct TrackBoundary {
@@ -843,6 +848,13 @@ fn render(
             return Err("播放端点未及时消费已提交的缓冲".into());
         }
         let volume = status.volume.load(Ordering::Relaxed);
+        let rg_applied = !bitstream && status.gain_db().is_some();
+        if stream.path().replaygain_applied != rg_applied {
+            stream.path_mut().replaygain_applied = rg_applied;
+            if let Some(output) = status.details.lock().unwrap().output.as_mut() {
+                output.replaygain_applied = rg_applied;
+            }
+        }
         if !bitstream && volume != 100 {
             scale_pcm(&mut buffer[..valid * align], sample_kind, volume);
         }
