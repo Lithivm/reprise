@@ -510,7 +510,34 @@ fn parse_lrc_lines(input: &str) -> Vec<LyricLine> {
         }
     }
     if !timed_lines.is_empty() {
-        return timed_lines;
+        // 双语 LRC 常见写法：主歌词与翻译/拼音共用同一时间戳连续出现，
+        // 合并到同一行的 translation/transliteration，避免活动行落到副行上。
+        let mut merged: Vec<LyricLine> = Vec::with_capacity(timed_lines.len());
+        for line in timed_lines {
+            if let Some(last) = merged.last_mut() {
+                if last.start_ms.is_some() && last.start_ms == line.start_ms {
+                    if looks_like_transliteration(&line.text) {
+                        if last.transliteration.is_empty() {
+                            last.transliteration = line.text.clone();
+                            continue;
+                        }
+                    } else if last.translation.is_empty() {
+                        last.translation = line.text.clone();
+                        continue;
+                    }
+                    if last.translation.is_empty() {
+                        last.translation = line.text.clone();
+                        continue;
+                    }
+                    if last.transliteration.is_empty() {
+                        last.transliteration = line.text.clone();
+                        continue;
+                    }
+                }
+            }
+            merged.push(line);
+        }
+        return merged;
     }
     plain_lines
         .into_iter()
@@ -531,6 +558,19 @@ fn parse_lrc_lines(input: &str) -> Vec<LyricLine> {
 struct ParsedWords {
     text: String,
     words: Vec<LyricWord>,
+}
+
+/// 判断同一时间戳的副行是否为注音/罗马音：以拉丁字母为主且不含 CJK/假名/谚文。
+fn looks_like_transliteration(text: &str) -> bool {
+    let mut letters = 0usize;
+    let mut latin = 0usize;
+    for ch in text.chars().filter(|ch| ch.is_alphabetic()) {
+        letters += 1;
+        if ch.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    letters > 0 && latin * 10 >= letters * 7
 }
 
 fn parse_word_tags(input: &str) -> ParsedWords {
@@ -860,5 +900,33 @@ mod tests {
         assert!(lyrics.word_timed);
         assert_eq!(lyrics.lines[0].text, "Hello world");
         assert_eq!(lyrics.lines[0].words.len(), 2);
+    }
+
+    #[test]
+    fn merges_bilingual_lrc_duplicate_timestamps() {
+        let lyrics = parse(
+            "[00:10.00]Hello world\n[00:10.00]你好世界\n[00:10.00]konnichiwa\n[00:15.00]Next\n",
+        )
+        .expect("lyrics");
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].text, "Hello world");
+        assert_eq!(lyrics.lines[0].translation, "你好世界");
+        assert_eq!(lyrics.lines[0].transliteration, "konnichiwa");
+        assert_eq!(lyrics.active_line(10_000), Some(0));
+        assert_eq!(lyrics.lines[1].text, "Next");
+    }
+
+    #[test]
+    fn merges_cantonese_lrc_pinyin_into_transliteration() {
+        let lyrics = parse("[00:25.81]隕石旁的天際是我的家園\n[00:25.81]wan sek pong dik tin zai si ngo dik gaa jyun\n")
+            .expect("lyrics");
+        assert_eq!(lyrics.lines.len(), 1);
+        assert_eq!(lyrics.lines[0].text, "隕石旁的天際是我的家園");
+        assert_eq!(lyrics.lines[0].translation, "");
+        assert_eq!(
+            lyrics.lines[0].transliteration,
+            "wan sek pong dik tin zai si ngo dik gaa jyun"
+        );
+        assert_eq!(lyrics.active_line(25_810), Some(0));
     }
 }

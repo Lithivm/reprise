@@ -113,6 +113,11 @@ pub struct PlayerUi {
     fs_bg_changed: Option<Instant>,
     fs_anim_elapsed: f32,
     fs_anim_last: Option<Instant>,
+    /// 全屏歌词时钟：在音频位置快照之间按帧外推并平滑追赶，
+    /// 避免输出缓冲粒度（如 ASIO 大 block）导致逐词扫亮阶梯跳动。
+    fs_smooth_ms: f64,
+    fs_smooth_at: Option<Instant>,
+    fs_smooth_gen: u64,
     fs_energy: f32,
     fs_energy_last: Option<Instant>,
     fs_progress_drag: Option<f32>,
@@ -478,12 +483,12 @@ impl RepriseApp {
             let Some(visual) = visual.filter(|_| opacity > 0.0) else {
                 continue;
             };
-            let blend = 0.5 - 0.5 * (elapsed * 0.29).cos();
+            let blend = 0.5 - 0.5 * (elapsed * 0.42).cos();
             for (index, field) in visual.fields.iter().enumerate() {
-                let angle = elapsed * (0.22 + index as f32 * 0.04) + index as f32 * 2.4;
-                let zoom = 1.24 + 0.06 * angle.sin() + 0.10 * energy;
-                let left = viewport_width * ((1.0 - zoom) * 0.5 + 0.07 * angle.cos());
-                let top = viewport_height * ((1.0 - zoom) * 0.5 + 0.07 * angle.sin());
+                let angle = elapsed * (0.34 + index as f32 * 0.07) + index as f32 * 2.4;
+                let zoom = 1.50 + 0.16 * angle.sin() + 0.20 * energy;
+                let left = viewport_width * ((1.0 - zoom) * 0.5 + 0.15 * angle.cos());
+                let top = viewport_height * ((1.0 - zoom) * 0.5 + 0.15 * angle.sin());
                 let layer_opacity = if index == 0 { opacity } else { opacity * blend };
                 background = background.child(
                     img(Arc::clone(field))
@@ -702,7 +707,34 @@ impl RepriseApp {
                 }
             },
         );
-        let base_position_ms = snapshot.position.saturating_mul(1000) / u64::from(rate);
+        let target_position_ms = snapshot.position as f64 * 1000.0 / f64::from(rate);
+        let smooth_now = Instant::now();
+        if self.player.fs_smooth_gen != snapshot.generation {
+            self.player.fs_smooth_gen = snapshot.generation;
+            self.player.fs_smooth_ms = target_position_ms;
+            self.player.fs_smooth_at = Some(smooth_now);
+        } else {
+            let dt_ms = self
+                .player
+                .fs_smooth_at
+                .map(|at| smooth_now.duration_since(at).as_secs_f64() * 1000.0)
+                .unwrap_or(0.0);
+            self.player.fs_smooth_at = Some(smooth_now);
+            if playing && !snapshot.finished && snapshot.error.is_none() {
+                let predicted = self.player.fs_smooth_ms + dt_ms;
+                let error = target_position_ms - predicted;
+                if error.abs() > 250.0 || dt_ms <= 0.0 {
+                    self.player.fs_smooth_ms = target_position_ms;
+                } else {
+                    let gain = (dt_ms / 1000.0 * 8.0).clamp(0.0, 0.4);
+                    self.player.fs_smooth_ms = (predicted + error * gain)
+                        .clamp(target_position_ms - 60.0, target_position_ms + 80.0);
+                }
+            } else {
+                self.player.fs_smooth_ms = target_position_ms;
+            }
+        }
+        let base_position_ms = self.player.fs_smooth_ms.max(0.0).round() as u64;
         let duration_ms = duration.map(|frames| frames.saturating_mul(1000) / u64::from(rate));
         let displayed_ms = duration_ms
             .filter(|_| self.player.fs_progress_drag.is_some() || seek_preview.is_some())
