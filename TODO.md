@@ -18,7 +18,7 @@
 ### DSD 直通（SP-DSD，不做软解；D1–D4 已完成，见 DONE.md）
 
 - [x] **D4 native DSD**：随 ASIO 输出后端（ASIO 2.2 DSD extension）实施完成，见下方 A3 与 `DONE.md`。
-- 本机无 DSD DAC：真实硬件 DoP/native 直通与 DAC 面板 DSD 指示验收待家用机（SP-DSD-08）。
+- 本机 `YULONG Audio DSD DAC` 已验收真实 DoP/native DSD 播放与 seek（见下方 A4）；DAC 面板 DSD 指示灯与设备失效恢复仍待补验（SP-DSD-08）。
 
 ### ASIO 输出后端（SP-EXT-02；含 D4 native DSD；A1–A4 软件部分已完成，见 DONE.md）
 
@@ -26,17 +26,17 @@
 - [x] **A2 后端驱动**：`player/asio.rs` 与 WASAPI 并列的 `RenderStream` 实现：驱动枚举/加载、采样率/缓冲协商、bufferSwitch 回调/时钟、欠载计数、设备失效；全局单驱动租约。
 - [x] **A3 D4 native DSD**：`kAsioSetIoFormat(kASIODSDFormat)` 接入 DSF/DFF 1=+1 直通（`dsd/native.rs`）；`dsd_mode = native` 开放；失败报错不回退；DoP 仍走 WASAPI 独占。
 - [x] **A4 设置页**：GUI 端点下拉合并 ASIO 设备（`asio:<id>`）+ 官方 logo（原样、不用于产品名）+ ASIO 控制面板入口（先停播放）；DSD 模式 native/native 切换（无 ASIO 时置灰）。
-- [ ] **A4 硬件验收**：真 ASIO 驱动 PCM 播放已在本机 `YULONG Audio DSD DAC` 验收通过（`player_p0::asio_gui_playback_smoke`）；真实 DSD DAC 的 native/DoP 指示、位精确与设备失效恢复仍待家用机验证。
+- [x] **A4 硬件验收**：本机 `YULONG Audio DSD DAC` 真机已验收 PCM/DoP/native DSD 播放与多位置 seek（`underruns=0`、`error=None`，用户确认破音消失）；`DSD 转码器 (DoP/Native)` 同样通过播放/seek 探针；`player_p0::asio_gui_playback_smoke` 两驱动通过。设备失效恢复仍并入 P1 验收矩阵。
 
 ### 明日待办（输出链路复审 + 全屏 HiDPI 打磨）
 
-- [ ] **输出链路全面复审（绝对高保真）**：输出部分已彻底完成（WASAPI 独占/共享 + ASIO PCM/DoP/native DSD），需从头严肃、详细地检查整条输出链路——解码 → 缓冲/时钟 → 增益/音量 → 输出编码（含 WASAPI/ASIO 两条后端与 PCM/DoP/native DSD 各路径）——确保绝对高保真；尤其有 ASIO 直通后原则上输出应绝对完美，逐项核对位精确、采样率/位深协商、边界条件与错误路径。
-- [ ] **全屏播放 `□` 改回单击**：当前最大化/还原按钮需双击才触发，改为单击（与主窗口标题栏一致）。
-- [ ] **全屏播放 HiDPI（4K）布局打磨**：
-  - 字体随显示器 DPI 缩放，避免高 DPI + 全屏下字体过细；
-  - 进度条长度永远与专辑封面宽度一致；
-  - HiDPI 下专辑封面最大显示尺寸比当前再大约 20%。
-  - **设计参考（明天开工先向用户索取）**：真正的 Apple Music（用户有账号与订阅）在 **4K 与 1080p**（本机两块显示器，最常见的两种 DPI）下的**正常窗口**与**全屏**截图，作为版式/字号/比例基准。
+- [x] **输出链路全面复审（绝对高保真）**：已逐项复审解码 → 缓冲/时钟 → 增益/音量 → 输出编码（WASAPI/ASIO、PCM/DoP/native DSD）与错误路径，并修复 DoP 标记二次移位、跨块通道错位、ASIO 原地 seek、DoP-over-ASIO 位精确判定、DoP 能量统计等问题（见 `DONE.md`「ASIO 音质与 DSD seek 修复」）。
+- [x] **全屏播放 `□` 改回单击**：已实现（顶部拖拽条 `.right(px(132.0))`，不遮挡标题栏按钮）。
+- [x] **全屏播放 HiDPI（4K）布局打磨**（已实现，待 1080p/4K 视觉复验）：
+  - 字体随视口高度缩放（`ui = (viewport_height / 1080).clamp(1.0, 3.0)`），行高/封面/边距/控件同步缩放；
+  - 进度条长度与专辑封面宽度一致；
+  - 封面最大显示尺寸已增大；左侧 45% / 右侧 55% 分栏、10 层前缀羽化过渡。
+  - **设计参考（视觉复验时对照）**：真正的 Apple Music（用户有账号与订阅）在 **4K 与 1080p**（本机两块显示器，最常见的两种 DPI）下的**正常窗口**与**全屏**截图，作为版式/字号/比例基准。
 
 ## 本地资料库
 
