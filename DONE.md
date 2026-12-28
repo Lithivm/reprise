@@ -279,6 +279,10 @@ CLI 设计原则（先定接口再实现）：
 - [x] 播放控制：手动上一曲/下一曲按队列循环（首曲上一首回末曲，按钮始终可用不变色）；曲目级并发默认 4
 
 
+### 全屏播放 HiDPI 与单击全屏
+- [x] 全屏播放 `□` 改回单击：顶部拖拽条 `.right(px(132.0))`，不遮挡标题栏按钮
+- [x] 全屏播放 HiDPI（4K）布局打磨：字体随视口高度缩放（`ui = (viewport_height / 1080).clamp(1.0, 3.0)`），行高/封面/边距/控件同步缩放；进度条长度与专辑封面宽度一致；封面最大显示尺寸已增大；左侧 45% / 右侧 55% 分栏、10 层前缀羽化过渡；待 1080p/4K 视觉复验（见 `TODO.md`）
+
 ## 全屏背景（B1+B2 已完成，参考 AMLL）
 
 > 约束：GPUI 0.3 没有公开自定义 shader/blur 后处理，先做纯 Rust + GPUI 原生可实现的“封面取色（4 色）+ 预模糊封面 + 动态氛围层”；真正的 mesh 流体/TAA 若后续确需，再评估独立 D3D11/wgpu 渲染层。
@@ -349,3 +353,10 @@ CLI 设计原则（先定接口再实现）：
 - 测试与验收：`cargo test --workspace --lib` 255 passed / 1 ignored；`cargo test -p reprise-gui` 25 passed；`dsd_container` 9、`dsd_dop` 3、`player_wasapi` 2 passed / 8 ignored；`player_p0::asio_gui_playback_smoke` 两驱动通过；`cargo build -p reprise-gui` 通过、GUI 启动无 panic；真机 DSD 双驱动 Native/DoP 复核 `underruns=0`。
 - **中/en README 与截图入库**：新增 `README.md` / `README.en.md`（语言互链、顶部横版带字 wordmark-banner + 一句话定位 + 徽章、上游解码库与 GD音乐台致谢、多源下载 / 资料库 / WASAPI+ASIO 播放器三章并穿插两张截图、格式支持表、快速开始、许可与第三方声明）；桌面截图挪入 `docs/screenshots/`（`library-zh.webp`、`library-en.webp`、`fullscreen-player.webp`，1600px 宽 WebP q90，各约 227–253 KB；前两版按语言选用，全屏播放两版共用）。
 - **v0.3.0 发版**：`scripts/release.ps1` 以工作区版本 0.3.0 完成 release 构建并打包 `dist/reprise-windows-x64.zip`（SHA-256 `a0947ec21d399da19f9925f1ec3ddb1eae7e969790823aab847493077059cf5e`），包含 `Reprise.exe` / `LICENSE` / `LICENSE-MIT` / `README.txt`；已 `git push origin main`、`git tag v0.3.0` 并推送、创建 GitHub Release `https://github.com/Lithivm/reprise/releases/tag/v0.3.0`。
+
+## GUI 视觉统一与播放队列浮层修复
+- **间距与圆角规范**（`8a12f37`）：`theme.rs` 增加 4px 网格 `metrics`（4/8/12/16/20/24），圆角沿用 gpui `sm/md/lg/xl` 按尺寸分级；`widgets.rs::page()` 引用统一档位。侧栏品牌/导航/更新提示/进度条/系统监控统一 24px 主轴；各页一级工具栏统一 `pb(12) + border_b_1`；卡片内边距 16、内嵌块 12、列表行 `px8 py6`、标签 `px9 py3`；队列子进度条补 `rounded_full`，资料库详情块改 `rounded_lg`，版本徽标改 `rounded_full`。全屏歌词模仿页不在本次范围。
+- **弹窗骨架统一**（`8a12f37`）：`widgets.rs` 新增 `modal_base/header/body/footer`，9 个模态弹窗（下载三弹窗、资料库单曲/批量编辑、响度扫描、MusicBrainz、Apple 2FA、设备解绑确认、通用对话框）统一为「header 标题+右上关闭+底分隔线 / body 左右 20+滚动 / footer 按钮右对齐+顶分隔线」，遮罩统一 `p(24)`、焦点捕获与 Esc 关闭；关闭动作沿用各自原有取消逻辑。
+- **播放队列浮层主题修复**（`20f6df3`）：`view_player_panel` / `view_playback_queue` 移除 `Palette::for_theme("dark")` 及硬编码深色背景/白色文字，改用 `self.pal()` 的 `card`/`border`/`fg`/`accent_soft`/`overlay`，浅色主题下不再保持深色。
+- **资料库专辑详情顶部对齐**（`4f1753f`）：`render_album_detail` 显式 `pt(metrics::XXL)`（24px），与左右边距一致，消除原先 `pt(4)+pt(13)=17px` 的偏差与多余包装层。
+- 测试与验收：`cargo test -p reprise-gui` 25 passed；`cargo check --workspace` 0 警告。
