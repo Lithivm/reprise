@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     ClipboardItem, Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div,
-    prelude::*, px, rgb, rgba,
+    prelude::*, px, rgb,
 };
 use serde_json::Value;
 
@@ -209,7 +209,7 @@ impl RepriseApp {
                 .items_start()
                 .gap_3()
                 .rounded_md()
-                .p(px(10.0))
+                .p(px(12.0))
                 .bg(rgb(pal.danger_bg))
                 .text_sm()
                 .text_color(rgb(pal.danger))
@@ -385,7 +385,7 @@ impl RepriseApp {
             body = body.child(
                 div()
                     .rounded_md()
-                    .p(px(10.0))
+                    .p(px(12.0))
                     .bg(rgb(pal.card_hover))
                     .text_sm()
                     .text_color(rgb(pal.ok))
@@ -466,7 +466,7 @@ impl RepriseApp {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .p(px(10.0))
+                    .p(px(12.0))
                     .rounded_lg()
                     .border_1()
                     .border_color(rgb(pal.border))
@@ -546,12 +546,21 @@ impl RepriseApp {
             cx,
             |this, window, cx| this.confirm_device_unbind(window, cx),
         );
+        let close = widgets::icon_button(
+            "device-confirm-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            unbinding,
+            cx,
+            |this, window, cx| this.cancel_device_unbind(window, cx),
+        );
         let mut content = div()
+            .id("device-confirm-body")
             .flex()
             .flex_col()
             .gap_3()
-            .px(px(20.0))
-            .pb(px(18.0))
             .child(
                 div()
                     .text_sm()
@@ -563,7 +572,7 @@ impl RepriseApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .p(px(10.0))
+                    .p(px(12.0))
                     .rounded_lg()
                     .border_1()
                     .border_color(rgb(pal.border))
@@ -580,7 +589,7 @@ impl RepriseApp {
             content = content.child(
                 div()
                     .rounded_md()
-                    .p(px(10.0))
+                    .p(px(12.0))
                     .bg(rgb(pal.danger_bg))
                     .text_sm()
                     .text_color(rgb(pal.danger))
@@ -593,45 +602,21 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .shadow_lg()
-            .child(
-                div()
-                    .px(px(20.0))
-                    .pt(px(18.0))
-                    .pb(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("devices_confirm_title")),
-            )
-            .child(content)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .px(px(20.0))
-                    .py(px(14.0))
-                    .border_t_1()
-                    .border_color(rgb(pal.border))
-                    .child(cancel)
-                    .child(confirm),
-            );
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.modal_focus)
+            .child(widgets::modal_header(
+                pal,
+                self.t("devices_confirm_title"),
+                close,
+            ))
+            .child(widgets::modal_body(content))
+            .child(widgets::modal_footer(pal, None, [cancel, confirm]));
+        let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.cancel_device_unbind(window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }
-            }))
-            .child(widgets::swallow(panel));
+            }));
         Some(widgets::click(overlay, cx, |this, window, cx| {
             this.cancel_device_unbind(window, cx)
         }))

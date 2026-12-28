@@ -7,8 +7,8 @@
 //! 登录一律用户亲自操作（agent 不经手密码）。
 
 use gpui::{
-    ClipboardItem, Context, FontWeight, KeyDownEvent, ParentElement, SharedString, Styled, div,
-    prelude::*, px, rgb, rgba,
+    ClipboardItem, Context, KeyDownEvent, ParentElement, SharedString, Styled, div,
+    prelude::*, px, rgb,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -103,7 +103,7 @@ impl RepriseApp {
             ["account_apple", "account_qobuz", "account_netease"][idx]
         };
 
-        let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(12.0));
+        let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(16.0));
 
         // 卡头：名字 + 登录徽标 + 展开/收起。
         let head = div()
@@ -111,7 +111,7 @@ impl RepriseApp {
             .flex()
             .items_center()
             .gap_3()
-            .p(px(6.0))
+            .p(px(8.0))
             .rounded_lg()
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(pal.card_hover)))
@@ -174,7 +174,7 @@ impl RepriseApp {
                 .justify_between()
                 .gap_2()
                 .rounded_md()
-                .p(px(10.0))
+                .p(px(12.0))
                 .bg(rgb(bg))
                 .text_sm()
                 .text_color(rgb(color))
@@ -247,7 +247,7 @@ impl RepriseApp {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .p(px(14.0))
+                    .p(px(12.0))
                     .rounded_lg()
                     .bg(rgb(pal.bg))
                     .child(form)
@@ -257,7 +257,7 @@ impl RepriseApp {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .pt(px(10.0))
+                            .pt(px(12.0))
                             .border_t_1()
                             .border_color(rgb(pal.border))
                             .child(
@@ -387,71 +387,45 @@ impl RepriseApp {
             cx,
             |this, window, cx| this.submit_apple_otp(window, cx),
         );
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .px(px(20.0))
-            .pb(px(18.0))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("two_fa_prompt")),
-            )
-            .child(field)
-            .child(error);
+        let close = widgets::icon_button(
+            "acct-otp-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, window, cx| this.cancel_apple_login(window, cx),
+        );
+        let body = widgets::modal_body(
+            div()
+                .id("acct-otp-body")
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(self.t("two_fa_prompt")),
+                )
+                .child(field)
+                .child(error),
+        );
         let panel = widgets::panel(pal)
             .w(px(400.0))
             .max_w_full()
             .flex()
             .flex_col()
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(20.0))
-                    .pt(px(18.0))
-                    .pb(px(10.0))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("two_fa_title")),
-                    ),
-            )
+            .child(widgets::modal_header(pal, self.t("two_fa_title"), close))
             .child(body)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .px(px(20.0))
-                    .py(px(14.0))
-                    .border_t_1()
-                    .border_color(rgb(pal.border))
-                    .child(cancel)
-                    .child(submit),
-            );
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.modal_focus)
+            .child(widgets::modal_footer(pal, None, [cancel, submit]));
+        let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.cancel_apple_login(window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }
-            }))
-            .child(widgets::swallow(panel));
+            }));
         widgets::click(overlay, cx, |this, window, cx| {
             this.cancel_apple_login(window, cx)
         })

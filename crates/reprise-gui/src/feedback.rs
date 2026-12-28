@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     ClipboardItem, Context, Div, FontWeight, KeyDownEvent, ParentElement, Styled, Window, div,
-    prelude::*, px, relative, rgb, rgba,
+    prelude::*, px, relative, rgb,
 };
 
 use crate::widgets::{self, ButtonKind};
@@ -206,11 +206,11 @@ impl RepriseApp {
         let copy = dialog.copy.clone();
         let action = dialog.action.clone();
         let cancel_label = dialog.cancel_label.clone();
-        let mut buttons = div().flex().items_center().gap_2();
+        let mut leading = None;
         if let Some(copy) = copy {
             let copied = self.dialog_copied;
             let label = if copied { self.t("copied") } else { self.t("copy") };
-            buttons = buttons.child(widgets::text_button(
+            leading = Some(widgets::text_button(
                 "dialog-copy",
                 Some("document-text"),
                 label,
@@ -225,9 +225,9 @@ impl RepriseApp {
                 },
             ));
         }
-        buttons = buttons.child(div().flex_1());
+        let mut buttons = Vec::new();
         if let Some(cancel_label) = cancel_label {
-            buttons = buttons.child(widgets::text_button(
+            buttons.push(widgets::text_button(
                 "dialog-cancel",
                 None,
                 cancel_label,
@@ -238,7 +238,7 @@ impl RepriseApp {
                 |this, window, cx| this.close_dialog(window, cx),
             ));
         }
-        buttons = buttons.child(widgets::text_button(
+        buttons.push(widgets::text_button(
             "dialog-confirm",
             None,
             dialog.confirm_label.clone(),
@@ -252,68 +252,56 @@ impl RepriseApp {
             cx,
             move |this, window, cx| this.run_dialog_action(action.clone(), window, cx),
         ));
-        let panel = div()
+        let close = widgets::icon_button(
+            "dialog-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, window, cx| this.close_dialog(window, cx),
+        );
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(crate::icons::icon(tone.icon(), accent, 20.0))
+            .child(dialog.title.clone());
+        let body = widgets::modal_body(
+            div()
+                .id("dialog-body")
+                .flex_1()
+                .min_h_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(pal.border))
+                .bg(rgb(pal.bg))
+                .p(px(12.0))
+                .font_family("Consolas")
+                .text_sm()
+                .text_color(rgb(pal.fg))
+                .child(dialog.body.clone()),
+        );
+        let panel = widgets::panel(pal)
+            .border_color(rgb(accent))
             .flex()
             .flex_col()
             .w(px(640.0))
             .max_h(relative(0.78))
             .min_h_0()
-            .gap_4()
-            .p(px(20.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(accent))
-            .bg(rgb(pal.card))
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(crate::icons::icon(tone.icon(), accent, 20.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(dialog.title.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .id("dialog-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(pal.border))
-                    .bg(rgb(pal.bg))
-                    .p(px(12.0))
-                    .font_family("Consolas")
-                    .text_sm()
-                    .text_color(rgb(pal.fg))
-                    .child(dialog.body.clone()),
-            )
-            .child(buttons);
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.dialog_focus)
+            .child(widgets::modal_header(pal, title, close))
+            .child(body)
+            .child(widgets::modal_footer(pal, leading, buttons));
+        let overlay = widgets::modal_base(pal, &self.dialog_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_dialog(window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }
-            }))
-            .child(widgets::swallow(panel));
+            }));
         Some(overlay)
     }
 

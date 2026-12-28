@@ -4,12 +4,12 @@
 use gpui::{
     AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, size,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba, size,
 };
 
 use crate::RepriseApp;
 use crate::icons::icon;
-use crate::theme::Palette;
+use crate::theme::{Palette, metrics};
 use crate::i18n::{Lang, quality_label};
 
 pub struct Dropdown {
@@ -135,7 +135,7 @@ impl RepriseApp {
             });
         let panel = panel(pal)
             .min_w(menu.bounds.size.width)
-            .p(px(4.0))
+            .p(px(metrics::XS))
             .flex()
             .flex_col()
             .text_sm()
@@ -143,7 +143,7 @@ impl RepriseApp {
             .child(scroll(id).max_h(px(220.0)).children(rows));
         let anchored = gpui::anchored()
             .attach(menu.bounds, gpui::Anchor::BottomLeft)
-            .offset(gpui::point(px(0.0), px(4.0)))
+            .offset(gpui::point(px(0.0), px(metrics::XS)))
             .child(swallow(panel));
         let layer = div()
             .absolute()
@@ -171,9 +171,9 @@ pub fn page() -> Div {
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .gap_4()
-        .p(px(24.0))
-        .when(cfg!(windows), |el| el.pt(px(4.0)))
+        .gap(px(metrics::LG))
+        .p(px(metrics::XXL))
+        .when(cfg!(windows), |el| el.pt(px(metrics::XS)))
 }
 
 pub fn page_header(pal: Palette, title: &'static str, subtitle: &'static str) -> Div {
@@ -198,6 +198,84 @@ pub fn panel(pal: Palette) -> Div {
         .border_color(rgb(pal.border))
         .rounded_xl()
         .min_w_0()
+}
+
+pub fn modal_base(pal: Palette, focus: &gpui::FocusHandle, panel: Div) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(metrics::OVERLAY))
+        .bg(rgba(pal.overlay))
+        .occlude()
+        .track_focus(focus)
+        .child(swallow(panel))
+}
+
+/// 模态标题栏：统一左右内边距、字级、底部分隔线与右上角关闭按钮位置。
+pub fn modal_header(pal: Palette, title: impl IntoElement, close: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px(px(metrics::MODAL_X))
+        .py(px(metrics::MD))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(rgb(pal.border))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_lg()
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(title),
+        )
+        .child(close)
+}
+
+/// 模态内容区：统一左右内边距与滚动。
+pub fn modal_body<B>(body: B) -> B
+where
+    B: ParentElement + StatefulInteractiveElement + gpui::Styled,
+{
+    body.flex()
+        .flex_col()
+        .gap_3()
+        .flex_1()
+        .px(px(metrics::MODAL_X))
+        .py(px(metrics::MD))
+        .min_h_0()
+        .overflow_y_scroll()
+}
+
+/// 模态按钮栏：统一左右内边距、顶部分隔线与按钮右对齐。
+pub fn modal_footer(
+    pal: Palette,
+    leading: Option<gpui::Stateful<Div>>,
+    buttons: impl IntoIterator<Item = impl IntoElement>,
+) -> Div {
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(metrics::MODAL_X))
+        .py(px(metrics::MD))
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(rgb(pal.border));
+    if let Some(leading) = leading {
+        row = row.child(leading).child(div().flex_1());
+    } else {
+        row = row.child(div().flex_1());
+    }
+    for button in buttons {
+        row = row.child(button);
+    }
+    row
 }
 
 pub fn scroll(id: &'static str) -> Stateful<Div> {
@@ -284,8 +362,8 @@ struct TooltipView {
 impl Render for TooltipView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.0))
-            .py(px(4.0))
+            .px(px(metrics::SM))
+            .py(px(metrics::XS))
             .rounded_md()
             .bg(rgb(self.pal.card_hover))
             .text_color(rgb(self.pal.fg))

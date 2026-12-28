@@ -240,7 +240,7 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .gap_3()
-            .p(px(14.0))
+            .p(px(16.0))
             .child(
                 div()
                     .flex()
@@ -280,12 +280,18 @@ impl RepriseApp {
                             .gap_2()
                             .child(div().flex_1().min_w_0().truncate().child(track.label.clone()))
                             .child(
-                                div().w(px(120.0)).h(px(4.0)).bg(rgb(pal.card_hover)).child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(fraction.unwrap_or_default()))
-                                        .bg(rgb(color)),
-                                ),
+                                div()
+                                    .w(px(120.0))
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(rgb(pal.card_hover))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(fraction.unwrap_or_default()))
+                                            .rounded_full()
+                                            .bg(rgb(color)),
+                                    ),
                             )
                             .child(
                                 div()

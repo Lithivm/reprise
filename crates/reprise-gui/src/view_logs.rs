@@ -126,7 +126,7 @@ impl RepriseApp {
                 div()
                     .flex()
                     .gap_3()
-                    .pb(px(10.0))
+                    .pb(px(12.0))
                     .border_b_1()
                     .border_color(rgb(pal.border))
                     .items_center()

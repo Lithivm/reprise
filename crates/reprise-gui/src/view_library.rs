@@ -870,94 +870,64 @@ impl RepriseApp {
             };
             fields = fields.child(row);
         }
-        let panel = div()
+        let close = widgets::icon_button(
+            "lib-edit-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| this.close_edit_modal(cx),
+        );
+        let search = widgets::text_button(
+            ("lib-edit-search", 0u32),
+            Some("magnifying-glass"),
+            self.t("mb_search"),
+            pal,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| this.open_mb_for_edit(cx),
+        );
+        let cancel = widgets::text_button(
+            ("lib-edit-cancel", 0u32),
+            None,
+            self.t("cancel"),
+            pal,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| this.close_edit_modal(cx),
+        );
+        let save = widgets::text_button(
+            ("lib-edit-save", 0u32),
+            Some("check"),
+            self.t("save"),
+            pal,
+            widgets::ButtonKind::Primary,
+            false,
+            cx,
+            |this, _, cx| this.submit_edit_modal(cx),
+        );
+        let body = widgets::modal_body(div().id("lib-edit-body").flex_1().child(fields));
+        let panel = widgets::panel(pal)
             .flex()
             .flex_col()
             .w(px(560.0))
             .max_h(relative(0.82))
             .min_h_0()
-            .gap_4()
-            .p(px(20.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(pal.border))
-            .bg(rgb(pal.card))
             .shadow_lg()
-            .child(
-                div().flex().items_center().flex_shrink_0().child(
-                    div()
-                        .flex_1()
-                        .text_lg()
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
-                ),
-            )
-            .child(
-                div()
-                    .id("lib-edit-body")
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(fields),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(widgets::text_button(
-                        ("lib-edit-search", 0u32),
-                        Some("magnifying-glass"),
-                        self.t("mb_search"),
-                        pal,
-                        widgets::ButtonKind::Secondary,
-                        false,
-                        cx,
-                        |this, _, cx| this.open_mb_for_edit(cx),
-                    ))
-                    .child(div().flex_1())
-                    .child(widgets::text_button(
-                        ("lib-edit-cancel", 0u32),
-                        None,
-                        self.t("cancel"),
-                        pal,
-                        widgets::ButtonKind::Secondary,
-                        false,
-                        cx,
-                        |this, _, cx| this.close_edit_modal(cx),
-                    ))
-                    .child(widgets::text_button(
-                        ("lib-edit-save", 0u32),
-                        Some("check"),
-                        self.t("save"),
-                        pal,
-                        widgets::ButtonKind::Primary,
-                        false,
-                        cx,
-                        |this, _, cx| this.submit_edit_modal(cx),
-                    )),
-            );
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.modal_focus)
+            .child(widgets::modal_header(pal, title, close))
+            .child(body)
+            .child(widgets::modal_footer(pal, Some(search), [cancel, save]));
+        let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_edit_modal(cx);
                     cx.stop_propagation();
                 }
-            }))
-            .child(widgets::swallow(panel));
+            }));
         Some(overlay)
     }
 
@@ -1004,102 +974,69 @@ impl RepriseApp {
                     .child(div().flex_1().min_w_0().child(input)),
             );
         }
-        let panel = div()
+        let close = widgets::icon_button(
+            "lib-batch-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| this.close_batch_edit(cx),
+        );
+        let cancel = widgets::text_button(
+            ("lib-batch-cancel", 0u32),
+            None,
+            self.t("cancel"),
+            pal,
+            widgets::ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| this.close_batch_edit(cx),
+        );
+        let save = widgets::text_button(
+            ("lib-batch-save", 0u32),
+            Some("check"),
+            self.t("save"),
+            pal,
+            widgets::ButtonKind::Primary,
+            false,
+            cx,
+            |this, _, cx| this.submit_batch_edit(cx),
+        );
+        let body = widgets::modal_body(
+            div()
+                .id("lib-batch-edit-body")
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(format!("{count} {}", self.t("lib_track_unit")))
+                        .child(hint),
+                )
+                .child(fields),
+        );
+        let panel = widgets::panel(pal)
             .flex()
             .flex_col()
             .w(px(560.0))
             .max_h(relative(0.82))
             .min_h_0()
-            .gap_4()
-            .p(px(20.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(pal.border))
-            .bg(rgb(pal.card))
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(pal.muted))
-                                    .child(format!("{count} {}", self.t("lib_track_unit"))),
-                            ),
-                    )
-                    .child(div().text_sm().text_color(rgb(pal.muted)).child(hint)),
-            )
-            .child(
-                div()
-                    .id("lib-batch-edit-body")
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(fields),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(div().flex_1())
-                    .child(widgets::text_button(
-                        ("lib-batch-cancel", 0u32),
-                        None,
-                        self.t("cancel"),
-                        pal,
-                        widgets::ButtonKind::Secondary,
-                        false,
-                        cx,
-                        |this, _, cx| this.close_batch_edit(cx),
-                    ))
-                    .child(widgets::text_button(
-                        ("lib-batch-save", 0u32),
-                        Some("check"),
-                        self.t("save"),
-                        pal,
-                        widgets::ButtonKind::Primary,
-                        false,
-                        cx,
-                        |this, _, cx| this.submit_batch_edit(cx),
-                    )),
-            );
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.modal_focus)
+            .child(widgets::modal_header(pal, title, close))
+            .child(body)
+            .child(widgets::modal_footer(pal, None, [cancel, save]));
+        let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_batch_edit(cx);
                     cx.stop_propagation();
                 }
-            }))
-            .child(widgets::swallow(panel));
+            }));
         Some(overlay)
     }
 
@@ -1578,60 +1515,46 @@ impl RepriseApp {
             .gap_3()
             .flex_1()
             .min_h_0();
-        if matches!(
-            modal.phase,
-            LoudnessPhase::Results(_) | LoudnessPhase::Scanning { .. }
-        ) {
-            body = body.overflow_y_scroll();
-        }
         for child in panel_body {
             body = body.child(child);
         }
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .flex_shrink_0();
-        for button in footer_buttons {
-            footer = footer.child(button);
-        }
-        let panel = div()
+        let body = widgets::modal_body(body);
+        let footer = widgets::modal_footer(pal, None, footer_buttons);
+        let close = widgets::icon_button(
+            "lib-loudness-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                if this
+                    .library
+                    .loudness_modal
+                    .as_ref()
+                    .is_some_and(|m| matches!(m.phase, LoudnessPhase::Scanning { .. }))
+                {
+                    this.cancel_loudness(cx);
+                } else {
+                    this.library.loudness_modal = None;
+                    cx.notify();
+                }
+            },
+        );
+        let panel = widgets::panel(pal)
             .flex()
             .flex_col()
             .w(px(760.0))
             .max_h(relative(0.85))
             .min_h_0()
-            .gap_4()
-            .p(px(20.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(pal.border))
-            .bg(rgb(pal.card))
             .shadow_lg()
-            .child(
-                div().flex().items_center().flex_shrink_0().child(
-                    div()
-                        .flex_1()
-                        .text_lg()
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
-                ),
-            )
+            .child(widgets::modal_header(pal, title, close))
             .child(body)
             .child(footer);
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(24.0))
-                .bg(rgba(pal.overlay))
-                .occlude()
-                .track_focus(&self.modal_focus)
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            widgets::modal_base(pal, &self.modal_focus, panel).on_key_down(
+                cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         if scanning {
                             this.cancel_loudness(cx);
@@ -1641,8 +1564,8 @@ impl RepriseApp {
                         }
                         cx.stop_propagation();
                     }
-                }))
-                .child(widgets::swallow(panel)),
+                }),
+            ),
         )
     }
 
@@ -1985,7 +1908,7 @@ impl RepriseApp {
                     .items_center()
                     .gap_2()
                     .px(px(8.0))
-                    .py(px(5.0))
+                    .py(px(6.0))
                     .rounded_md()
                     .text_sm()
                     .bg(rgb(if selected { pal.accent_soft } else { pal.card }))
@@ -2092,9 +2015,9 @@ impl RepriseApp {
                             .items_start()
                             .gap_4()
                             .px(px(12.0))
-                            .py(px(10.0))
+                            .py(px(12.0))
                             .mb(px(4.0))
-                            .rounded_md()
+                            .rounded_lg()
                             .border_1()
                             .border_color(rgb(pal.border))
                             .bg(rgb(pal.bg))
@@ -2153,68 +2076,51 @@ impl RepriseApp {
             cx,
             |this, _, cx| this.close_mb_modal(cx),
         );
-        let panel = div()
+        let body = widgets::modal_body(body).gap_2();
+        let close = widgets::icon_button(
+            "lib-mb-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                this.library.mb_modal = None;
+                cx.notify();
+            },
+        );
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child("MusicBrainz")
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("mb_hint")),
+            );
+        let panel = widgets::panel(pal)
             .flex()
             .flex_col()
             .w(px(880.0))
             .max_h(relative(0.86))
             .min_h_0()
-            .gap_4()
-            .p(px(20.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(pal.border))
-            .bg(rgb(pal.card))
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child("MusicBrainz"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t("mb_hint")),
-                    ),
-            )
+            .child(widgets::modal_header(pal, title, close))
             .child(body)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(cancel)
-                    .child(apply),
-            );
+            .child(widgets::modal_footer(pal, None, [cancel, apply]));
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(24.0))
-                .bg(rgba(pal.overlay))
-                .occlude()
-                .track_focus(&self.modal_focus)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            widgets::modal_base(pal, &self.modal_focus, panel).on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         this.library.mb_modal = None;
                         cx.stop_propagation();
                         cx.notify();
                     }
-                }))
-                .child(widgets::swallow(panel)),
+                }),
+            ),
         )
     }
 
@@ -2351,6 +2257,9 @@ impl RepriseApp {
             toolbar = toolbar.child(div().text_sm().text_color(rgb(color)).child(scan_text));
         }
         toolbar = toolbar
+            .pb(px(12.0))
+            .border_b_1()
+            .border_color(rgb(pal.border))
             .child(div().flex_1())
             .child(widgets::icon_button(
                 ("lib-sort", 0u32),
@@ -2413,7 +2322,7 @@ impl RepriseApp {
                     .items_center()
                     .gap_1()
                     .px(px(9.0))
-                    .py(px(4.0))
+                    .py(px(3.0))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(pal.control_border()))
@@ -2578,7 +2487,7 @@ impl RepriseApp {
                             .items_center()
                             .gap_3()
                             .px(px(8.0))
-                            .py(px(7.0))
+                            .py(px(6.0))
                             .border_b_1()
                             .border_color(rgb(pal.border))
                             .cursor_pointer()
@@ -3262,7 +3171,7 @@ impl RepriseApp {
                 .items_center()
                 .gap_3()
                 .px(px(8.0))
-                .py(px(7.0))
+                .py(px(6.0))
                 .border_b_1()
                 .border_color(rgb(pal.border))
                 .when(expanded, |el| el.bg(rgb(pal.card_hover)))
@@ -3534,7 +3443,7 @@ impl RepriseApp {
             .flex()
             .items_start()
             .gap_4()
-            .p(px(12.0))
+            .p(px(16.0))
             .mb(px(4.0))
             .rounded_lg()
             .border_1()

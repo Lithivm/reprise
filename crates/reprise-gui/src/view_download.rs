@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{
     ClipboardItem,
-    AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, div, prelude::*, px, rgb, rgba,
+    AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, div, prelude::*, px, rgb,
 };
 use reprise_net::http::HttpAll;
 use reprise_runtime::sources::netease::session::Session;
@@ -327,7 +327,8 @@ impl RepriseApp {
             .flex()
             .items_center()
             .gap_3()
-            .p(px(12.0))
+            .px(px(16.0))
+            .py(px(12.0))
             .rounded_lg()
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(pal.card_hover)))
@@ -409,7 +410,7 @@ impl RepriseApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .p(px(8.0))
+                    .p(px(12.0))
                     .rounded_lg()
                     .bg(rgb(pal.bg))
                     .cursor_pointer()
@@ -462,8 +463,8 @@ impl RepriseApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .px(px(10.0))
-                    .pb(px(10.0))
+                    .px(px(16.0))
+                    .pb(px(12.0))
                     .children(rows),
             );
         }
@@ -647,16 +648,7 @@ impl RepriseApp {
 
     fn modal_overlay(&mut self, panel: Div, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .bg(rgba(pal.overlay))
-            .occlude()
-            .track_focus(&self.modal_focus)
+        let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if this.open_drop.is_some() {
@@ -667,9 +659,10 @@ impl RepriseApp {
                     cx.stop_propagation();
                     cx.notify();
                 }
-            }))
-            .child(widgets::swallow(panel));
-        overlay
+            }));
+        widgets::click(overlay, cx, |this, window, cx| {
+            this.dismiss_modal(window, cx)
+        })
     }
 
     pub fn render_modal(&mut self, cx: &mut Context<Self>) -> Div {
@@ -752,7 +745,7 @@ impl RepriseApp {
             .flex()
             .items_center()
             .gap_4()
-            .p(px(14.0))
+            .p(px(12.0))
             .rounded_lg()
             .bg(rgb(pal.bg))
             .child(cover_tile)
@@ -819,27 +812,25 @@ impl RepriseApp {
                     }
                 },
             ));
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .px(px(20.0))
-            .py(px(4.0))
-            .child(cover)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("modal_chain")),
-                    )
-                    .child(chain),
-            )
-            .child(concurrency);
+        let body = widgets::modal_body(
+            div()
+                .id("modal-scroll")
+                .child(cover)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.t("modal_chain")),
+                        )
+                        .child(chain),
+                )
+                .child(concurrency),
+        );
         let panel = widgets::panel(pal)
             .w(px(580.0))
             .max_w_full()
@@ -847,38 +838,9 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .p(px(20.0))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.t("modal_title")),
-                    )
-                    .child(close),
-            )
-            .child(
-                div()
-                    .id("modal-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .px(px(20.0))
-                    .py(px(14.0))
-                    .flex_shrink_0()
-                    .child(submit),
-            );
+            .child(widgets::modal_header(pal, self.t("modal_title"), close))
+            .child(body)
+            .child(widgets::modal_footer(pal, None, [submit]));
         self.modal_overlay(panel, cx)
     }
 
@@ -950,7 +912,7 @@ impl RepriseApp {
             .flex()
             .items_center()
             .gap_4()
-            .p(px(14.0))
+            .p(px(12.0))
             .rounded_lg()
             .bg(rgb(pal.bg))
             .child(cover_tile)
@@ -1005,8 +967,8 @@ impl RepriseApp {
             let retry = {
                 let hit = modal.hit.clone();
                 let mut el = div()
-                    .px(px(10.0))
-                    .py(px(4.0))
+                    .px(px(9.0))
+                    .py(px(3.0))
                     .rounded_full()
                     .bg(rgb(pal.card_hover))
                     .text_sm()
@@ -1196,28 +1158,26 @@ impl RepriseApp {
                 window.blur(cx);
             },
         );
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .px(px(20.0))
-            .py(px(4.0))
-            .child(cover)
-            .child(track_area)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("modal_chain")),
-                    )
-                    .child(chain),
-            )
-            .child(concurrency);
+        let body = widgets::modal_body(
+            div()
+                .id("album-modal-scroll")
+                .child(cover)
+                .child(track_area)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.t("modal_chain")),
+                        )
+                        .child(chain),
+                )
+                .child(concurrency),
+        );
         let panel = widgets::panel(pal)
             .w(px(720.0))
             .max_w_full()
@@ -1225,38 +1185,9 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .p(px(20.0))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.t("modal_album_title")),
-                    )
-                    .child(close),
-            )
-            .child(
-                div()
-                    .id("album-modal-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .px(px(20.0))
-                    .py(px(14.0))
-                    .flex_shrink_0()
-                    .child(submit),
-            );
+            .child(widgets::modal_header(pal, self.t("modal_album_title"), close))
+            .child(body)
+            .child(widgets::modal_footer(pal, None, [submit]));
         self.modal_overlay(panel, cx)
     }
 
@@ -1292,7 +1223,7 @@ impl RepriseApp {
             .flex()
             .items_center()
             .gap_4()
-            .p(px(14.0))
+            .p(px(12.0))
             .rounded_lg()
             .bg(rgb(pal.bg))
             .child(widgets::cover(pal, "user-circle", 64.0))
@@ -1338,8 +1269,8 @@ impl RepriseApp {
             let retry = {
                 let hit = modal.hit.clone();
                 let mut el = div()
-                    .px(px(10.0))
-                    .py(px(4.0))
+                    .px(px(9.0))
+                    .py(px(3.0))
                     .rounded_full()
                     .bg(rgb(pal.card_hover))
                     .text_sm()
@@ -1436,27 +1367,24 @@ impl RepriseApp {
             div().flex().flex_col().gap_1().children(rows)
         };
 
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .px(px(20.0))
-            .py(px(4.0))
-            .pb(px(16.0))
-            .child(info)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("modal_artist_albums")),
-                    )
-                    .child(list),
-            );
+        let body = widgets::modal_body(
+            div()
+                .id("artist-modal-scroll")
+                .child(info)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.t("modal_artist_albums")),
+                        )
+                        .child(list),
+                ),
+        );
         let panel = widgets::panel(pal)
             .w(px(620.0))
             .max_w_full()
@@ -1464,29 +1392,8 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .p(px(20.0))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.t("modal_artist_title")),
-                    )
-                    .child(close),
-            )
-            .child(
-                div()
-                    .id("artist-modal-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            );
+            .child(widgets::modal_header(pal, self.t("modal_artist_title"), close))
+            .child(body);
         self.modal_overlay(panel, cx)
     }
 }

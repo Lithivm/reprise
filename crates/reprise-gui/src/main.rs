@@ -1781,7 +1781,12 @@ impl RepriseApp {
                 )
         };
         let (snapshot, error, visible) = self.sidebar_player_state();
-        let mut card = div().flex().flex_col().gap_1().text_size(px(11.0));
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px(px(10.0))
+            .text_size(px(11.0));
         if visible {
             let output = snapshot.output.as_ref();
             let mode = output.map_or_else(
@@ -1916,7 +1921,7 @@ impl RepriseApp {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .px(px(2.0))
+                .px(px(10.0))
                 .pb(px(10.0))
                 .text_size(px(11.0))
                 .text_color(rgb(pal.muted))
@@ -2131,6 +2136,7 @@ impl Render for RepriseApp {
                 div()
                     .flex()
                     .items_center()
+                    .px(px(10.0))
                     .gap_2()
                     .h(px(TITLEBAR_HEIGHT))
                     .window_control_area(WindowControlArea::Drag)
