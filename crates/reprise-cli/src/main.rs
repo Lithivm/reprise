@@ -6,11 +6,12 @@
 //! - 2：配置错误 / CLI 用法错误（与 argparse/hiro 一致）。
 //!
 //! stdout 只承载结果（`--json` 或人类可读摘要）；日志/进度/错误走 stderr。
+//! `--json` 时失败路径也输出单个合法 JSON 错误（`{"ok":false,"error":{...}}`）。
 
 use clap::Parser;
 use reprise_cli::cli::{Cli, Command};
 use reprise_cli::config;
-use reprise_cli::output::exit_codes;
+use reprise_cli::output::{self, exit_codes};
 use reprise_net::log::get_logger;
 
 fn main() {
@@ -20,18 +21,20 @@ fn main() {
 }
 
 fn run(argv: Vec<String>) -> i32 {
+    // 在 clap 解析前确定 `--json`，保证配置/用法错误也能输出结构化 JSON。
+    let wants_json = argv.iter().any(|arg| arg == "--json");
     // 预扫描 --config（hiro main：config 错误 → 退出码 2）
     let config_path = match config::extract_config_flag(&argv) {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("error: {error}");
+            output::emit_error(wants_json, &error.to_string(), "config_error", exit_codes::CONFIG);
             return exit_codes::CONFIG;
         }
     };
     let config = match config::load_config(config_path.as_deref()) {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("error: {error}");
+            output::emit_error(wants_json, &error.to_string(), "config_error", exit_codes::CONFIG);
             return exit_codes::CONFIG;
         }
     };
@@ -50,6 +53,12 @@ fn run(argv: Vec<String>) -> i32 {
                 // 用法错误 → 2（argparse 兼容）
                 _ => {
                     eprint!("{error}");
+                    output::emit_json_error(
+                        wants_json,
+                        &error.to_string(),
+                        "usage_error",
+                        exit_codes::CONFIG,
+                    );
                     return exit_codes::CONFIG;
                 }
             }
@@ -148,11 +157,13 @@ fn run(argv: Vec<String>) -> i32 {
         Command::Artist(args) => {
             reprise_cli::commands::artist::execute(args, &config, cli.json, quiet)
         }
+        Command::Schema(_) => Ok(reprise_cli::commands::schema::execute(cli.json, quiet)),
+        Command::Env(_) => Ok(reprise_cli::commands::env::execute(&config, cli.json, quiet)),
     };
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("error: {error}");
+            output::emit_error(cli.json, &error.to_string(), "action_error", exit_codes::ACTION_FAILED);
             exit_codes::ACTION_FAILED
         }
     }

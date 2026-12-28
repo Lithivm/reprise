@@ -25,7 +25,7 @@ use crate::cli::{
     QobuzArgs, QobuzCommand, QobuzCommon, QobuzDownloadArgs, QobuzLoginArgs, QobuzSearchArgs,
 };
 use crate::config::RepriseConfig;
-use crate::output::{emit_action_output, exit_codes};
+use crate::output::{emit_action_output, emit_action_result, exit_codes};
 
 /// 子命令分发。
 pub fn execute(args: &QobuzArgs, _config: &RepriseConfig, json: bool, quiet: bool) -> Result<i32> {
@@ -283,7 +283,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
             payload.get("quality").and_then(Value::as_str).unwrap_or("")
         )
     };
-    emit_action_output(json, quiet, &payload, &summary);
+    emit_action_result(json, quiet, &payload, &summary, outcome.failed.is_empty());
     if outcome.failed.is_empty() {
         Ok(exit_codes::OK)
     } else {

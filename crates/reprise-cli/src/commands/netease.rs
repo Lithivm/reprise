@@ -30,7 +30,7 @@ use crate::cli::{
     NeteaseSearchArgs,
 };
 use crate::config::RepriseConfig;
-use crate::output::{emit_action_output, exit_codes};
+use crate::output::{emit_action_output, emit_action_result, exit_codes};
 
 /// 子命令分发。
 pub fn execute(args: &NeteaseArgs, _config: &RepriseConfig, json: bool, quiet: bool) -> Result<i32> {
@@ -411,7 +411,7 @@ fn download(
         failed_count,
         args.out
     );
-    emit_action_output(json, quiet, &payload, &summary);
+    emit_action_result(json, quiet, &payload, &summary, failed_count == 0);
     if failed_count == 0 {
         Ok(exit_codes::OK)
     } else if done_count == 0 {

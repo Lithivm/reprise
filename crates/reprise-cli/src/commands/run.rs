@@ -29,7 +29,7 @@ use reprise_runtime::runtime::{CreateOptions, Runtime};
 
 use crate::cli::RunArgs;
 use crate::config::RepriseConfig;
-use crate::output::{emit_action_output, exit_codes};
+use crate::output::{emit_action_result, exit_codes};
 
 fn cfg_str(cfg: &BTreeMap<String, Value>, key: &str) -> Option<String> {
     cfg.get(key).and_then(Value::as_str).map(str::to_owned)
@@ -341,7 +341,8 @@ pub fn execute(args: &RunArgs, config: &RepriseConfig, json: bool, quiet: bool) 
     }
 
     let summary = format_run_summary(&payload);
-    emit_action_output(json, quiet, &payload, &summary);
+    let ok = payload.get("failed_count").and_then(Value::as_i64).unwrap_or(0) == 0;
+    emit_action_result(json, quiet, &payload, &summary, ok);
 
     // 批量模式有失败 → 退出码 1（hiro cli.py:1293-1295）
     if (batch_mode || args.dry_run)

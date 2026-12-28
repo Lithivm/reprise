@@ -16,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// TOML 配置文件路径（默认 ./reprise.toml，存在才加载）
+    /// TOML 配置文件路径（默认 ./reprise.toml，存在才加载；与 GUI 配置不互通）
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<String>,
 
@@ -28,7 +28,7 @@ pub struct Cli {
     #[arg(short = 'q', long, global = true)]
     pub quiet: bool,
 
-    /// 以 JSON（stdout）输出完整结果而非简短摘要
+    /// 以 JSON（stdout）输出完整结果而非简短摘要；失败时 stdout 也输出结构化 JSON 错误
     #[arg(long, global = true)]
     pub json: bool,
 
@@ -68,7 +68,17 @@ pub enum Command {
     Update(UpdateArgs),
     /// 艺人专辑批量下载
     Artist(ArtistArgs),
+    /// 输出机器可读的完整命令树/参数/枚举（agent 可据此发现用法）
+    Schema(SchemaArgs),
+    /// 输出解析后的路径、配置与退出码契约
+    Env(EnvArgs),
 }
+
+#[derive(Args, Debug)]
+pub struct SchemaArgs;
+
+#[derive(Args, Debug)]
+pub struct EnvArgs;
 
 // ---------------------------------------------------------------------------
 // run
@@ -531,10 +541,10 @@ pub struct LoginArgs {
     /// Apple ID（邮箱或手机号）
     #[arg(long)]
     pub email: String,
-    /// 含账号密码的文件（缺省时从 stdin 读一行）
+    /// 含账号密码的文件（agent 非交互推荐；缺省时从 stdin 读一行；凭据不进 stdout）
     #[arg(long)]
     pub password_file: Option<String>,
-    /// 2FA 码来源（file:<path> 或 cmd:<command>）
+    /// 2FA 码来源（file:<path> 或 cmd:<command>；非交互必需）
     #[arg(long)]
     pub two_factor: Option<String>,
     /// 账号状态目录（默认 state）
@@ -774,7 +784,7 @@ pub struct QobuzLoginArgs {
     /// Qobuz 账号邮箱（缺省取环境变量 QOBUZ_EMAIL）
     #[arg(long)]
     pub email: Option<String>,
-    /// 含密码的文件（缺省依次取环境变量 QOBUZ_PASSWORD、stdin 一行）
+    /// 含密码的文件（agent 非交互推荐；缺省依次取环境变量 QOBUZ_PASSWORD、stdin 一行）
     #[arg(long)]
     pub password_file: Option<String>,
 }
@@ -871,7 +881,7 @@ pub struct NeteaseCommon {
 pub struct NeteaseLoginArgs {
     #[command(flatten)]
     pub common: NeteaseCommon,
-    /// 手机号登录（配合 --captcha 或密码）
+    /// agent 非交互登录请优先用 --cookie-file 或 --cellphone + --captcha/--send-captcha；缺省扫码会轮询等待手机确认
     #[arg(long)]
     pub cellphone: Option<String>,
     /// 手机区号（默认 86）
@@ -886,10 +896,10 @@ pub struct NeteaseLoginArgs {
     /// 含密码的文件（缺省依次取环境变量 NETEASE_PASSWORD、stdin 一行）
     #[arg(long)]
     pub password_file: Option<String>,
-    /// 从文件导入 cookie 文本（浏览器复制的整串 cookie）
+    /// 从文件导入 cookie 文本（agent 非交互首选；浏览器复制的整串 cookie）
     #[arg(long)]
     pub cookie_file: Option<String>,
-    /// 扫码登录超时秒数（默认 120）
+    /// 扫码登录超时秒数（默认 120；无 TTY 可用 --timeout 限制等待）
     #[arg(long, default_value_t = 120)]
     pub timeout: u64,
 }
@@ -1055,14 +1065,17 @@ pub struct LibraryRootsArgs {
 #[derive(Args, Debug)]
 pub struct LibraryListArgs {
     /// 排序：title-asc|title-desc|manual
-    #[arg(long, default_value = "title-asc")]
+    #[arg(long, default_value = "title-asc", value_parser = ["title-asc", "title-desc", "manual"])]
     pub sort: String,
     /// 按标题/艺人子串过滤
     #[arg(long)]
     pub filter: Option<String>,
-    /// 返回条数上限（缺省全部）
+    /// 返回条数上限（缺省全部；配合 --offset 分页）
     #[arg(long)]
     pub limit: Option<usize>,
+    /// 跳过的专辑数（配合 --limit 分页，默认 0）
+    #[arg(long, default_value_t = 0)]
+    pub offset: usize,
     #[command(flatten)]
     pub common: LibraryCommon,
 }
@@ -1202,8 +1215,8 @@ pub struct LibraryLoudnessArgs {
     #[arg(long, default_value_t = -18.0)]
     pub reference_lufs: f64,
     /// True Peak 过采样倍数（1/2/4/8，默认 4）
-    #[arg(long, default_value_t = 4)]
-    pub oversample: u32,
+    #[arg(long, default_value = "4", value_parser = ["1", "2", "4", "8"])]
+    pub oversample: String,
     /// 同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）
     #[arg(long)]
     pub write_r128: bool,
@@ -1222,6 +1235,9 @@ pub struct LibraryDeleteArgs {
     /// 音频文件路径（可重复）
     #[arg(long = "path", value_name = "FILE")]
     pub paths: Vec<String>,
+    /// 从文件读取路径（每行一个，# 注释；`-` 从 stdin 读，可接 library list/search --json 的 path）
+    #[arg(long, value_name = "PATH")]
+    pub paths_from: Option<String>,
     /// 确认删除（破坏性操作必需）
     #[arg(long)]
     pub yes: bool,
@@ -1276,11 +1292,14 @@ pub struct UpdateInstallArgs {
 
 #[derive(Args, Debug)]
 pub struct ArtistArgs {
-    /// 艺人 ID（来自 search --include-artists 的 source_id）
+    /// 艺人 ID（来自 search --include-artists 的 source_id；可多个）
     #[arg(value_name = "ARTIST_ID")]
-    pub id: String,
-    /// 艺人所属源：apple|netease|qobuz
-    #[arg(long, value_name = "SOURCE")]
+    pub ids: Vec<String>,
+    /// 从文件读取艺人 ID（每行一个，# 注释；`-` 从 stdin 读）
+    #[arg(long, value_name = "PATH")]
+    pub ids_from: Option<String>,
+    /// 艺人所属源：apple|netease|qobuz（兼容别名 itunes|wy）
+    #[arg(long, value_name = "SOURCE", value_parser = ["apple", "itunes", "netease", "wy", "qobuz"])]
     pub source: String,
     /// 艺人名称（用于输出/日志；缺省用 ID）
     #[arg(long)]

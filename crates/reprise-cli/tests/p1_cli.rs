@@ -33,8 +33,8 @@ fn artist_help_and_offline_validation() {
     assert!(help.contains("--yes"), "{help}");
 
     let out = run(&["artist", "123", "--source", "bogus"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(stderr(&out).contains("unknown source"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("invalid value"), "{}", stderr(&out));
 
     let out = run(&["artist", "123", "--source", "apple", "--albums", "bogus"]);
     assert_eq!(out.status.code(), Some(1));

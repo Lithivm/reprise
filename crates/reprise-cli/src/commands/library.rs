@@ -18,7 +18,7 @@ use reprise_runtime::library::{
 };
 
 use crate::cli::{LibraryCommand, TagPatchArgs};
-use crate::output::{emit_action_output, exit_codes};
+use crate::output::{emit_action_output, emit_action_result, exit_codes};
 
 pub fn execute(
     args: &crate::cli::LibraryArgs,
@@ -44,12 +44,38 @@ pub fn execute(
 }
 
 fn resolve_config_path(explicit: Option<&str>) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_default();
     match explicit {
-        Some(raw) => PathBuf::from(raw),
-        None => std::env::current_dir()
-            .unwrap_or_default()
-            .join("reprise.toml"),
+        Some(raw) => {
+            let path = Path::new(raw);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            }
+        }
+        None => cwd.join("reprise.toml"),
     }
+}
+
+pub(crate) fn read_lines(path: &str) -> Result<Vec<String>> {
+    let text = if path == "-" {
+        use std::io::Read;
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| Error::new(format!("read stdin: {e}")))?;
+        buf
+    } else {
+        std::fs::read_to_string(path)
+            .map_err(|e| Error::new(format!("read {path}: {e}")))?
+    };
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect())
 }
 
 fn open_db(state: &str) -> Result<LibraryDb> {
@@ -166,6 +192,8 @@ fn roots(
     let db = open_db(&args.common.state)?;
     let roots = library::list_roots(&db)?;
     let payload = json!({
+        "config_path": config_path,
+        "state_path": library::config::absolute_path(&args.common.state),
         "config": cfg.roots.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         "roots": roots.iter().map(|r| json!({
             "path": r.path,
@@ -188,6 +216,8 @@ fn scan(
     let mut db = open_db(&args.state)?;
     let report = library::scan(&mut db, &roots, &library::ScanOptions::default())?;
     let payload = json!({
+        "config_path": config_path,
+        "state_path": library::config::absolute_path(&args.state),
         "roots": roots.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         "tracks_seen": report.tracks_seen,
         "processed": report.processed,
@@ -220,14 +250,19 @@ fn list(args: &crate::cli::LibraryListArgs, json: bool, quiet: bool) -> Result<i
     let stats = library::stats(&db)?;
     let shown: Vec<_> = albums
         .iter()
+        .skip(args.offset)
         .take(args.limit.unwrap_or(usize::MAX))
         .collect();
+    let has_more = args.offset + shown.len() < albums.len();
     let payload = json!({
         "stats": {
             "albums": stats.albums,
             "tracks": stats.tracks,
             "duration_ms": stats.duration_ms,
         },
+        "total": albums.len(),
+        "offset": args.offset,
+        "has_more": has_more,
         "albums": shown.iter().map(|a| album_json(a)).collect::<Vec<_>>(),
     });
     let summary = format!(
@@ -347,15 +382,9 @@ fn batch_edit(
     let mut seen = HashSet::new();
     paths.retain(|p| seen.insert(p.clone()));
     if let Some(file) = args.paths_from.as_deref() {
-        let text = std::fs::read_to_string(file)
-            .map_err(|e| Error::new(format!("read {file}: {e}")))?;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if seen.insert(line.to_owned()) {
-                paths.push(line.to_owned());
+        for line in read_lines(file)? {
+            if seen.insert(line.clone()) {
+                paths.push(line);
             }
         }
     }
@@ -376,7 +405,13 @@ fn batch_edit(
         paths.len(),
         report.failures.len()
     );
-    emit_action_output(json, quiet, &payload, &summary);
+    emit_action_result(
+        json,
+        quiet,
+        &payload,
+        &summary,
+        report.failures.is_empty(),
+    );
     Ok(if report.failures.is_empty() {
         exit_codes::OK
     } else {
@@ -412,7 +447,7 @@ fn cover(
         "failures": failures.iter().map(|(p, e)| json!({"path": p, "error": e})).collect::<Vec<_>>(),
     });
     let summary = format!("cover updated: {target} (failures={})", failures.len());
-    emit_action_output(json, quiet, &payload, &summary);
+    emit_action_result(json, quiet, &payload, &summary, failures.is_empty());
     Ok(if failures.is_empty() {
         exit_codes::OK
     } else {
@@ -518,9 +553,12 @@ fn loudness(
     json: bool,
     quiet: bool,
 ) -> Result<i32> {
-    if !library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES.contains(&args.oversample) {
+    if !library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES
+        .contains(&args.oversample.parse::<u32>().unwrap_or(0))
+    {
         return Err(Error::new("--oversample must be one of 1, 2, 4, 8"));
     }
+    let oversample = args.oversample.parse::<u32>().unwrap_or(4);
     let db = open_db(&args.common.state)?;
     let detail = album_detail_or_err(&db, &args.album_key)?;
     let tracks: Vec<(String, String)> = detail
@@ -528,7 +566,7 @@ fn loudness(
         .iter()
         .map(|t| (t.path.clone(), t.title.clone()))
         .collect();
-    let result = library::measure_album(&tracks, args.oversample, None, None)?;
+    let result = library::measure_album(&tracks, oversample, None, None)?;
     let album_gain = result
         .integrated_lufs
         .map(|lufs| library::gain_db(args.reference_lufs, lufs));
@@ -604,7 +642,7 @@ fn loudness(
             String::new()
         }
     );
-    emit_action_output(json, quiet, &payload, &summary);
+    emit_action_result(json, quiet, &payload, &summary, failures.is_empty());
     Ok(if failures.is_empty() {
         exit_codes::OK
     } else {
@@ -628,8 +666,15 @@ fn delete(
     }
     let mut seen = HashSet::new();
     paths.retain(|p| seen.insert(p.clone()));
+    if let Some(file) = args.paths_from.as_deref() {
+        for line in read_lines(file)? {
+            if seen.insert(line.clone()) {
+                paths.push(line);
+            }
+        }
+    }
     if paths.is_empty() {
-        return Err(Error::new("no files selected (use --album-key or --path)"));
+        return Err(Error::new("no files selected (use --album-key, --path or --paths-from)"));
     }
     let mut deleted = Vec::new();
     let mut failures = Vec::new();
@@ -645,7 +690,7 @@ fn delete(
         "failures": failures,
     });
     let summary = format!("library delete: deleted={} failures={}", deleted.len(), failures.len());
-    emit_action_output(json, quiet, &payload, &summary);
+    emit_action_result(json, quiet, &payload, &summary, failures.is_empty());
     Ok(if failures.is_empty() {
         exit_codes::OK
     } else {
