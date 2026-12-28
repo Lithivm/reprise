@@ -261,6 +261,8 @@ pub struct QobuzOptions {
     pub naming: NamingTemplates,
     /// 曲目级并发（集合目标内并发下载；<=1 串行）。
     pub concurrency: u32,
+    /// 专辑曲目选择表达式（1 起始，如 1-5,8 或 all；仅专辑生效）。
+    pub track_selection: Option<String>,
 }
 
 /// 网易云任务：`client`/`http` 由调用方构造好。
@@ -291,6 +293,8 @@ pub struct NeteaseOptions {
     pub concurrency: u32,
     /// 取流来源：官方 eapi 或 GD Studio 公共解析 API。
     pub resolve_source: ResolveSource,
+    /// 专辑/歌单曲目选择表达式（1 起始，如 1-5,8 或 all）。
+    pub track_selection: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -493,6 +497,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
         write_lyrics,
         naming,
         concurrency,
+        track_selection,
     } = options;
     let label = match &target {
         QobuzTarget::Album(id) => format!("album {id}"),
@@ -518,6 +523,7 @@ fn qobuz(job: QobuzJob, progress: Option<ProgressFn>) -> Result<DownloadOutcome,
                     write_lyrics,
                     &naming,
                     concurrency,
+                    track_selection.as_deref(),
                     progress
                         .as_ref()
                         .map(|p| track_progress_mapper(p.clone())),
@@ -658,6 +664,7 @@ fn netease(
         dir_template,
         concurrency,
         resolve_source,
+        track_selection,
     } = options;
 
     // 选项先校验（纯计算，不发网络）。
@@ -694,7 +701,12 @@ fn netease(
                 source: Source::Netease,
                 message: e.to_string(),
             })?;
-    let tracks = collection.tracks;
+    let tracks = reprise_net::urls::select_tracks(&collection.tracks, track_selection.as_deref())
+        .map_err(|e| OrchestrateError::InvalidTarget {
+            source: Source::Netease,
+            target: target.clone(),
+            message: e.to_string(),
+        })?;
     emit(
         &progress,
         ProgressEvent::Started {
@@ -1020,6 +1032,7 @@ mod tests {
                     dir_template: None,
                     concurrency: 1,
                     resolve_source: ResolveSource::Official,
+                    track_selection: None,
                 },
             }),
             None,

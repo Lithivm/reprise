@@ -568,10 +568,12 @@ impl QobuzClient {
         write_lyrics: bool,
         naming: &NamingTemplates,
         concurrency: u32,
+        track_selection: Option<&str>,
         track_progress: Option<std::sync::Arc<dyn Fn(crate::run::TrackProgress) + Send + Sync>>,
     ) -> Result<AlbumDownloadReport> {
         quality_chain(quality)?; // 先校验音质名，避免白跑 API
-        let detail = self.get_album(album_id)?;
+        let mut detail = self.get_album(album_id)?;
+        detail.tracks = reprise_net::urls::select_tracks(&detail.tracks, track_selection)?;
         let dir = match naming.dir_template.as_deref() {
             Some(tmpl) => {
                 let rel = render_dir(&album_template_fields(&detail.album), tmpl)?;

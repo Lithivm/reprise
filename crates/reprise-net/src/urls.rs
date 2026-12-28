@@ -324,6 +324,9 @@ pub fn select_tracks<T: Clone>(items: &[T], spec: Option<&str>) -> Result<Vec<T>
     let Some(spec) = spec else {
         return Ok(items.to_vec());
     };
+    if spec.trim().eq_ignore_ascii_case("all") {
+        return Ok(items.to_vec());
+    }
     let indices = parse_track_selection(spec)?;
     let selected: Vec<T> = items
         .iter()

@@ -216,6 +216,11 @@ fn search(args: &QobuzSearchArgs, json: bool, quiet: bool) -> Result<i32> {
 // ---------------------------------------------------------------------------
 
 fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: bool) -> Result<i32> {
+    if let Some(spec) = args.tracks.as_deref() {
+        if !spec.trim().eq_ignore_ascii_case("all") {
+            reprise_net::urls::parse_track_selection(spec)?;
+        }
+    }
     let client = require_client(&args.common)?;
     let hint = args.kind.as_deref().unwrap_or(default_kind);
     let target = resolve_target(&args.target, Some(hint))?;
@@ -246,6 +251,7 @@ fn download(args: &QobuzDownloadArgs, default_kind: &str, json: bool, quiet: boo
                 write_lyrics: !args.no_lyrics,
                 naming,
                 concurrency: 1,
+                track_selection: args.tracks.clone(),
             },
         }),
         None,

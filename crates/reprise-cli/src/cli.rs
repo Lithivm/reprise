@@ -62,6 +62,12 @@ pub enum Command {
     Search(SearchArgs),
     /// 完整性校验：文件大小 / MD5（离线）
     Verify(VerifyArgs),
+    /// 本地资料库：扫描、浏览、搜索、标签/封面/响度编辑
+    Library(LibraryArgs),
+    /// 软件更新：检查新版、下载安装 GUI 发行包
+    Update(UpdateArgs),
+    /// 艺人专辑批量下载
+    Artist(ArtistArgs),
 }
 
 // ---------------------------------------------------------------------------
@@ -811,6 +817,9 @@ pub struct QobuzDownloadArgs {
     /// 覆盖已存在文件（缺省断点续传）
     #[arg(long)]
     pub overwrite: bool,
+    /// 专辑曲目选择（1 起始，如 1-5,8 或 all；仅专辑生效）
+    #[arg(long, value_name = "EXPR")]
+    pub tracks: Option<String>,
     /// 文件名模板（复用 Apple 路线语法；缺省 "{:02} - {title}"）
     #[arg(long)]
     pub name_template: Option<String>,
@@ -930,6 +939,9 @@ pub struct NeteaseDownloadArgs {
     /// 目录模板（如 "{album_artist}/{album}"；缺省专辑名）
     #[arg(long)]
     pub dir_template: Option<String>,
+    /// 专辑/歌单曲目选择（1 起始，如 1-5,8 或 all；仅专辑/歌单生效）
+    #[arg(long, value_name = "EXPR")]
+    pub tracks: Option<String>,
     /// 取流来源：auto（未登录走 GD Studio，已登录走官方）| official | gd
     #[arg(long, default_value = "auto")]
     pub source: String,
@@ -949,6 +961,12 @@ pub struct SearchArgs {
     /// 每源返回条数上限（默认 10）
     #[arg(long, default_value_t = 10)]
     pub limit: u32,
+    /// 包含专辑结果
+    #[arg(long)]
+    pub include_albums: bool,
+    /// 包含艺人结果
+    #[arg(long)]
+    pub include_artists: bool,
     /// 只搜指定源（可重复；缺省全部）：apple|netease|qobuz
     #[arg(long = "source", value_name = "SOURCE")]
     pub sources: Vec<String>,
@@ -975,4 +993,320 @@ pub struct VerifyArgs {
     /// 期望大小（字节）；缺省只报告不校验
     #[arg(long)]
     pub size: Option<u64>,
+}
+
+// ---------------------------------------------------------------------------
+// library（本地资料库：与 GUI 共用 reprise-runtime::library）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct LibraryArgs {
+    #[command(subcommand)]
+    pub command: LibraryCommand,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct LibraryCommon {
+    /// 账号状态目录（library.db 位于 <state>/library.db，默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LibraryCommand {
+    /// 列出/增删资料库根目录（写 reprise.toml 的 [library].roots）
+    Roots(LibraryRootsArgs),
+    /// 增量扫描资料库
+    Scan(LibraryCommon),
+    /// 列出专辑与统计
+    List(LibraryListArgs),
+    /// 查看专辑详情（含曲目与元数据）
+    Show(LibraryShowArgs),
+    /// 库内搜索（专辑/曲目）
+    Search(LibrarySearchArgs),
+    /// 编辑单曲标签
+    Edit(LibraryEditArgs),
+    /// 批量编辑曲目标签
+    BatchEdit(LibraryBatchEditArgs),
+    /// 替换曲目或专辑封面
+    Cover(LibraryCoverArgs),
+    /// MusicBrainz 录制检索
+    Mb(LibraryMbArgs),
+    /// 按 MusicBrainz 候选写回单曲标签
+    MbApply(LibraryMbApplyArgs),
+    /// 响度扫描（EBU R128）与 ReplayGain 标签写入
+    Loudness(LibraryLoudnessArgs),
+    /// 删除资料库中的曲目/专辑文件（需 --yes）
+    Delete(LibraryDeleteArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryRootsArgs {
+    /// 添加根目录
+    #[arg(long, value_name = "PATH", conflicts_with = "remove")]
+    pub add: Option<String>,
+    /// 移除根目录（不删音乐文件）
+    #[arg(long, value_name = "PATH")]
+    pub remove: Option<String>,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryListArgs {
+    /// 排序：title-asc|title-desc|manual
+    #[arg(long, default_value = "title-asc")]
+    pub sort: String,
+    /// 按标题/艺人子串过滤
+    #[arg(long)]
+    pub filter: Option<String>,
+    /// 返回条数上限（缺省全部）
+    #[arg(long)]
+    pub limit: Option<usize>,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryShowArgs {
+    /// 专辑键（见 library list 的 key）
+    #[arg(value_name = "ALBUM_KEY")]
+    pub album: String,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibrarySearchArgs {
+    /// 搜索词
+    #[arg(value_name = "QUERY")]
+    pub query: String,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+/// 单曲/批量标签修订共用参数：未指定字段保持不变，--clear-* 清空对应字段。
+#[derive(Args, Debug, Default)]
+pub struct TagPatchArgs {
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long)]
+    pub artist: Option<String>,
+    #[arg(long)]
+    pub album_artist: Option<String>,
+    #[arg(long)]
+    pub album: Option<String>,
+    #[arg(long)]
+    pub year: Option<i32>,
+    #[arg(long)]
+    pub genre: Option<String>,
+    #[arg(long)]
+    pub track_no: Option<u32>,
+    #[arg(long)]
+    pub disc_no: Option<u32>,
+    #[arg(long)]
+    pub clear_title: bool,
+    #[arg(long)]
+    pub clear_artist: bool,
+    #[arg(long)]
+    pub clear_album_artist: bool,
+    #[arg(long)]
+    pub clear_album: bool,
+    #[arg(long)]
+    pub clear_year: bool,
+    #[arg(long)]
+    pub clear_genre: bool,
+    #[arg(long)]
+    pub clear_track_no: bool,
+    #[arg(long)]
+    pub clear_disc_no: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryEditArgs {
+    /// 音频文件路径
+    #[arg(value_name = "FILE")]
+    pub path: String,
+    #[command(flatten)]
+    pub patch: TagPatchArgs,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryBatchEditArgs {
+    /// 专辑键（取该专辑下全部曲目）
+    #[arg(long = "album-key", value_name = "ALBUM_KEY")]
+    pub album_key: Option<String>,
+    /// 音频文件路径（可重复）
+    #[arg(long = "path", value_name = "FILE")]
+    pub paths: Vec<String>,
+    /// 从文件读取路径（每行一个，# 注释）
+    #[arg(long, value_name = "PATH")]
+    pub paths_from: Option<String>,
+    #[command(flatten)]
+    pub patch: TagPatchArgs,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryCoverArgs {
+    /// 单曲路径
+    #[arg(long, value_name = "FILE", conflicts_with = "album_key")]
+    pub path: Option<String>,
+    /// 专辑键
+    #[arg(long = "album-key", value_name = "ALBUM_KEY")]
+    pub album_key: Option<String>,
+    /// 封面图片路径
+    #[arg(long, value_name = "IMAGE")]
+    pub image: String,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryMbArgs {
+    /// 歌曲标题
+    #[arg(value_name = "TITLE")]
+    pub title: String,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryMbApplyArgs {
+    /// 音频文件路径
+    #[arg(value_name = "FILE")]
+    pub path: String,
+    /// 搜索用标题（缺省取当前文件标签）
+    #[arg(long)]
+    pub title: Option<String>,
+    /// MusicBrainz 候选序号（1 起始，见 library mb 输出）
+    #[arg(long)]
+    pub index: usize,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryLoudnessArgs {
+    /// 专辑键
+    #[arg(long = "album-key", value_name = "ALBUM_KEY")]
+    pub album_key: String,
+    /// 参考目标响度（LUFS，默认 -18）
+    #[arg(long, default_value_t = -18.0)]
+    pub reference_lufs: f64,
+    /// True Peak 过采样倍数（1/2/4/8，默认 4）
+    #[arg(long, default_value_t = 4)]
+    pub oversample: u32,
+    /// 同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）
+    #[arg(long)]
+    pub write_r128: bool,
+    /// 将计算结果写回 ReplayGain 标签
+    #[arg(long)]
+    pub apply: bool,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct LibraryDeleteArgs {
+    /// 专辑键
+    #[arg(long = "album-key", value_name = "ALBUM_KEY", conflicts_with = "paths")]
+    pub album_key: Option<String>,
+    /// 音频文件路径（可重复）
+    #[arg(long = "path", value_name = "FILE")]
+    pub paths: Vec<String>,
+    /// 确认删除（破坏性操作必需）
+    #[arg(long)]
+    pub yes: bool,
+    #[command(flatten)]
+    pub common: LibraryCommon,
+}
+
+// ---------------------------------------------------------------------------
+// update（检查新版 / 下载安装 GUI 发行包）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct UpdateArgs {
+    #[command(subcommand)]
+    pub command: UpdateCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UpdateCommand {
+    /// 检查 GitHub Releases 最新版本
+    Check(UpdateCheckArgs),
+    /// 下载并校验发行包，安装 GUI 程序到指定目录
+    Install(UpdateInstallArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateCheckArgs {
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateInstallArgs {
+    /// GUI 安装目录（发行包解出 Reprise.exe；默认当前工作目录，不替换 CLI 自身）
+    #[arg(long, value_name = "DIR")]
+    pub install_dir: Option<String>,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+    /// 即使版本没有更新也强制安装
+    #[arg(long)]
+    pub force: bool,
+    /// 确认安装（覆盖目标目录的 Reprise.exe 前必需）
+    #[arg(long)]
+    pub yes: bool,
+}
+
+// ---------------------------------------------------------------------------
+// artist（艺人 → 专辑列表批量下载）
+// ---------------------------------------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct ArtistArgs {
+    /// 艺人 ID（来自 search --include-artists 的 source_id）
+    #[arg(value_name = "ARTIST_ID")]
+    pub id: String,
+    /// 艺人所属源：apple|netease|qobuz
+    #[arg(long, value_name = "SOURCE")]
+    pub source: String,
+    /// 艺人名称（用于输出/日志；缺省用 ID）
+    #[arg(long)]
+    pub name: Option<String>,
+    /// 专辑选择表达式（1 起始，如 1-3,5 或 all；缺省全部）
+    #[arg(long, value_name = "EXPR")]
+    pub albums: Option<String>,
+    /// 专辑内曲目选择表达式（1 起始，如 1-5,8 或 all）
+    #[arg(long, value_name = "EXPR")]
+    pub tracks: Option<String>,
+    /// 输出目录（默认 downloads）
+    #[arg(short = 'o', long, default_value = "downloads")]
+    pub out: String,
+    /// 质量/优先级链
+    #[arg(long)]
+    pub quality: Option<String>,
+    /// 并发数（默认 4）
+    #[arg(long, default_value_t = 4)]
+    pub concurrency: u32,
+    /// 账号状态目录（默认 state）
+    #[arg(long, default_value = "state")]
+    pub state: String,
+    /// HTTP/HTTPS 代理 URL
+    #[arg(long)]
+    pub proxy: Option<String>,
+    /// 确认下载所选专辑
+    #[arg(long)]
+    pub yes: bool,
 }

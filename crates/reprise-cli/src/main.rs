@@ -139,6 +139,15 @@ fn run(argv: Vec<String>) -> i32 {
         Command::Verify(args) => {
             reprise_cli::commands::verify::execute(args, &config, cli.json, quiet)
         }
+        Command::Library(args) => {
+            reprise_cli::commands::library::execute(args, cli.config.as_deref(), cli.json, quiet)
+        }
+        Command::Update(args) => {
+            reprise_cli::commands::update::execute(args, cli.json, quiet)
+        }
+        Command::Artist(args) => {
+            reprise_cli::commands::artist::execute(args, &config, cli.json, quiet)
+        }
     };
     match result {
         Ok(code) => code,

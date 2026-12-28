@@ -52,8 +52,8 @@ pub fn execute(args: &SearchArgs, _config: &RepriseConfig, json_out: bool, quiet
             limit: args.limit,
             sources,
             include_tracks: true,
-            include_albums: false,
-            include_artists: false,
+            include_albums: args.include_albums,
+            include_artists: args.include_artists,
         },
     );
 

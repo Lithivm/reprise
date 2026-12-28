@@ -276,6 +276,11 @@ fn download(
     quiet: bool,
 ) -> Result<i32> {
     // 预校验（保留原报错文案）；编排层构建 EngineOptions 时会再解析一次。
+    if let Some(spec) = args.tracks.as_deref() {
+        if !spec.trim().eq_ignore_ascii_case("all") {
+            reprise_net::urls::parse_track_selection(spec)?;
+        }
+    }
     Level::parse(&args.level).ok_or_else(|| {
         Error::new(format!(
             "unknown sound quality {:?}; available: standard|higher|exhigh|lossless|hires|jyeffect|sky|jymaster",
@@ -351,6 +356,7 @@ fn download(
                 dir_template: args.dir_template.clone(),
                 concurrency: 1,
                 resolve_source,
+                track_selection: args.tracks.clone(),
             },
         }),
         Some(progress),
