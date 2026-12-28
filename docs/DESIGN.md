@@ -76,6 +76,14 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 - **布局**：侧栏固定，页面头部与主操作可见，长内容在各页独立滚动。搜索卡片宽窗双列、窄窗单列；展开只影响所在列。模态独立滚动，可点遮罩或按 `Esc` 关闭。
 - **字体**：拉丁/数字 UI 用内置 **Inter**（`assets/fonts/`，OFL-1.1，Regular/SemiBold/Bold 三字重共约 1.2MB，编进 exe），中文经 `FontFallbacks` 回退系统 **Microsoft YaHei UI / Microsoft YaHei**（不内置中文字体，避免 +10MB 体积；项目仅面向 Windows，回退确定）。等宽场景（日志、版本号、仓库地址、错误详情）保留系统 `Consolas`。字体策略与文案解耦，不按界面文案做子集裁剪，改文案无需重做字体包；许可证在 `assets/fonts/OFL.txt`。
 - **图标**：Heroicons inline `svg().data()`（无运行时文件依赖）；**动作按钮纯图标，状态文字保持文字**；导航 tab 图标+文字。
+- **提示形式**（统一约定；顶部横幅 `NoticeBar` 机制已删除）：
+
+  | 形式 | 实现 | 何时用 |
+  | --- | --- | --- |
+  | 右下角 toast | `feedback::ToastCenter`（`toast_success` / `toast_error` / `toast`） | 瞬时操作结果；4/8/12 秒过期、最多 4 条；错误 toast 可点开详情对话框 |
+  | 模态对话框 | `feedback::DialogState`（`open_dialog` / `show_error_detail`） | 需要用户确认或展示长文本（删除确认、错误详情） |
+  | 侧栏行 | `view_sidebar_update`（有可用更新，带「更新」一键安装与关闭）、`view_sidebar_progress`（下载进度） | 持续状态：不常驻，条件满足才出现，无背景，位于侧栏底部导航与播放器监视区之间 |
+  | 页内状态文本 | 各视图内联（账户状态、扫描进度、设置页更新状态行等） | 页面自身的局部状态，不跨页 |
 - **gpui 陷阱**：`Svg` 仅当设了 `text_color` 才绘制（svg.rs paint 的 gate）→ 图标必须 `.text_color()`，文档内 `stroke="currentColor"` 由该色接管。
 
 ### gpui 0.3 已知陷阱（踩坑记录）

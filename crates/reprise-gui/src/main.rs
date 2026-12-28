@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
     TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, div, prelude::*, px,
-    rgb, size,
+    relative, rgb, size,
 };
 use gpui_platform::application;
 use i18n::Lang;
@@ -350,6 +350,11 @@ pub enum UiEvent {
         result: Result<reprise_runtime::update::UpdateInfo, String>,
         manual: bool,
     },
+    /// 更新包下载进度：（已下载字节，预期总字节）。
+    UpdateProgress {
+        done: u64,
+        total: Option<u64>,
+    },
     UpdateApplied(Result<(), String>),
 }
 
@@ -361,7 +366,6 @@ pub struct RepriseApp {
     dropdown_focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
     pub toasts: feedback::ToastCenter,
-    pub notice: Option<feedback::NoticeBar>,
     pub dialog: Option<feedback::DialogState>,
     pub dialog_copied: bool,
     pub input: Entity<TextInput>,
@@ -453,7 +457,6 @@ impl RepriseApp {
             dropdown_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             toasts: feedback::ToastCenter::default(),
-            notice: None,
             dialog: None,
             dialog_copied: false,
             input: cx.new(|cx| TextInput::new(cx)),
@@ -1350,6 +1353,9 @@ impl RepriseApp {
             UiEvent::UpdateChecked { result, manual } => {
                 self.update_check_event(result, manual);
             }
+            UiEvent::UpdateProgress { done, total } => {
+                self.update.progress = Some((done, total));
+            }
             UiEvent::UpdateApplied(result) => {
                 self.update_apply_event(result, cx);
             }
@@ -1835,68 +1841,15 @@ impl RepriseApp {
             card = card.child(div().text_color(rgb(pal.muted)).child(self.t("player_idle")));
         }
 
-        let running: Vec<&QueueItem> = self
-            .queue
-            .iter()
-            .filter(|item| item.status == ItemStatus::Running)
-            .collect();
-        let failed = self
-            .queue
-            .iter()
-            .filter(|item| item.status == ItemStatus::Failed)
-            .count();
-        if !running.is_empty() || failed > 0 {
-            let speed: f64 = running
-                .iter()
-                .map(|item| {
-                    if item.tracks.is_empty() {
-                        item.speed_bps
-                    } else {
-                        item.tracks
-                            .values()
-                            .filter(|track| {
-                                track.result.is_none()
-                                    && track
-                                        .sample
-                                        .or(track.byte_sample)
-                                        .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
-                            })
-                            .map(|track| track.speed)
-                            .sum()
-                    }
-                })
-                .sum();
-            let mut done = 0.0f64;
-            let mut weight = 0.0f64;
-            for item in &running {
-                if item.album && !item.tracks.is_empty() && item.track_total > 0 {
-                    let item_done: f64 = item
-                        .tracks
-                        .values()
-                        .map(|track| {
-                            if track.result.is_some() {
-                                1.0
-                            } else if track.total > 0 {
-                                (track.done as f64 / track.total as f64).min(1.0)
-                            } else {
-                                0.0
-                            }
-                        })
-                        .sum();
-                    done += item_done;
-                    weight += item.track_total as f64;
-                } else if item.bytes_total > 0 {
-                    done += (item.bytes_done as f64 / item.bytes_total as f64).min(1.0);
-                    weight += 1.0;
-                }
-            }
-            let progress = if weight > 0.0 {
-                format!("{}%", (done / weight * 100.0) as u32)
+        let totals = QueueTotals::of(self);
+        if totals.active > 0 || totals.failed > 0 {
+            let progress = if totals.weight > 0.0 {
+                format!("{}%", (totals.done / totals.weight * 100.0) as u32)
             } else {
                 "—".to_owned()
             };
             let speed_label = {
-                let value = fmt_speed(speed);
+                let value = fmt_speed(totals.speed);
                 if value.is_empty() {
                     "—".to_owned()
                 } else {
@@ -1914,9 +1867,9 @@ impl RepriseApp {
                         .text_color(rgb(pal.muted))
                         .child("Downloads"),
                 )
-                .child(row("Active", running.len().to_string(), pal.fg));
-            if failed > 0 {
-                downloads = downloads.child(row("Failed", failed.to_string(), pal.danger));
+                .child(row("Active", totals.active.to_string(), pal.fg));
+            if totals.failed > 0 {
+                downloads = downloads.child(row("Failed", totals.failed.to_string(), pal.danger));
             }
             downloads = downloads
                 .child(row("Speed", speed_label, pal.fg))
@@ -1924,6 +1877,63 @@ impl RepriseApp {
             card = card.child(downloads);
         }
         div().flex_shrink_0().child(card)
+    }
+
+    /// 侧栏下载进度条：只在音乐下载或本体更新下载进行时出现，无背景细线，不常驻。
+    /// 更新优先（更新包下完后是校验与替换，进度停在 100% 直到重启）。
+    fn view_sidebar_progress(&self, pal: Palette) -> Option<gpui::Div> {
+        let (label, fraction) = if self.update.applying {
+            let fraction = self
+                .update
+                .progress
+                .as_ref()
+                .and_then(|(done, total)| {
+                    total.and_then(|total| crate::view_queue::progress_fraction(*done, total))
+                });
+            (self.t("update_now").to_owned(), fraction)
+        } else {
+            let totals = QueueTotals::of(self);
+            if totals.active == 0 {
+                return None;
+            }
+            let fraction = (totals.weight > 0.0)
+                .then(|| (totals.done / totals.weight).min(1.0) as f32);
+            (self.t("tab_download").to_owned(), fraction)
+        };
+        let mut head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(label);
+        if let Some(fraction) = fraction {
+            head = head.child(format!("{}%", (fraction * 100.0) as u32));
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .px(px(2.0))
+                .pb(px(10.0))
+                .text_size(px(11.0))
+                .text_color(rgb(pal.muted))
+                .child(head)
+                .child(
+                    div()
+                        .h(px(2.0))
+                        .w_full()
+                        .rounded_full()
+                        .bg(rgb(pal.border))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(fraction.unwrap_or(0.0)))
+                                .rounded_full()
+                                .bg(rgb(pal.accent_text)),
+                        ),
+                ),
+        )
     }
 
     fn window_titlebar(&self, pal: Palette, maximized: bool, cx: &mut Context<Self>) -> gpui::Div {
@@ -1990,6 +2000,81 @@ impl RepriseApp {
                 cx,
                 |_this, window, _cx| window.remove_window(),
             ))
+    }
+}
+
+/// 下载队列聚合：运行中任务数、失败数、加权总进度（专辑按曲目数、单曲按字节）与估算速度。
+struct QueueTotals {
+    active: usize,
+    failed: usize,
+    done: f64,
+    weight: f64,
+    speed: f64,
+}
+
+impl QueueTotals {
+    fn of(app: &RepriseApp) -> Self {
+        let running: Vec<&QueueItem> = app
+            .queue
+            .iter()
+            .filter(|item| item.status == ItemStatus::Running)
+            .collect();
+        let failed = app
+            .queue
+            .iter()
+            .filter(|item| item.status == ItemStatus::Failed)
+            .count();
+        let speed: f64 = running
+            .iter()
+            .map(|item| {
+                if item.tracks.is_empty() {
+                    item.speed_bps
+                } else {
+                    item.tracks
+                        .values()
+                        .filter(|track| {
+                            track.result.is_none()
+                                && track
+                                    .sample
+                                    .or(track.byte_sample)
+                                    .is_some_and(|(_, time)| time.elapsed().as_secs() < 5)
+                        })
+                        .map(|track| track.speed)
+                        .sum()
+                }
+            })
+            .sum();
+        let mut done = 0.0f64;
+        let mut weight = 0.0f64;
+        for item in &running {
+            if item.album && !item.tracks.is_empty() && item.track_total > 0 {
+                let item_done: f64 = item
+                    .tracks
+                    .values()
+                    .map(|track| {
+                        if track.result.is_some() {
+                            1.0
+                        } else if track.total > 0 {
+                            (track.done as f64 / track.total as f64).min(1.0)
+                        } else {
+                            0.0
+                        }
+                    })
+                    .sum();
+                done += item_done;
+                weight += item.track_total as f64;
+            } else if item.bytes_total > 0 {
+                done += (item.bytes_done as f64 / item.bytes_total as f64).min(1.0);
+                weight += 1.0;
+            }
+        }
+        Self {
+            active: running.len(),
+            failed,
+            done,
+            weight,
+            speed,
+        }
     }
 }
 
@@ -2105,6 +2190,12 @@ impl Render for RepriseApp {
             }));
         }
         tab_bar = tab_bar.child(div().flex_1());
+        if let Some(row) = self.view_sidebar_update(pal, cx) {
+            tab_bar = tab_bar.child(row);
+        }
+        if let Some(bar) = self.view_sidebar_progress(pal) {
+            tab_bar = tab_bar.child(bar);
+        }
         #[cfg(windows)]
         {
             tab_bar = tab_bar.child(div().pt(px(12.0)).child(self.view_sidebar_monitor(pal)));
@@ -2136,9 +2227,6 @@ impl Render for RepriseApp {
             .flex_1()
             .min_w_0()
             .child(self.window_titlebar(pal, window.is_maximized(), cx));
-        if let Some(notice) = self.render_noticebar(cx) {
-            content_col = content_col.child(notice);
-        }
         content_col = content_col.child(content);
         #[cfg(windows)]
         if let Some(panel) = self.view_player_panel(

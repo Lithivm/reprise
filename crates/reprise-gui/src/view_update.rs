@@ -1,6 +1,6 @@
 //! 设置页「关于与更新」：只读检查、用户点击后下载校验替换并重启。
 
-use gpui::{Context, Div, ParentElement, Styled, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, ParentElement, Styled, div, prelude::*, px, rgb};
 use reprise_runtime::update::UpdateInfo;
 
 use crate::{RepriseApp, UiEvent, widgets};
@@ -11,6 +11,10 @@ pub struct UpdateState {
     pub checking: bool,
     pub applying: bool,
     pub error: Option<String>,
+    /// 侧栏「发现新版本」行被关掉（本次运行不再提示）。
+    pub dismissed: bool,
+    /// 更新包下载进度：（已下载字节，预期总字节）。
+    pub progress: Option<(u64, Option<u64>)>,
 }
 
 impl RepriseApp {
@@ -54,6 +58,7 @@ impl RepriseApp {
         }
         self.update.applying = true;
         self.update.error = None;
+        self.update.progress = None;
         let proxy = self.settings.proxy.clone();
         let tx = self.events_tx.clone();
         std::thread::spawn(move || {
@@ -64,8 +69,15 @@ impl RepriseApp {
                 let install_dir = running
                     .parent()
                     .ok_or_else(|| "无法定位程序目录".to_owned())?;
-                let staged =
-                    reprise_runtime::update::download_and_stage(&http, &info, install_dir)?;
+                let mut progress = |done: u64, total: Option<u64>| {
+                    let _ = tx.send(UiEvent::UpdateProgress { done, total });
+                };
+                let staged = reprise_runtime::update::download_and_stage(
+                    &http,
+                    &info,
+                    install_dir,
+                    &mut progress,
+                )?;
                 let old = reprise_runtime::update::swap_running_exe(&staged, &running)?;
                 if let Err(error) = reprise_runtime::update::launch_replacement(&running) {
                     return match reprise_runtime::update::restore_old_exe(&running, &old) {
@@ -82,6 +94,7 @@ impl RepriseApp {
 
     pub fn update_apply_event(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.update.applying = false;
+        self.update.progress = None;
         match result {
             Ok(()) => {
                 self.update.error = None;
@@ -102,16 +115,9 @@ impl RepriseApp {
             Ok(info) => {
                 self.update.error = None;
                 if info.has_new {
-                    let title = format!("{} {}", self.t("update_available"), info.latest);
-                    let text = format!("{} v{}", self.t("update_current"), info.current);
-                    self.set_notice(crate::feedback::NoticeBar {
-                        id: "update-available",
-                        tone: crate::feedback::Tone::Info,
-                        title: title.clone(),
-                        text: Some(text),
-                        action: Some(crate::feedback::NoticeAction::OpenSettings),
-                    });
+                    self.update.dismissed = false;
                     if manual {
+                        let title = format!("{} {}", self.t("update_available"), info.latest);
                         self.toast_success(title);
                     }
                 } else if manual {
@@ -126,6 +132,75 @@ impl RepriseApp {
                 }
             }
         }
+    }
+
+    /// 侧栏「发现新版本」行：不常驻，点「更新」直接下载安装，x 关掉本次运行不再提示。
+    pub fn view_sidebar_update(
+        &mut self,
+        pal: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self.update.applying || self.update.dismissed {
+            return None;
+        }
+        let latest = self.update.info.as_ref().filter(|info| info.has_new)?.latest.clone();
+        let label = format!("{} v{latest}", self.t("update_new_version"));
+        let go = widgets::click(
+            div()
+                .id("sidebar-update-go")
+                .flex_shrink_0()
+                .rounded_md()
+                .px(px(7.0))
+                .py(px(2.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .bg(rgb(pal.accent_soft))
+                .text_color(rgb(pal.accent_text))
+                .hover(move |s| {
+                    s.bg(rgb(pal.accent_text)).text_color(rgb(pal.accent_fg))
+                })
+                .cursor_pointer()
+                .child(self.t("update_now")),
+            cx,
+            |this, _, cx| this.start_update_install(cx),
+        );
+        let close = widgets::click(
+            div()
+                .id("sidebar-update-close")
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .rounded_md()
+                .hover(move |s| s.bg(rgb(pal.card_hover)))
+                .cursor_pointer()
+                .child(crate::icons::icon("x-mark", pal.muted, 12.0)),
+            cx,
+            |this, _, cx| {
+                this.update.dismissed = true;
+                cx.notify();
+            },
+        );
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px(px(2.0))
+                .pb(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(rgb(pal.fg))
+                        .child(label),
+                )
+                .child(go)
+                .child(close),
+        )
     }
 
     pub fn update_body(&mut self, cx: &mut Context<Self>) -> Div {

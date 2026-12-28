@@ -365,7 +365,7 @@ impl RepriseApp {
     }
 }
 
-fn progress_fraction(done: u64, total: u64) -> Option<f32> {
+pub(crate) fn progress_fraction(done: u64, total: u64) -> Option<f32> {
     (total > 0).then(|| (done as f64 / total as f64).min(1.0) as f32)
 }
 

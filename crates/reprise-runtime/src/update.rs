@@ -11,10 +11,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reprise_net::http::{HttpGet, HttpResponse, UreqClient};
+use reprise_net::http::{HttpGet, HttpResponse, HttpStream, UreqClient};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -308,15 +309,13 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex_lower(&Sha256::digest(bytes))
-}
-
 /// 校验 zip 与 sha256，解出白名单内的 exe 到 `<install_dir>/update/`。
+/// `progress` 随下载逐块回调 `(已下载字节, 预期总字节)`。
 pub fn download_and_stage(
-    http: &UreqClient,
+    http: &dyn HttpStream,
     info: &UpdateInfo,
     install_dir: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, String> {
     let asset = info.asset.as_ref().ok_or_else(|| "Release 缺少更新包".to_owned())?;
     let expected = asset
@@ -331,31 +330,67 @@ pub fn download_and_stage(
         let _ = fs::remove_file(stage_dir.join(name));
     }
 
+    let zip_path = stage_dir.join("download.zip");
     let mut download_headers = headers("application/octet-stream");
     download_headers.insert("Accept-Encoding".into(), "identity".into());
-    let response = http
-        .get(&asset.url, &download_headers, None)
+    let mut file = fs::File::create(&zip_path)
+        .map_err(|error| format!("创建更新包文件失败: {error}"))?;
+    let verified = (|| -> Result<(), String> {
+        let mut sink = HashingFile {
+            file: &mut file,
+            hasher: Sha256::new(),
+            written: 0,
+        };
+        http.stream_from_with_progress(
+            &asset.url,
+            &download_headers,
+            0,
+            &mut sink,
+            progress,
+        )
         .map_err(|error| format!("下载更新失败: {error}"))?;
-    if response.status != 200 {
-        return Err(format!("下载更新失败: HTTP {}", response.status));
+        let actual = hex_lower(&sink.hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!(
+                "更新包校验失败：期望 {}，实际 {}",
+                &expected[..12],
+                &actual[..12]
+            ));
+        }
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = verified {
+        let _ = fs::remove_file(&zip_path);
+        return Err(error);
     }
-    if response.body.len() > MAX_ZIP_BYTES {
-        return Err("更新包过大，已拒绝".to_owned());
-    }
-    let actual = sha256_hex(&response.body);
-    if !actual.eq_ignore_ascii_case(expected) {
-        return Err(format!(
-            "更新包校验失败：期望 {}，实际 {}",
-            &expected[..12],
-            &actual[..12]
-        ));
-    }
-    let zip_path = stage_dir.join("download.zip");
-    fs::write(&zip_path, &response.body).map_err(|error| format!("写入更新包失败: {error}"))?;
 
     let exe_path = stage_dir.join(EXE_NAME);
     extract_release_exe(&zip_path, &exe_path)?;
     Ok(exe_path)
+}
+
+/// 边写盘边计 sha256，并拒绝超过上限的更新包。
+struct HashingFile<'a> {
+    file: &'a mut fs::File,
+    hasher: Sha256,
+    written: usize,
+}
+
+impl Write for HashingFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written + buf.len() > MAX_ZIP_BYTES {
+            return Err(std::io::Error::other("更新包过大，已拒绝"));
+        }
+        self.hasher.update(buf);
+        self.file.write_all(buf)?;
+        self.written += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -674,5 +709,116 @@ mod tests {
         bytes[0x3c] = 64;
         bytes[64..68].copy_from_slice(b"PE\0\0");
         assert!(looks_like_pe(&bytes));
+    }
+
+    struct FakeStream {
+        body: Vec<u8>,
+    }
+
+    impl HttpStream for FakeStream {
+        fn stream_from(
+            &self,
+            _url: &str,
+            _headers: &BTreeMap<String, String>,
+            _start: u64,
+            writer: &mut dyn Write,
+        ) -> Result<u64, reprise_net::http::HttpError> {
+            writer
+                .write_all(&self.body)
+                .map_err(|error| reprise_net::http::HttpError::new(error.to_string()))?;
+            Ok(self.body.len() as u64)
+        }
+
+        fn stream_from_with_progress(
+            &self,
+            _url: &str,
+            _headers: &BTreeMap<String, String>,
+            start: u64,
+            writer: &mut dyn Write,
+            progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<u64, reprise_net::http::HttpError> {
+            let mut written = 0u64;
+            for chunk in self.body.chunks(256) {
+                writer
+                    .write_all(chunk)
+                    .map_err(|error| reprise_net::http::HttpError::new(error.to_string()))?;
+                written += chunk.len() as u64;
+                progress(start + written, Some(self.body.len() as u64));
+            }
+            Ok(written)
+        }
+    }
+
+    fn fake_exe() -> Vec<u8> {
+        let mut bytes = vec![0x90u8; 256];
+        bytes[0] = b'M';
+        bytes[1] = b'Z';
+        bytes[0x3c..0x40].copy_from_slice(&64u32.to_le_bytes());
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        bytes
+    }
+
+    fn update_info_for_zip(zip: &[u8]) -> UpdateInfo {
+        UpdateInfo {
+            current: "0.1.0".into(),
+            latest: "0.2.0".into(),
+            has_new: true,
+            tag: "v0.2.0".into(),
+            release_url: String::new(),
+            asset: Some(ReleaseAsset {
+                name: ASSET_NAME.into(),
+                url: "https://example.test/a.zip".into(),
+                sha256: Some(hex_lower(&Sha256::digest(zip))),
+            }),
+        }
+    }
+
+    fn temp_install_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("reprise-update-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn download_streams_reports_progress_and_verifies_sha256() {
+        let exe = fake_exe();
+        let zip = build_zip(EXE_NAME, &exe, 0);
+        let dir = temp_install_dir("ok");
+        let mut seen: Vec<(u64, Option<u64>)> = Vec::new();
+        let staged = download_and_stage(
+            &FakeStream { body: zip.clone() },
+            &update_info_for_zip(&zip),
+            &dir,
+            &mut |done, total| seen.push((done, total)),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), exe);
+        assert!(seen.len() > 1, "应按块回调进度");
+        assert_eq!(
+            seen.last().copied(),
+            Some((zip.len() as u64, Some(zip.len() as u64)))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_rejects_digest_mismatch_and_removes_partial_zip() {
+        let exe = fake_exe();
+        let zip = build_zip(EXE_NAME, &exe, 0);
+        let dir = temp_install_dir("bad");
+        let mut info = update_info_for_zip(&zip);
+        info.asset.as_mut().unwrap().sha256 = Some("0".repeat(64));
+        let error = download_and_stage(
+            &FakeStream { body: zip.clone() },
+            &info,
+            &dir,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("校验失败"), "{error}");
+        assert!(!dir.join(UPDATE_DIR).join("download.zip").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

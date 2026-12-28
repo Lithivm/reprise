@@ -1,7 +1,9 @@
-//! 全局提示：toast、常驻告警条、通用对话框（含错误详情）。
+//! 全局提示：右下角 toast、通用对话框（含错误详情）。
 //!
 //! 数据层与渲染分离：`ToastCenter` 只做入队/过期/上限，渲染时按当前时间裁剪，
-//! 便于单测；`NoticeBar` 与 `DialogState` 由 `RepriseApp` 持有单实例。
+//! 便于单测；`DialogState` 由 `RepriseApp` 持有单实例。
+//! 全局提示形式约定（详见 `docs/DESIGN.md`）：瞬时结果走 toast，阻塞确认/错误详情走对话框，
+//! 持续状态（有可用更新、下载进度）走侧栏行；不再使用顶部横幅。
 
 use std::time::{Duration, Instant};
 
@@ -28,15 +30,6 @@ impl Tone {
             Tone::Success => pal.ok,
             Tone::Warning => pal.warn,
             Tone::Error => pal.danger,
-        }
-    }
-
-    fn background(self, pal: crate::theme::Palette) -> u32 {
-        match self {
-            Tone::Info => pal.accent_soft,
-            Tone::Success => pal.card_hover,
-            Tone::Warning => pal.card_hover,
-            Tone::Error => pal.danger_bg,
         }
     }
 
@@ -119,19 +112,6 @@ impl ToastCenter {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum NoticeAction {
-    OpenSettings,
-}
-
-pub struct NoticeBar {
-    pub id: &'static str,
-    pub tone: Tone,
-    pub title: String,
-    pub text: Option<String>,
-    pub action: Option<NoticeAction>,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub enum DialogAction {
     Close,
@@ -162,14 +142,6 @@ impl RepriseApp {
 
     pub fn toast_error(&mut self, title: impl Into<String>, detail: impl Into<String>) {
         self.toast(Tone::Error, title, Some(detail.into()));
-    }
-
-    pub fn set_notice(&mut self, notice: NoticeBar) {
-        self.notice = Some(notice);
-    }
-
-    pub fn dismiss_notice(&mut self) {
-        self.notice = None;
     }
 
     pub fn open_dialog(
@@ -224,84 +196,6 @@ impl RepriseApp {
             DialogAction::Close => {}
         }
         self.close_dialog(window, cx);
-    }
-
-    pub fn render_noticebar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let pal = self.pal();
-        let notice = self.notice.as_ref()?;
-        let tone = notice.tone;
-        let accent = tone.color(pal);
-        let mut bar = div()
-            .id(notice.id)
-            .flex()
-            .items_center()
-            .gap_3()
-            .mx(px(24.0))
-            .mt(px(16.0))
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(accent))
-            .bg(rgb(tone.background(pal)))
-            .child(crate::icons::icon(tone.icon(), accent, 20.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(notice.title.clone()),
-                    )
-                    .when_some(notice.text.clone(), |el, text| {
-                        el.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(pal.muted))
-                                .child(text),
-                        )
-                    }),
-            );
-        if let Some(action) = notice.action {
-            let label = match action {
-                NoticeAction::OpenSettings => self.t("notice_open_settings"),
-            };
-            bar = bar.child(widgets::text_button(
-                ("notice-action", action as usize),
-                None,
-                label,
-                pal,
-                ButtonKind::Secondary,
-                false,
-                cx,
-                move |this, window, cx| {
-                    match action {
-                        NoticeAction::OpenSettings => this.select_tab(Tab::Settings, cx),
-                    }
-                    this.dismiss_notice();
-                    let _ = window;
-                },
-            ));
-        }
-        bar = bar.child(widgets::icon_button(
-            "notice-close",
-            "x-mark",
-            self.t("close"),
-            pal,
-            false,
-            false,
-            cx,
-            move |this, _, cx| {
-                this.dismiss_notice();
-                cx.notify();
-            },
-        ));
-        Some(bar)
     }
 
     pub fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<Div> {
