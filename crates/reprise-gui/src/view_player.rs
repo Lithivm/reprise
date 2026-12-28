@@ -1688,6 +1688,7 @@ impl RepriseApp {
         if !self.player.queue_open || self.player.fullscreen {
             return None;
         }
+        let pal = self.pal();
         let panel_height = (viewport_height * 0.6).clamp(260.0, 560.0);
         let panel_width = (viewport_height * 0.5)
             .clamp(260.0, 400.0)
@@ -1704,8 +1705,8 @@ impl RepriseApp {
                 .rounded_xl()
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgba(0xffffff1f))
-                .bg(rgba(0x141417ee))
+                .border_color(rgb(pal.border))
+                .bg(rgb(pal.card))
                 .shadow_lg()
                 .child(body),
         )
@@ -1781,7 +1782,7 @@ impl RepriseApp {
     }
 
     fn view_playback_queue(&mut self, cx: &mut Context<Self>) -> Div {
-        let palette = crate::Palette::for_theme("dark");
+        let palette = self.pal();
         let tracks = self.player.player.queue();
         let selected = self.player.player.selected();
         let order = self.player.player.play_order();
@@ -1909,15 +1910,15 @@ impl RepriseApp {
                 .px(px(8.0))
                 .rounded_md()
                 .cursor_pointer()
-                .when(current, |el| el.bg(rgba(0xffffff12)))
+                .when(current, |el| el.bg(rgb(palette.accent_soft)))
                 .hover(move |style| style.bg(rgb(palette.card_hover)))
                 .child(
                     div().relative().child(cover).when(current, |el| {
                         el.child(div()
                             .absolute().inset_0().rounded_md()
-                            .bg(rgba(0x00000066))
+                            .bg(rgba(palette.overlay))
                             .flex().items_center().justify_center()
-                            .child(crate::icons::icon("player-play", 0xffffffff, 15.0)))
+                            .child(crate::icons::icon("player-play", palette.fg, 15.0)))
                     }),
                 )
                 .child(
@@ -1932,11 +1933,7 @@ impl RepriseApp {
                                 .truncate()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(if current {
-                                    0xffffffff
-                                } else {
-                                    palette.fg
-                                }))
+                                .text_color(rgb(palette.fg))
                                 .child(track.title.clone()),
                         )
                         .child(
@@ -1974,7 +1971,7 @@ impl RepriseApp {
                         div()
                             .text_size(px(20.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf5f5f7))
+                            .text_color(rgb(palette.fg))
                             .child(self.t("player_queue")),
                     )
                     .child(
