@@ -19,6 +19,12 @@
 
 - 本机 `YULONG Audio DSD DAC` 已验收真实 DoP/native DSD 播放与 seek（见 `DONE.md`）；DAC 面板 DSD 指示灯与设备失效恢复仍待补验（SP-DSD-08）。
 
+### 非 HiFi 增强（便捷向 EQ/DSP；总开关 + 分项开关，bit-perfect 已完成）
+
+- [ ] **一键切换「纯 bit-perfect / 增强音效」**：bit-perfect 主路径已完成，接下来做用户好用但不那么 HiFi 的功能（EQ、DSP 等）。设计一个总开关（默认关闭，`reprise.toml` 持久化）统一旁路所有增强阶段，各功能另有独立开关且仅在总开关打开时生效；一个入口一键切回纯直通，侧栏/播放栏显示生效处理链与 bit-perfect 状态。依据 `docs/PLAYER_SPEC.md` SP-EXT-01 处理链接口、SP-GOAL-02 可观测快照、SP-SIG-02 推导；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。
+- [ ] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio` 已核对——各 DSP 块独立 checkbox、可拖拽排序，`Audio Path` 挂在 DSP 按钮显示实际链路、无处理称 Direct，`Output Format` 用 "no change" 直通；待补 foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 bit-perfect 与 EQ 共存口径（本轮检索受限，未取得一手页面）。
+- [ ] **候选功能（按低风险分批，默认全关）**：图形/参数 EQ（biquad 纯 Rust、默认平坦、防削波）、耳机交叉馈送（crossfeed）、响度补偿；已落地的 ReplayGain 与多声道下混统一纳入总开关口径。验收：总开关关闭或分项全关时，现有 bit-perfect 单测与真机 PCM/DoP/native DSD 结果不变；任一分项开启时 `Reasons`/`Processing` 精确列出该项且 `BitPerfect=false`，切换开关不重建输出流、无爆音；平时不关心此功能的用户默认零感知。
+
 ### 暂不做（已记录，待后续排期）
 
 - [ ] **SP-SIG-05 标签口径待定**：`docs/PLAYER_SPEC.md` 的 SP-SIG-02(5) / SP-SIG-05(2) 要求「整数源容器比特宽度必须等于有效位深」，即 16-bit 源装进 24/32-bit ASIO 容器一律标 `BitDepthConverted`、不算 bit-perfect；但物理上左对齐零扩展数值无损。当前 `OutputPath::bit_perfect()` 未按容器位宽判定（不做 bit-perfect UI 显示）；ASIO 侧已补齐 `output_valid_bits` / `bound_channels` / `device_channels` 与 `ReplayGainApplied` 原因（真正丢精度仍报 `BitDepthConverted`，而 `pcm_type_supported` 已在开流时拒绝源位深 > 驱动有效位）。待定口径：A 严格按规格 / B 按物理零改动放宽并修订 SPEC / C 双层口径（bit-perfect 严格 + 独立「数值无损」指示）。
@@ -49,4 +55,4 @@
 
 - [ ] **Apple Music 正式目录 API 搜索（远期）**：把 Apple 搜索主路径从 iTunes Search API 迁到 `amp-api.music.apple.com/v1/catalog/{storefront}/search`（MusicKit/Apple Music API，需 developer token，可选 media-user-token），补齐 storefront/语言、token 刷新与匿名 fallback，评估替换现有 iTunes `entity=song` 反推专辑补丁。
 - [ ] **radio 功能**：`radio.py`（2243 行：station info/next tracks/play asset/cert/license）、`runtime.run_radio`（录制时长/track limit/变体列表/dry-run）、双轨 mux 录制路径。不阻塞 CLI 主路径；CLI 的 `radio` 子命令可后补。
-- [ ] **高性能本地播放器（远期工程；评估见 `docs/PLAYER_RESEARCH.md`，规范见 `docs/PLAYER_SPEC.md`）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。范围收窄为最纯粹的高保真播放：不做 DSP/可视化/上采样；内核=解码（symphonia）→ 缓冲/时钟 → 输出（WASAPI 独占优先 + 共享兜底，ASIO 可选后置）+ 播放状态机 + 基础 UI。工作量巨大，仍未排期；规范性要求（决策/引擎不变量/验收矩阵）以 `docs/PLAYER_SPEC.md` 为准。
+- [ ] **高性能本地播放器（远期工程；评估见 `docs/PLAYER_RESEARCH.md`，规范见 `docs/PLAYER_SPEC.md`）**：用户是 hifi 爱好者（日常用 foobar2000，闭源）。定位：要做就做得性能比肩 foobar2000/JRiver 等闭源成熟软件——追求**性能 + 轻**（而非「随便做个 WASAPI + 系统声音」的播放器），**不需要生态**。核心路径坚持纯粹 bit-perfect（不含 EQ/DSP/可视化/上采样）；便捷向 EQ/DSP 另见「非 HiFi 增强」，同样不做上采样与可视化；内核=解码（symphonia）→ 缓冲/时钟 → 输出（WASAPI 独占优先 + 共享兜底，ASIO 可选后置）+ 播放状态机 + 基础 UI。工作量巨大，仍未排期；规范性要求（决策/引擎不变量/验收矩阵）以 `docs/PLAYER_SPEC.md` 为准。
