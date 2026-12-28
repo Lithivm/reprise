@@ -19,11 +19,11 @@
 
 - 本机 `YULONG Audio DSD DAC` 已验收真实 DoP/native DSD 播放与 seek（见 `DONE.md`）；DAC 面板 DSD 指示灯与设备失效恢复仍待补验（SP-DSD-08）。
 
-### 非 HiFi 增强（便捷向 EQ/DSP；总开关 + 分项开关，bit-perfect 已完成）
+### 非 HiFi 增强（便捷向 EQ/DSP；独立设置页/卡片 + 统一开关，现有部分不动）
 
-- [ ] **一键切换「纯 bit-perfect / 增强音效」**：bit-perfect 主路径已完成，接下来做用户好用但不那么 HiFi 的功能（EQ、DSP 等）。设计一个总开关（默认关闭，`reprise.toml` 持久化）统一旁路所有增强阶段，各功能另有独立开关且仅在总开关打开时生效；一个入口一键切回纯直通，侧栏/播放栏显示生效处理链与 bit-perfect 状态。依据 `docs/PLAYER_SPEC.md` SP-EXT-01 处理链接口、SP-GOAL-02 可观测快照、SP-SIG-02 推导；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。
-- [ ] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio` 已核对——各 DSP 块独立 checkbox、可拖拽排序，`Audio Path` 挂在 DSP 按钮显示实际链路、无处理称 Direct，`Output Format` 用 "no change" 直通；待补 foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 bit-perfect 与 EQ 共存口径（本轮检索受限，未取得一手页面）。
-- [ ] **候选功能（按低风险分批，默认全关）**：图形/参数 EQ（biquad 纯 Rust、默认平坦、防削波）、耳机交叉馈送（crossfeed）、响度补偿；已落地的 ReplayGain 与多声道下混统一纳入总开关口径。验收：总开关关闭或分项全关时，现有 bit-perfect 单测与真机 PCM/DoP/native DSD 结果不变；任一分项开启时 `Reasons`/`Processing` 精确列出该项且 `BitPerfect=false`，切换开关不重建输出流、无爆音；平时不关心此功能的用户默认零感知。
+- [ ] **独立「音效增强」设置页/卡片**：现有 bit-perfect 路径、设置页、播放栏与侧栏状态显示一律不动；把后续 EQ/DSP 等便捷向功能集中到新的独立页面/设置卡片，页内提供统一总开关（默认关闭、持久化）旁路全部增强阶段，各功能另有独立开关且仅在总开关打开时生效。引擎侧仅按 `docs/PLAYER_SPEC.md` SP-EXT-01 预留阶段接入可选增强链，不改动 SP-SIG-02 的 bit-perfect 推导与现有 UI；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。
+- [ ] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio` 已核对——独立 DSP 页面内各块独立 checkbox、可拖拽排序，`Audio Path` 挂在 DSP 按钮显示实际链路、无处理称 Direct，`Output Format` 用 "no change" 直通；待补 foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 DSP 页面组织与 bit-perfect / EQ 共存口径（本轮检索受限，未取得一手页面）。
+- [ ] **候选功能（按低风险分批，默认全关）**：图形/参数 EQ（biquad 纯 Rust、默认平坦、防削波）、耳机交叉馈送（crossfeed）、响度补偿；已落地的 ReplayGain 与多声道下混保持现状，不并入新页总开关。验收：新页总开关关闭或分项全关时，现有 bit-perfect 单测、设置项与真机 PCM/DoP/native DSD 结果完全不变；任一分项开启时仅增强链生效并可按 SP-EXT-01 报告 `Processing` 标志，切换开关不重建输出流、无爆音；平时不关心此功能的用户不会看到任何变化。
 
 ### 暂不做（已记录，待后续排期）
 
