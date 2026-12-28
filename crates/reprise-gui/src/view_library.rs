@@ -15,6 +15,7 @@ use reprise_runtime::library::{
 };
 
 use crate::search_input::TextInput;
+use crate::theme::metrics;
 use crate::{RepriseApp, STATE_DIR, widgets};
 
 pub struct LibraryUiState {
@@ -3246,7 +3247,8 @@ impl RepriseApp {
             .child(
                 widgets::page()
                     .w_full()
-                    .child(div().pt(px(13.0)).child(header))
+                    .pt(px(metrics::XXL))
+                    .child(header)
                     .when_some(toolbar, |el, toolbar| el.child(toolbar))
                     .child(widgets::scroll("library-detail-scroll").child(rows)),
             )
