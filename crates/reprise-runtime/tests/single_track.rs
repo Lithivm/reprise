@@ -331,6 +331,7 @@ fn execute_options<'a>(
         prefetched,
         cover_position: None,
         segment_progress: None,
+        byte_progress: None,
     }
 }
 
