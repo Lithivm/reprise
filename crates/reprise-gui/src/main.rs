@@ -15,7 +15,6 @@ mod feedback;
 mod i18n;
 mod icons;
 mod kit;
-mod search_input;
 mod settings;
 mod theme;
 mod view_account;
@@ -49,7 +48,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use i18n::Lang;
-use search_input::TextInput;
+use gpui_component::input::InputEvent;
+use crate::kit::TextInput;
 use settings::{CONFIG_PATH, Settings};
 
 use reprise_net::{HttpAll, HttpGet, UreqClient};
@@ -460,7 +460,7 @@ impl RepriseApp {
             toasts: feedback::ToastCenter::default(),
             dialog: None,
             dialog_copied: false,
-            input: cx.new(|cx| TextInput::new(cx)),
+            input: cx.new(|cx| TextInput::new(window, cx)),
             sources: settings.search_sources,
             filter: match settings.search_filter.as_str() {
                 "track" => SearchFilter::Tracks,
@@ -480,19 +480,19 @@ impl RepriseApp {
             copied_error: None,
             picking_dir: false,
             edit_out: cx.new(|cx| {
-                let mut t = TextInput::new(cx);
+                let mut t = TextInput::new(window, cx);
                 t.set_content(&settings.out_dir);
                 t
             }),
             edit_proxy: cx.new(|cx| {
-                let mut t = TextInput::new(cx);
+                let mut t = TextInput::new(window, cx);
                 t.set_content(&settings.proxy);
                 // 占位提示代理 URL 格式；留空则跟随系统代理（见“网络”卡片说明）。
                 t.set_placeholder("http://127.0.0.1:7890");
                 t
             }),
             logs: Vec::new(),
-            log_query: cx.new(TextInput::new),
+            log_query: cx.new(|cx| TextInput::new(window, cx)),
             log_filter: view_logs::LogFilter::All,
             log_scroll: gpui::ScrollHandle::new(),
             modal: None,
@@ -503,16 +503,16 @@ impl RepriseApp {
             cover_failed: HashSet::new(),
             acct: AccountState {
                 expanded: [false, false, false],
-                apple_email: cx.new(|cx| TextInput::new(cx)),
-                apple_pwd: cx.new(|cx| TextInput::new(cx)),
-                apple_2fa: cx.new(|cx| TextInput::new(cx)),
+                apple_email: cx.new(|cx| TextInput::new(window, cx)),
+                apple_pwd: cx.new(|cx| TextInput::new(window, cx)),
+                apple_2fa: cx.new(|cx| TextInput::new(window, cx)),
                 otp_slot: Arc::new(Mutex::new(None)),
                 otp_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 apple_otp_open: false,
                 apple_otp_error: false,
                 apple_otp_focus: false,
-                qobuz_email: cx.new(|cx| TextInput::new(cx)),
-                qobuz_pwd: cx.new(|cx| TextInput::new(cx)),
+                qobuz_email: cx.new(|cx| TextInput::new(window, cx)),
+                qobuz_pwd: cx.new(|cx| TextInput::new(window, cx)),
                 qr: None,
                 status: [None, None, None],
                 busy: [false, false, false],
@@ -522,12 +522,20 @@ impl RepriseApp {
             devices: view_devices::DeviceAdminState::default(),
             update: view_update::UpdateState::default(),
             open_drop: None,
-            library: view_library::LibraryUiState::new(cx),
+            library: view_library::LibraryUiState::new(window, cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),
             library_watcher: None,
             library_watched_roots: Vec::new(),
         };
+        let search_state = app.input.read(cx).input_state().clone();
+        cx.subscribe(&search_state, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.start_search(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         app.restore_playback_mode();
         app.refresh_input_styles(cx);
         let update_proxy = app.settings.proxy.clone();
@@ -546,7 +554,7 @@ impl RepriseApp {
         }
         for field in [&app.edit_out, &app.edit_proxy] {
             cx.observe(field, |this, field, cx| {
-                if field.read(cx).is_composing() {
+                if field.read(cx).is_composing(cx) {
                     return;
                 }
                 this.apply_settings(cx);
@@ -2329,7 +2337,7 @@ fn main() {
         if let Err(error) = cx.text_system().add_fonts(fonts) {
             eprintln!("failed to register bundled fonts: {error}");
         }
-        search_input::bind_keys(cx);
+        // 搜索框 Enter 由 gpui-kit InputState 的 PressEnter 事件驱动，见 RepriseApp::new。
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
         cx.open_window(
             WindowOptions {

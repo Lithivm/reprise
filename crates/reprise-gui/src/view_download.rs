@@ -117,14 +117,9 @@ impl RepriseApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "enter" && !this.input.read(cx).is_composing() {
-                            this.start_search(cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .child(
+                        div().flex_1().min_w_0().child(self.input.clone())
+                    )
                     .child(search),
             )
             .child(

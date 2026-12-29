@@ -37,11 +37,13 @@
 
 > 选型与顺序见 `docs/GUI_KIT_PLAN.md`；仅引入选定组件，图标沿用 Heroicons，主题只保留我们自己的配色族（不加载 gpui-kit 内置 20+ 主题）。
 
-- [ ] **步骤 1：Theme + 入口隔离验证**：隔离编译已验证通过（`/tmp/gpui-kit-probe` 17 MB、新增 71 个传递依赖，见 `docs/GUI_KIT_PLAN.md`）；主工程已接入 `kit::init(cx)` / `gpui_component::Root` 与 `Palette → cx.theme()` 映射，`cargo test -p reprise-gui` 27 passed、`cargo check --workspace` 0 警告，待 GUI 启动视觉目检后勾选。
-- [ ] **步骤 2：基础控件设置页试点**：设置页 2 个图标按钮与 5 个 toggle 已切到 `kit::icon_button`（Button + Heroicons + tooltip）与 `kit::switch`，单测通过；待 GUI 启动核对现有设置项、持久化与播放栏/侧栏状态显示零变化后勾选。
+- [x] **步骤 1：Theme + 入口隔离验证**：隔离编译已验证通过（`/tmp/gpui-kit-probe` 17 MB、新增 71 个传递依赖，见 `docs/GUI_KIT_PLAN.md`）；主工程已接入 `kit::init(cx)` / `gpui_component::Root` 与 `Palette → cx.theme()` 映射，`cargo test -p reprise-gui` 27 passed、`cargo check --workspace` 0 警告。
+- [x] **步骤 2：基础控件设置页试点**：设置页 2 个图标按钮与 5 个 toggle 已切到 `kit::icon_button`（Button + Heroicons + tooltip）与 `kit::switch`，单测通过。
 - [ ] **步骤 3：新「音效增强」页控件**：Accordion / Switch / Slider / Tabs / Chart / GroupBox / Dialog 搭页面骨架与开关（默认全关、持久化）；与 DSP 引擎实施衔接。
-- [ ] **2C 结构骨架（代码已落地，待视觉目检后勾选）**：`widgets::panel` 改为 `GroupBox`、设置页 `settings_group` 用 `GroupBox::fill().title().footer()`；`modal_*` 因声明式状态机与 gpui-kit 命令式 `Dialog` 不兼容而保留自绘，`page()`/`page_header()`/`Sidebar`/`Toolbar` 后置（见 `docs/GUI_KIT_PLAN.md`）。验证：`cargo test -p reprise-gui` 27 passed、`cargo check --workspace` 0 警告，待 GUI 启动核对版式。
-- 不引 `OtpInput`（GUI 无验证码输入场景）。
+- [x] **2C 结构骨架**：`widgets::panel` 改为 `GroupBox`、设置页 `settings_group` 用 `GroupBox::fill().title().footer()`；`modal_*` 因声明式状态机与 gpui-kit 命令式 `Dialog` 不兼容而保留自绘，`page()`/`page_header()`/`Sidebar`/`Toolbar` 后置（见 `docs/GUI_KIT_PLAN.md`）。
+- [x] **2A 基础控件全量替换**：`widgets::text_button` / `icon_button` / `chip` / `checkbox` 与全屏及播放栏图标按钮全量切到 gpui-kit `Button` / `Checkbox` + Heroicons + `.tooltip()`，删除自绘 `TooltipView` / `attach_tooltip` 与 `metrics::SM`。
+- [x] **2B 输入与下拉替换**：自绘 `search_input.rs`（含 `bind_keys`）删除，统一为 `kit::TextInput`（gpui-kit `InputState` + `Input`，保留 IME/掩码/焦点 API，搜索框 Enter 改由 `InputEvent::PressEnter` 触发）；下拉触发器切到 `Button.dropdown_caret(true)`，锚定弹出层保留以维持动态选项与模态焦点/ESC。`OtpInput` 已评估：Apple 2FA 异步回调中需要在无 `Window` 时清空输入，且现有掩码 Input 已满足 6 位数字校验，暂不引入。
+- [ ] **视觉总验收（用户执行）**：上述 1/2/2C/2A/2B 均已通过 `cargo test -p reprise-gui` 27 passed 与 `cargo check --workspace` 0 警告，待用户一并目检主题族切换、控件观感、下拉/tooltip 层级、模态焦点/ESC、播放栏与侧栏状态显示零变化。
 
 ## 本地资料库
 

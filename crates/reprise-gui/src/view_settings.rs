@@ -387,7 +387,7 @@ impl RepriseApp {
     fn row_field(
         &self,
         label: &str,
-        entity: &gpui::Entity<crate::search_input::TextInput>,
+        entity: &gpui::Entity<crate::kit::TextInput>,
     ) -> gpui::Div {
         div()
             .flex()

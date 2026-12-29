@@ -206,7 +206,7 @@ impl RepriseApp {
         let copy = dialog.copy.clone();
         let action = dialog.action.clone();
         let cancel_label = dialog.cancel_label.clone();
-        let mut leading = None;
+        let mut leading: Option<gpui::AnyElement> = None;
         if let Some(copy) = copy {
             let copied = self.dialog_copied;
             let label = if copied { self.t("copied") } else { self.t("copy") };
@@ -223,7 +223,7 @@ impl RepriseApp {
                     this.dialog_copied = true;
                     cx.notify();
                 },
-            ));
+            ).into_any_element());
         }
         let mut buttons = Vec::new();
         if let Some(cancel_label) = cancel_label {

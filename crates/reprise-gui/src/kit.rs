@@ -4,15 +4,19 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, ElementId, SharedString, Window};
+use gpui::{
+    App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Styled, Subscription, Window, px, rgb,
+};
 use gpui_component::{
     Disableable as _, Icon,
     button::{Button, ButtonVariants as _},
+    input::{Input, InputEvent, InputState},
     switch::Switch,
     theme::{Theme, ThemeConfig},
 };
 
-use crate::{RepriseApp, icons, theme::Palette};
+use crate::{RepriseApp, icons, theme::{InputStyle, Palette}};
 
 /// 必须在打开窗口前调用一次，注册组件库的浮层/主题等全局状态。
 pub fn init(cx: &mut App) {
@@ -157,6 +161,96 @@ pub fn switch(
         .on_change(move |_, window, cx| {
             entity.update(cx, |this, cx| handler(this, window, cx));
         })
+}
+
+/// gpui-kit `Input` 适配层：对外保留原 `TextInput` 的 API，内部统一使用 `InputState`。
+/// 中文 IME、密码掩码、剪贴板与选择均由组件库处理；`set_content`/`set_placeholder`/
+/// `set_style` 在异步回调中无 `Window`，故暂存到下一次 `render` 时应用。
+pub struct TextInput {
+    state: Entity<InputState>,
+    content: SharedString,
+    style: InputStyle,
+    pending_content: Option<String>,
+    pending_placeholder: Option<SharedString>,
+    pending_masked: Option<bool>,
+    _change_sub: Subscription,
+}
+
+impl TextInput {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| InputState::new(window, cx));
+        let change_sub = cx.subscribe(&state, |this, state: Entity<InputState>, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.content = state.read(cx).value();
+                cx.notify();
+            }
+        });
+        Self {
+            state,
+            content: SharedString::default(),
+            style: Palette::for_theme("dark").input_style(false),
+            pending_content: None,
+            pending_placeholder: None,
+            pending_masked: None,
+            _change_sub: change_sub,
+        }
+    }
+
+    pub fn set_style(&mut self, style: InputStyle) {
+        self.style = style;
+        self.pending_masked = Some(style.masked);
+    }
+
+    pub fn set_placeholder(&mut self, text: &str) {
+        self.pending_placeholder = Some(SharedString::from(text));
+    }
+
+    pub fn content(&self) -> String {
+        if let Some(text) = &self.pending_content {
+            return text.clone();
+        }
+        self.content.to_string()
+    }
+
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.state.read(cx).is_composing()
+    }
+
+    pub fn set_content(&mut self, text: &str) {
+        self.content = SharedString::from(text);
+        self.pending_content = Some(text.to_owned());
+    }
+
+    pub fn input_state(&self) -> &Entity<InputState> {
+        &self.state
+    }
+}
+
+impl Render for TextInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.pending_content.take() {
+            self.state.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        if let Some(placeholder) = self.pending_placeholder.take() {
+            self.state.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        }
+        if let Some(masked) = self.pending_masked.take() {
+            self.state.update(cx, |state, cx| state.set_masked(masked, window, cx));
+        }
+        let style = self.style;
+        Input::new(&self.state)
+            .h(px(style.line_height))
+            .text_size(px(style.font_size))
+            .bg(rgb(style.bg))
+            .border_color(rgb(style.border))
+            .text_color(rgb(style.fg))
+    }
+}
+
+impl Focusable for TextInput {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).presentation().focus_handle().clone()
+    }
 }
 
 #[cfg(test)]

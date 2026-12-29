@@ -19,7 +19,7 @@ use reprise_runtime::sources::netease::ResolveSource;
 
 use crate::icons::icon;
 use crate::settings::CONFIG_PATH;
-use crate::search_input::TextInput;
+use crate::kit::TextInput;
 use crate::view_download::PROVIDERS;
 use crate::widgets;
 use crate::{AcctMsg, AcctMsgKind, QrStatus, RepriseApp, STATE_DIR};

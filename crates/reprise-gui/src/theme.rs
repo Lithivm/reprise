@@ -3,7 +3,6 @@
 /// 4px 网格间距档位；圆角沿用 gpui 的 sm/md/lg/xl 分级（按元素尺寸选择）。
 pub mod metrics {
     pub const XS: f32 = 4.0;
-    pub const SM: f32 = 8.0;
     pub const MD: f32 = 12.0;
     pub const LG: f32 = 16.0;
     pub const XL: f32 = 20.0;

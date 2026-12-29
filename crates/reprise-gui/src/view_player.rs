@@ -18,7 +18,8 @@ use reprise_runtime::player::{
     list_endpoints, open_asio_control_panel,
 };
 
-use crate::{RepriseApp, settings::CONFIG_PATH, widgets};
+use gpui_component::{Disableable as _, Selectable as _, button::Button};
+use crate::{RepriseApp, kit, settings::CONFIG_PATH, widgets};
 
 type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
 
@@ -516,51 +517,39 @@ impl RepriseApp {
             linear_color_stop(rgba(0x00000000), 1.0),
         )));
 
-        let fs_ctrl = |name: &'static str, size: f32| {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
+        let fs_ctrl = |id: (&'static str, u32),
+                       name: &'static str,
+                       tooltip: &'static str| {
+            Button::new(id)
+                .icon(kit::heroicon(name))
+                .tooltip(tooltip)
                 .size(px(36.0))
-                .flex_shrink_0()
-                .cursor_pointer()
-                .hover(move |s| s.opacity(0.7))
-                .child(crate::icons::icon(name, pal.fg, size))
+                .rounded_lg()
+                .text_color(rgb(pal.fg))
+                .hover(|s| s.opacity(0.7))
         };
-        let minimize = widgets::click(
-            widgets::attach_tooltip(
-                div().id(("fullscreen-minimize", 0u32)).child(fs_ctrl("window-minimize", 16.0)),
-                self.t("minimize"),
-                pal,
-            ),
-            cx,
-            |_this, window, _cx| window.minimize_window(),
-        );
+        let minimize = fs_ctrl(
+            ("fullscreen-minimize", 0u32),
+            "window-minimize",
+            self.t("minimize"),
+        )
+        .on_click(|_, window, _| window.minimize_window());
         // 最大化交给平台 NC 区域（同主窗口标题栏），客户区按钮只能单向 SW_MAXIMIZE。
-        let maximize = widgets::attach_tooltip(
-            div()
-                .id(("fullscreen-maximize", 0u32))
-                .window_control_area(WindowControlArea::Max)
-                .child(fs_ctrl(
-                    if window.is_maximized() {
-                        "window-restore"
-                    } else {
-                        "window-maximize"
-                    },
-                    16.0,
-                )),
+        let maximize = fs_ctrl(
+            ("fullscreen-maximize", 0u32),
+            if window.is_maximized() {
+                "window-restore"
+            } else {
+                "window-maximize"
+            },
             self.t("maximize"),
-            pal,
-        );
-        let close = widgets::click(
-            widgets::attach_tooltip(
-                div().id(("fullscreen-close", 0u32)).child(fs_ctrl("x-mark", 18.0)),
-                self.t("close"),
-                pal,
-            ),
-            cx,
-            |this, window, cx| this.close_fullscreen_player(window, cx),
-        );
+        )
+        .window_control_area(WindowControlArea::Max);
+        let entity = cx.entity();
+        let close = fs_ctrl(("fullscreen-close", 0u32), "x-mark", self.t("close"))
+            .on_click(move |_, window, cx| {
+                entity.update(cx, |this, cx| this.close_fullscreen_player(window, cx));
+            });
         let busy = self.player.player.busy();
         let paused = self.player.player.paused();
         let can_prev = self.player.player.can_step(-1);
@@ -575,32 +564,26 @@ impl RepriseApp {
                               icon_name: &'static str,
                               tooltip: String,
                               size: f32,
-                              icon_size: f32,
+                              _icon_size: f32,
                               disabled: bool,
                               cx: &mut Context<Self>,
                               handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let fg = if disabled { 0xffffff66 } else { 0xffffffff };
-            let btn = div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
+            let entity = cx.entity();
+            Button::new(id)
+                .icon(kit::heroicon(icon_name))
+                .tooltip(tooltip)
+                .disabled(disabled)
                 .size(px(size))
                 .rounded_full()
                 .border_1()
                 .border_color(rgba(if disabled { 0xffffff22 } else { 0xffffff44 }))
                 .bg(rgba(if disabled { 0xffffff12 } else { 0xffffff22 }))
-                .child(crate::icons::icon(icon_name, fg, icon_size));
-            let btn = widgets::attach_tooltip(btn, tooltip, pal);
-            if disabled {
-                btn
-            } else {
-                widgets::click(
-                    btn.hover(move |style| style.bg(rgba(0xffffff38))),
-                    cx,
-                    handler,
-                )
-            }
+                .text_color(rgb(fg))
+                .hover(move |style| style.bg(rgba(0xffffff38)))
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| handler(this, window, cx));
+                })
         };
         let (shuffle_button, repeat_button) = self.playback_mode_buttons(true, ui, cx);
         let controls = div()
@@ -2621,7 +2604,7 @@ fn player_icon_button(
     id: &'static str,
     glyph: &'static str,
     label: &str,
-    size: f32,
+    _size: f32,
     active: bool,
     disabled: bool,
     palette: crate::Palette,
@@ -2635,28 +2618,22 @@ fn player_icon_button(
     } else {
         palette.fg
     };
-    let button = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(26.0))
-        .h(px(30.0))
-        .flex_shrink_0()
-        .rounded_sm()
-        .child(crate::icons::icon(glyph, color, size));
-    let button = widgets::attach_tooltip(button, label.to_owned(), palette);
-    if disabled {
-        button
-    } else {
-        widgets::click(
-            button
-                .cursor_pointer()
-                .hover(move |style| style.bg(rgb(palette.card_hover))),
-            cx,
-            handler,
-        )
-    }
+    let entity = cx.entity();
+    div().id((id, 0u32)).child(
+        Button::new(id)
+            .icon(kit::heroicon(glyph))
+            .tooltip(label.to_owned())
+            .disabled(disabled)
+            .selected(active)
+            .w(px(26.0))
+            .h(px(30.0))
+            .rounded_sm()
+            .text_color(rgb(color))
+            .hover(move |style| style.bg(rgb(palette.card_hover)))
+            .on_click(move |_, window, cx| {
+                entity.update(cx, |this, cx| handler(this, window, cx));
+            }),
+    )
 }
 
 fn fmt_player_clock(ms: u64) -> String {

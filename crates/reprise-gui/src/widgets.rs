@@ -2,12 +2,17 @@
 //! 图标按钮（tooltip/禁用态）、toggle chip、质量链拖拽编辑器、tooltip 视图。
 
 use gpui::{
-    AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
+    Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba, size,
 };
+use gpui_component::{
+    Disableable as _, Selectable as _,
+    button::Button,
+    checkbox::Checkbox as KitCheckbox,
+};
 
-use crate::RepriseApp;
+use crate::{RepriseApp, kit};
 use crate::icons::icon;
 use crate::theme::{Palette, metrics};
 use crate::i18n::{Lang, quality_label};
@@ -27,7 +32,7 @@ pub fn dropdown(
     current: &str,
     options: Vec<(&'static str, String)>,
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
-) -> Stateful<Div> {
+) -> Button {
     dropdown_owned(
         cx,
         pal,
@@ -48,7 +53,7 @@ pub fn dropdown_owned(
     current: &str,
     options: Vec<(String, String)>,
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
-) -> Stateful<Div> {
+) -> Button {
     let display = options
         .iter()
         .find(|(key, _)| *key == current)
@@ -56,39 +61,38 @@ pub fn dropdown_owned(
     let current = current.to_owned();
     let measured = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<Pixels>::default()));
     let capture = measured.clone();
-    let trigger = div()
-        .id(id)
+    let entity = cx.entity();
+    let trigger = Button::new(id)
+        .label(display)
+        .dropdown_caret(true)
         .relative()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
         .min_w(px(152.0))
+        .h(px(34.0))
         .px(px(10.0))
-        .py(px(7.0))
         .rounded_md()
         .border_1()
         .border_color(rgb(pal.control_border()))
         .bg(rgb(pal.card_hover))
-        .hover(move |style| style.border_color(rgb(pal.focus_accent())))
-        .cursor_pointer()
-        .child(display)
-        .child(icon("chevron-down", pal.muted, 12.0))
+        .text_sm()
+        .text_color(rgb(pal.fg))
         .child(
             gpui::canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
                 .absolute()
                 .inset_0(),
-        );
-    click(trigger, cx, move |this, window, cx| {
-        this.open_drop = Some(Dropdown {
-            id,
-            bounds: measured.get(),
-            options: options.clone(),
-            current: current.clone(),
-            select,
+        )
+        .on_click(move |_, window, cx| {
+            entity.update(cx, |this, cx| {
+                this.open_drop = Some(Dropdown {
+                    id,
+                    bounds: measured.get(),
+                    options: options.clone(),
+                    current: current.clone(),
+                    select,
+                });
+                this.dropdown_focus.focus(window, cx);
+            });
         });
-        this.dropdown_focus.focus(window, cx);
-    })
+    trigger
 }
 
 impl RepriseApp {
@@ -264,7 +268,7 @@ where
 /// 模态按钮栏：统一左右内边距、顶部分隔线与按钮右对齐。
 pub fn modal_footer(
     pal: Palette,
-    leading: Option<gpui::Stateful<Div>>,
+    leading: Option<gpui::AnyElement>,
     buttons: impl IntoIterator<Item = impl IntoElement>,
 ) -> Div {
     let mut row = div()
@@ -365,41 +369,6 @@ pub fn swallow<E: IntoElement>(el: E) -> Div {
         .child(el)
 }
 
-struct TooltipView {
-    text: SharedString,
-    pal: Palette,
-}
-
-impl Render for TooltipView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(metrics::SM))
-            .py(px(metrics::XS))
-            .rounded_md()
-            .bg(rgb(self.pal.card_hover))
-            .text_color(rgb(self.pal.fg))
-            .text_sm()
-            .shadow_md()
-            .child(self.text.clone())
-    }
-}
-
-/// 给交互元素挂 tooltip（元素需带 id 以便 hover 命中）。
-pub fn attach_tooltip<E: InteractiveElement + StatefulInteractiveElement>(
-    el: E,
-    text: impl Into<SharedString>,
-    pal: Palette,
-) -> E {
-    let text: SharedString = text.into();
-    el.tooltip(move |_, cx| -> AnyView {
-        cx.new(|_| TooltipView {
-            text: text.clone(),
-            pal,
-        })
-        .into()
-    })
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
     Primary,
@@ -407,7 +376,7 @@ pub enum ButtonKind {
     Danger,
 }
 
-/// 文字按钮（可带图标 / 禁用态），用于登录、弹窗确认等主要操作。
+/// 文字按钮（gpui-kit Button + Heroicons，沿用 Palette 配色与尺寸）。
 pub fn text_button(
     id: impl Into<ElementId>,
     icon_name: Option<&'static str>,
@@ -417,7 +386,7 @@ pub fn text_button(
     disabled: bool,
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let (bg, fg, border) = if disabled {
         (pal.card_hover, pal.muted, pal.control_border())
     } else {
@@ -427,12 +396,10 @@ pub fn text_button(
             ButtonKind::Danger => (pal.danger_bg, pal.danger, pal.danger),
         }
     };
-    let mut btn = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_1()
+    let entity = cx.entity();
+    let mut btn = Button::new(id)
+        .label(label)
+        .disabled(disabled)
         .h(px(36.0))
         .min_w(px(104.0))
         .px(px(16.0))
@@ -443,15 +410,8 @@ pub fn text_button(
         .bg(rgb(bg))
         .text_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(fg));
-    if let Some(icon_name) = icon_name {
-        btn = btn.child(icon(icon_name, fg, 16.0));
-    }
-    btn = btn.child(label.into());
-    if disabled {
-        btn
-    } else {
-        click(
+        .text_color(rgb(fg))
+        .when(!disabled, |btn| {
             btn.hover(move |s| {
                 let (hover_bg, hover_border) = match kind {
                     ButtonKind::Primary => (pal.focus_accent(), pal.focus_accent()),
@@ -460,14 +420,16 @@ pub fn text_button(
                 };
                 s.bg(rgb(hover_bg)).border_color(rgb(hover_border))
             })
-            .cursor_pointer(),
-            cx,
-            handler,
-        )
+        });
+    if let Some(icon_name) = icon_name {
+        btn = btn.icon(kit::heroicon(icon_name));
     }
+    btn.on_click(move |_, window, cx| {
+        entity.update(cx, |this, cx| handler(this, window, cx));
+    })
 }
 
-/// 纯图标动作按钮（可带 tooltip / primary / 禁用态）。
+/// 纯图标动作按钮（gpui-kit Button + Heroicons + 组件库 tooltip）。
 pub fn icon_button(
     id: impl Into<ElementId>,
     icon_name: &'static str,
@@ -477,7 +439,7 @@ pub fn icon_button(
     disabled: bool,
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let (bg, fg) = if disabled {
         (pal.card_hover, pal.muted)
     } else if primary {
@@ -485,11 +447,11 @@ pub fn icon_button(
     } else {
         (pal.card_hover, pal.fg)
     };
-    let mut btn = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
+    let entity = cx.entity();
+    Button::new(id)
+        .icon(kit::heroicon(icon_name))
+        .tooltip(tooltip)
+        .disabled(disabled)
         .size(px(36.0))
         .flex_shrink_0()
         .rounded_lg()
@@ -500,12 +462,8 @@ pub fn icon_button(
             pal.control_border()
         }))
         .bg(rgb(bg))
-        .child(icon(icon_name, fg, 16.0));
-    btn = attach_tooltip(btn, tooltip, pal);
-    if disabled {
-        btn
-    } else {
-        click(
+        .text_color(rgb(fg))
+        .when(!disabled, |btn| {
             btn.hover(move |s| {
                 s.bg(rgb(if primary {
                     pal.focus_accent()
@@ -514,14 +472,13 @@ pub fn icon_button(
                 }))
                 .border_color(rgb(pal.focus_accent()))
             })
-            .cursor_pointer(),
-            cx,
-            handler,
-        )
-    }
+        })
+        .on_click(move |_, window, cx| {
+            entity.update(cx, |this, cx| handler(this, window, cx));
+        })
 }
 
-/// toggle chip（源开关/设置开关）。
+/// toggle chip（源开关/设置开关，gpui-kit Button 选中态）。
 pub fn chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -529,23 +486,19 @@ pub fn chip(
     pal: Palette,
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
-) -> Stateful<Div> {
-    let el = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_1()
+) -> Button {
+    let entity = cx.entity();
+    let mut btn = Button::new(id)
+        .label(label)
+        .selected(active)
         .px(px(11.0))
         .py(px(5.0))
         .rounded_full()
         .border_1()
         .border_color(rgb(pal.control_border()))
         .text_sm()
-        .cursor_pointer()
         .bg(rgb(if active { pal.accent_soft } else { pal.card }))
         .text_color(rgb(if active { pal.fg } else { pal.muted }))
-        .when(active, |el| el.child(icon("check", pal.accent_text, 12.0)))
-        .child(label.into())
         .hover(move |s| {
             s.bg(rgb(if active {
                 pal.accent_soft
@@ -553,46 +506,26 @@ pub fn chip(
                 pal.card_hover
             }))
         });
-    click(el, cx, handler)
+    if active {
+        btn = btn.icon(kit::heroicon("check"));
+    }
+    btn.on_click(move |_, window, cx| {
+        entity.update(cx, |this, cx| handler(this, window, cx));
+    })
 }
 
-/// 复选框（勾选/取消，点击回调）。
+/// 复选框（gpui-kit Checkbox，勾选/取消回调）。
 pub fn checkbox(
     id: impl Into<ElementId>,
     checked: bool,
-    pal: Palette,
+    _pal: Palette,
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
-) -> Stateful<Div> {
-    let mut box_el = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(18.0))
-        .flex_shrink_0()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(if checked {
-            pal.focus_accent()
-        } else {
-            pal.control_border()
-        }))
-        .bg(rgb(if checked {
-            pal.focus_accent()
-        } else {
-            pal.card
-        }));
-    if checked {
-        box_el = box_el.child(icon("check", pal.accent_fg, 12.0));
-    }
-    click(
-        box_el
-            .cursor_pointer()
-            .hover(move |s| s.border_color(rgb(pal.focus_accent()))),
-        cx,
-        handler,
-    )
+) -> KitCheckbox {
+    let entity = cx.entity();
+    KitCheckbox::new(id).checked(checked).on_change(move |_, window, cx| {
+        entity.update(cx, |this, cx| handler(this, window, cx));
+    })
 }
 
 // ---------------------------------------------------------------------------

@@ -7,14 +7,14 @@ use std::sync::Arc;
 
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, Image, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, anchored, div, img, prelude::*, px, relative, rgb, rgba,
+    ObjectFit, Pixels, Point, Window, anchored, div, img, prelude::*, px, relative, rgb, rgba,
 };
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
     LibraryDb, LibraryStats, MbCandidate, ReplayGainTags, RootInfo, ScanError, ScanProgress,
 };
 
-use crate::search_input::TextInput;
+use crate::kit::TextInput;
 use crate::theme::metrics;
 use crate::{RepriseApp, STATE_DIR, widgets};
 
@@ -199,14 +199,14 @@ fn rescan_roots() -> Result<(), String> {
 }
 
 impl LibraryUiState {
-    pub fn new(cx: &mut Context<RepriseApp>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<RepriseApp>) -> Self {
         Self {
             albums: Vec::new(),
             roots: Vec::new(),
             stats: LibraryStats::default(),
             sort: LibrarySort::TitleAsc,
             manual_order: Vec::new(),
-            query: cx.new(TextInput::new),
+            query: cx.new(|cx| TextInput::new(window, cx)),
             selected_album: None,
             detail: None,
             scanning: false,
@@ -560,19 +560,19 @@ impl RepriseApp {
         Some(image)
     }
 
-    fn edit_input(&mut self, value: &str, cx: &mut Context<Self>) -> Entity<TextInput> {
+    fn edit_input(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
         let pal = self.pal();
         let style = pal.input_style(false);
         let value = value.to_owned();
         cx.new(|cx| {
-            let mut input = TextInput::new(cx);
+            let mut input = TextInput::new(window, cx);
             input.set_content(&value);
             input.set_style(style);
             input
         })
     }
 
-    fn open_track_edit(&mut self, track: &library::TrackRow, cx: &mut Context<Self>) {
+    fn open_track_edit(&mut self, track: &library::TrackRow, window: &mut Window, cx: &mut Context<Self>) {
         let values = [
             (EditField::Title, track.title.clone()),
             (EditField::Artist, track.artist.clone()),
@@ -594,7 +594,7 @@ impl RepriseApp {
         ];
         let inputs = values
             .into_iter()
-            .map(|(field, value)| (field, self.edit_input(&value, cx)))
+            .map(|(field, value)| (field, self.edit_input(&value, window, cx)))
             .collect();
         self.library.edit_modal = Some(EditModalState {
             path: track.path.clone(),
@@ -668,7 +668,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    fn open_batch_edit(&mut self, cx: &mut Context<Self>) {
+    fn open_batch_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(detail) = self.library.detail.as_ref() else {
             return;
         };
@@ -689,7 +689,7 @@ impl RepriseApp {
             BatchField::Genre,
         ]
         .into_iter()
-        .map(|field| (field, false, self.edit_input("", cx)))
+        .map(|field| (field, false, self.edit_input("", window, cx)))
         .collect();
         self.library.batch_edit_modal = Some(BatchEditModalState { paths, entries });
         cx.notify();
@@ -921,7 +921,7 @@ impl RepriseApp {
             .shadow_lg()
             .child(widgets::modal_header(pal, title, close))
             .child(body)
-            .child(widgets::modal_footer(pal, Some(search), [cancel, save]));
+            .child(widgets::modal_footer(pal, Some(search.into_any_element()), [cancel, save]));
         let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -1195,7 +1195,7 @@ impl RepriseApp {
         let modal = self.library.loudness_modal.clone()?;
         let scanning = matches!(modal.phase, LoudnessPhase::Scanning { .. });
         let mut panel_body: Vec<Div> = Vec::new();
-        let mut footer_buttons: Vec<gpui::Stateful<Div>> = Vec::new();
+        let mut footer_buttons: Vec<gpui::AnyElement> = Vec::new();
         match &modal.phase {
             LoudnessPhase::Setup => {
                 let current_preset = library::loudness::REFERENCE_PRESETS
@@ -1307,7 +1307,7 @@ impl RepriseApp {
                         this.library.loudness_modal = None;
                         cx.notify();
                     },
-                ));
+                ).into_any_element());
                 footer_buttons.push(widgets::text_button(
                     ("loudness-start", 0u32),
                     Some("signal"),
@@ -1317,7 +1317,7 @@ impl RepriseApp {
                     false,
                     cx,
                     |this, _, cx| this.begin_loudness_scan(cx),
-                ));
+                ).into_any_element());
             }
             LoudnessPhase::Scanning {
                 processed,
@@ -1372,7 +1372,7 @@ impl RepriseApp {
                     false,
                     cx,
                     |this, _, cx| this.cancel_loudness(cx),
-                ));
+                ).into_any_element());
             }
             LoudnessPhase::Results(result) => {
                 let valid_tracks = result
@@ -1491,7 +1491,7 @@ impl RepriseApp {
                         this.library.loudness_modal = None;
                         cx.notify();
                     },
-                ));
+                ).into_any_element());
                 footer_buttons.push(widgets::text_button(
                     ("loudness-apply", 0u32),
                     Some("check"),
@@ -1501,7 +1501,7 @@ impl RepriseApp {
                     valid_tracks == 0,
                     cx,
                     |this, _, cx| this.apply_loudness_modal(cx),
-                ));
+                ).into_any_element());
             }
         }
         let title = match modal.phase {
@@ -3087,7 +3087,7 @@ impl RepriseApp {
                     widgets::ButtonKind::Primary,
                     false,
                     cx,
-                    |this, _, cx| this.open_batch_edit(cx),
+                    |this, window, cx| this.open_batch_edit(window, cx),
                 ));
             }
             Some(toolbar)
@@ -3439,7 +3439,7 @@ impl RepriseApp {
             false,
             false,
             cx,
-            move |this, _, cx| this.open_track_edit(&track_edit, cx),
+            move |this, window, cx| this.open_track_edit(&track_edit, window, cx),
         );
         div()
             .flex()
