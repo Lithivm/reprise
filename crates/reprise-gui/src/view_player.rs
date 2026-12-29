@@ -2292,13 +2292,13 @@ impl RepriseApp {
                 ),
         );
         // 100px logo 绝对定位到 DSD 卡片右下角，不参与底部文案行的高度计算。
-        panel.child(dsd.child(
+        div().child(panel.child(dsd.child(
             div()
                 .absolute()
                 .bottom(px(8.0))
                 .right(px(12.0))
                 .child(crate::branding::asio_logo(100.0)),
-        ))
+        )))
     }
 }
 

@@ -270,7 +270,7 @@ impl RepriseApp {
                     ),
             );
         }
-        card
+        div().child(card)
     }
 
     fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {

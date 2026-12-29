@@ -468,7 +468,7 @@ impl RepriseApp {
                     .children(rows),
             );
         }
-        card
+        div().child(card)
     }
 
     fn default_chain(&self, source: Source) -> Vec<String> {
@@ -646,7 +646,7 @@ impl RepriseApp {
         window.blur(cx);
     }
 
-    fn modal_overlay(&mut self, panel: Div, cx: &mut Context<Self>) -> Div {
+    fn modal_overlay(&mut self, panel: impl IntoElement, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

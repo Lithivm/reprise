@@ -40,7 +40,7 @@
 - [ ] **步骤 1：Theme + 入口隔离验证**：隔离编译已验证通过（`/tmp/gpui-kit-probe` 17 MB、新增 71 个传递依赖，见 `docs/GUI_KIT_PLAN.md`）；主工程已接入 `kit::init(cx)` / `gpui_component::Root` 与 `Palette → cx.theme()` 映射，`cargo test -p reprise-gui` 27 passed、`cargo check --workspace` 0 警告，待 GUI 启动视觉目检后勾选。
 - [ ] **步骤 2：基础控件设置页试点**：设置页 2 个图标按钮与 5 个 toggle 已切到 `kit::icon_button`（Button + Heroicons + tooltip）与 `kit::switch`，单测通过；待 GUI 启动核对现有设置项、持久化与播放栏/侧栏状态显示零变化后勾选。
 - [ ] **步骤 3：新「音效增强」页控件**：Accordion / Switch / Slider / Tabs / Chart / GroupBox / Dialog 搭页面骨架与开关（默认全关、持久化）；与 DSP 引擎实施衔接。
-- [ ] **步骤 4：Sidebar / Toolbar 视效果再定**：Sidebar 第二批（侧栏底部含播放监控/进度条/更新提示）；Toolbar 不用于左下监控，若采用仅放播放控制命令区。
+- [ ] **2C 结构骨架（代码已落地，待视觉目检后勾选）**：`widgets::panel` 改为 `GroupBox`、设置页 `settings_group` 用 `GroupBox::fill().title().footer()`；`modal_*` 因声明式状态机与 gpui-kit 命令式 `Dialog` 不兼容而保留自绘，`page()`/`page_header()`/`Sidebar`/`Toolbar` 后置（见 `docs/GUI_KIT_PLAN.md`）。验证：`cargo test -p reprise-gui` 27 passed、`cargo check --workspace` 0 警告，待 GUI 启动核对版式。
 - 不引 `OtpInput`（GUI 无验证码输入场景）。
 
 ## 本地资料库

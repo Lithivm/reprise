@@ -262,30 +262,13 @@ impl RepriseApp {
             )
     }
 
-    fn settings_group(&self, label: &str, hint: &str) -> gpui::Div {
-        let pal = self.pal();
-        widgets::panel(pal)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p(px(16.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.t(label)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t(hint)),
-                    ),
-            )
+    fn settings_group(&self, label: &str, hint: &str) -> gpui_component::group_box::GroupBox {
+        use gpui_component::group_box::{GroupBox, GroupBoxVariants as _};
+        GroupBox::new()
+            .fill()
+            .title(self.t(label))
+            .footer(self.t(hint))
+            .min_w_0()
     }
 
     /// 设置变更后立即写盘生效；输入框内容随取随存，无草稿/保存按钮。

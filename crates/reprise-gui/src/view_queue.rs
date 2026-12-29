@@ -367,7 +367,7 @@ impl RepriseApp {
                         .child(total_speed),
                 ),
         );
-        panel
+        div().child(panel)
     }
 }
 

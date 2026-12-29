@@ -35,7 +35,8 @@
 
 - **不引 `OtpInput`（首批）**：GUI 的 `apple_2fa` 弹窗有 Apple ID 2FA 验证码输入场景，后续可评估用 `OtpInput` 替换现有手写输入，首批不涉及。
 - **Sidebar 后置（第二批）**：其折叠/嵌套菜单/键盘导航更好，但我们侧栏底部耦合了播放监控、下载进度与更新提示，刚验收完，不和主题迁移一次做完。
-- **Toolbar 改用途**：它是透明水平**命令容器**（强制 `ghost + compact` 按钮），不适合承载左下角多行状态监控；监控卡片保持现有 div/GroupBox，Toolbar 可用于播放控制条的命令区（播放/暂停/上下曲/队列）。
+- **弹窗保留自绘骨架（2C 决策）**：gpui-kit `Dialog` 是命令式浮层（`window.open_dialog` + `Root` 的 dialog layer），而本工程 8 类模态是 `render()` 内的声明式状态机（自定义焦点追踪、ESC、异步加载态），改造需重写状态机；故 2C 只换容器，不硬套 `Dialog`。`page()` / `page_header()` 为纯布局容器，gpui-kit 无对应件，保持现状。
+- **Toolbar 改用途（后置）**：它是透明水平**命令容器**（强制 `ghost + compact` 按钮），不适合承载左下角多行状态监控；监控卡片保持现有 div/GroupBox，Toolbar 可用于播放控制条的命令区。
 - **状态显示不动**：播放栏与侧栏的 bit-perfect / Processing 徽标与信息内容按已定口径保持不变（见 `DSP_EQ_RESEARCH.md` 与 `TODO.md`）。
 
 ## 2. 主题策略：只保留我们自己的配色
@@ -75,11 +76,11 @@ gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、G
 
 > 本机 CPU 弱、`lto=true` 链接慢：同一批内的主题映射、控件替换与单测一次性写完，再统一跑一次 `cargo check/test`，不逐个小改反复编译。
 
-### 已完成（2026-12-29，批次 1）
+### 已完成（2026-12-29，批次 1 + 2C）
 
-- `crates/reprise-gui/src/kit.rs`：gpui-kit `init` 与 `Theme` 映射（51 个 color token，来自我们自己的 `Palette`，不加载内置主题文件）、Heroicons 内联 SVG 字节适配（`icons::icon_doc`）、`icon_button`/`switch` 试点控件。
-- `main.rs`：`kit::init(cx)`、`gpui_component::Root` 包裹窗口视图、`kit::sync_theme` 在 `RepriseApp::new` 与 `refresh_input_styles` 同步；设置页两个图标按钮与 5 个 toggle 已切到试点控件。
-- 验证：`cargo test -p reprise-gui` 27 passed（含 2 项主题映射单测）；`cargo check --workspace` 0 警告。待 GUI 启动做视觉目检与主题族切换核对。
+- 批次 1：`crates/reprise-gui/src/kit.rs` 的 gpui-kit `init` 与 `Theme` 映射（51 个 color token，来自我们自己的 `Palette`，不加载内置主题文件）、Heroicons 内联 SVG 字节适配（`icons::icon_doc`）、`icon_button`/`switch` 试点控件；`main.rs` 接入 `kit::init(cx)`、`gpui_component::Root`、`kit::sync_theme`；设置页 2 个图标按钮与 5 个 toggle 切换。
+- 2C：`widgets::panel(pal)` 改为返回 gpui-kit `GroupBox`（清零内部默认 gap 以兼容 20 处调用方的自定义间距）；设置页 `settings_group` 用 `GroupBox::fill().title().footer()` 替换手绘标题/说明；`modal_base` 与 `widgets::swallow` 改为接受任意 `IntoElement`（事件吞掉行为不变），5 处返回 `Div` 的函数包一层 `div().child(...)`。
+- 验证：`cargo test -p reprise-gui` 27 passed；`cargo check --workspace` 0 警告。待 GUI 启动视觉目检与主题族切换核对。
 
 1. **Theme + 入口隔离验证**：先在独立分支/临时 crate 验证 `gpui-component` 默认 feature 在 `stable-x86_64-pc-windows-gnu` + `GPUI_FXC_PATH` 下编译链接；再接入 `init(cx)` / `Root` 与配色映射。验收：`cargo test -p reprise-gui` 25 项通过、现有主题族对比截图一致、GUI 启动无 panic、空闲无新增后台线程。
 2. **基础控件设置页试点**：Button / Checkbox / Input / NumberInput / Select / Tooltip + Heroicons SVG 接入，仅替换设置页手写控件。验收：现有设置项与持久化往返测试不变，播放栏与侧栏状态显示零变化。

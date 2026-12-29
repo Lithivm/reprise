@@ -191,8 +191,13 @@ pub fn page_header(pal: Palette, title: &'static str, subtitle: &'static str) ->
         .child(div().text_sm().text_color(rgb(pal.muted)).child(subtitle))
 }
 
-pub fn panel(pal: Palette) -> Div {
-    div()
+pub fn panel(pal: Palette) -> gpui_component::group_box::GroupBox {
+    use gpui_component::group_box::GroupBox;
+    // GroupBox 默认给内部 surface 加 16px gap；这里清零，让各调用方仍用自己的间距。
+    let mut inner = div().gap(px(0.0));
+    let inner_style = inner.style().clone();
+    GroupBox::new()
+        .content_style(inner_style)
         .bg(rgb(pal.card))
         .border_1()
         .border_color(rgb(pal.border))
@@ -200,7 +205,7 @@ pub fn panel(pal: Palette) -> Div {
         .min_w_0()
 }
 
-pub fn modal_base(pal: Palette, focus: &gpui::FocusHandle, panel: Div) -> Div {
+pub fn modal_base(pal: Palette, focus: &gpui::FocusHandle, panel: impl IntoElement) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -211,7 +216,11 @@ pub fn modal_base(pal: Palette, focus: &gpui::FocusHandle, panel: Div) -> Div {
         .bg(rgba(pal.overlay))
         .occlude()
         .track_focus(focus)
-        .child(swallow(panel))
+        .child(
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(panel),
+        )
 }
 
 /// 模态标题栏：统一左右内边距、字级、底部分隔线与右上角关闭按钮位置。
@@ -348,10 +357,12 @@ pub fn click<T: 'static, E: InteractiveElement>(
 }
 
 /// 吞掉鼠标按下事件（模态卡片内点击不穿透到遮罩）。
-pub fn swallow<E: InteractiveElement>(el: E) -> E {
-    el.on_mouse_down(MouseButton::Left, |_, _, cx| {
-        cx.stop_propagation();
-    })
+pub fn swallow<E: IntoElement>(el: E) -> Div {
+    div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(el)
 }
 
 struct TooltipView {

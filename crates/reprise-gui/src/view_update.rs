@@ -368,13 +368,15 @@ impl RepriseApp {
                 .child("© 2026 Lithivm. Released under the AGPL-3.0 License.")
                 .child("Built with Rust and GPUI."),
         );
-        widgets::panel(pal)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p(px(16.0))
-            .child(header)
-            .child(body)
+        div().child(
+            widgets::panel(pal)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p(px(16.0))
+                .child(header)
+                .child(body),
+        )
     }
 }
 
