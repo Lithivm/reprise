@@ -105,6 +105,8 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 
 OS 级 SendInput 自动化只用于一次性排障，不固化为测试。
 
+**编译节奏**：本机 CPU 弱、`lto=true` 链接慢，一律「一批改动写完后统一一次 `cargo check/test`」，不逐轮小改反复编译；依赖评估用独立临时 crate，避免污染主工程 target。
+
 ## 5. 未决项
 
 - 封面为占位块（`SearchHit` 无 artwork 字段）。

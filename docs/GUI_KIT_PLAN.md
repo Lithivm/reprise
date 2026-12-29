@@ -54,17 +54,26 @@ gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、G
 
 ## 4. 依赖与体积估算（实测 + 估算）
 
+**隔离验证（2026-12-29，`/tmp/gpui-kit-probe`）**：`gpui 0.3.0`（`default-features=false, features=["font-kit"]`）+ `gpui_platform 0.3.0` + `gpui-component 1.2.0` 默认 feature，调用 `gpui_component::init(cx)`，渲染 Button(tooltip)/Checkbox/Switch/Accordion/Slider/Input 六个组件，无业务逻辑，`release` + `strip="symbols"` + `lto=true` + `codegen-units=1`：
+
+- **编译链接通过**（Windows `stable-x86_64-pc-windows-gnu` + `GPUI_FXC_PATH` + WinLibs mingw64）；冷编译约 15 分钟（本机 CPU 弱）。
+- **实测产物 17 MB**；链接器有 `warning: .rsrc merge failure: multiple non-default manifests`（主工程自带 manifest/ICO，集成时需留意）。
+- **实测传递依赖新增 71 个 crate**（`cargo tree` 去重对比；此前按直接依赖估的「约 12 个」偏乐观）：除 gpui-base/component/assets/macros 外，还拉入 `smol` 与 `async-io/async-fs/async-net/async-process/blocking/futures-lite/polling`、`markdown`/`html5ever`/`xml5ever`/`ropey`/`ignore`/`globwalk`、`lsp-types`、`rust-i18n` 等；并有少量版本重复（`itertools 0.11`、`libc 0.2.192` 等）。
+- `gpui-component::init(cx)` 在 release 下仍初始化约 20 个子系统（theme/global_state/root/gpui_base/input/diff/date_picker/dock/sheet/dialog/list/command/carousel/notification/popover/questionnaire/menu/table/tooltip），这是空壳即达 17 MB 的主因。
+
 | 项 | 数值 / 估算 |
 | --- | --- |
-| 当前 release exe | **24 MB 实测**（`strip="symbols"`、`lto=true`、`codegen-units=1`） |
+| 当前主工程 release exe | **24 MB 实测**（同 profile） |
 | `gpui-component` + `gpui-base` | **134,348 + 167,851 = 302,199 行 Rust**（crate 包 1.37 + 1.65 MB） |
-| 必选依赖约 30 个，其中已在我们树内 | `smol`、`resvg`、`notify`、`jiff`、`windows ^0.62`、`itertools`、`regex`、`anyhow`、`serde` 等 |
-| 真正新增约 12 个 | gpui-base / component / assets / macros / pre-macros / sum_tree，`enum-iterator`、`lsp-types`、`markdown`、`ropey`、`rust-i18n`、`similar`；tree-sitter / syntect / cpal 默认关闭 |
-| 部分引入后的体积 | 估算 **+3–8 MB**（约 27–32 MB）；完全引入约 +6–16 MB |
-| 运行时 | 无新异步运行时、无新后台线程；音频线程/GPUI 之外零影响；渲染元素增加带来每次重绘数 ms 级开销与约 +10–30 MB 常驻内存（估） |
-| 编译 | 首次 release 编译明显变长，增量不变 |
+| 部分引入后主工程体积 | 修正估算 **约 29–34 MB**（+5–10 MB；共享 gpui/windows/resvg 等，故不是 24+17 直接相加） |
+| 运行时 | 无新异步运行时被我们主动启动（`smol` 由组件库自带，非业务使用）；音频线程零影响；渲染元素增加带来每次重绘数 ms 级开销与约 +10–30 MB 常驻内存（估） |
+| 编译 | 首次冷编译实测约 15 分钟；增量约 7 分钟（本批 LTO 链接） |
 
-## 5. 实施顺序与验收（每步单独 commit）
+> 若后续需要进一步压缩体积，可评估 `gpui_base::init`（零样式原语）替代 `gpui_component::init`，但那等于放弃现成样式组件，当前不采用。
+
+## 5. 实施顺序与验收（每步单独 commit；每批改动完成后统一一次编译检查）
+
+> 本机 CPU 弱、`lto=true` 链接慢：同一批内的主题映射、控件替换与单测一次性写完，再统一跑一次 `cargo check/test`，不逐个小改反复编译。
 
 1. **Theme + 入口隔离验证**：先在独立分支/临时 crate 验证 `gpui-component` 默认 feature 在 `stable-x86_64-pc-windows-gnu` + `GPUI_FXC_PATH` 下编译链接；再接入 `init(cx)` / `Root` 与配色映射。验收：`cargo test -p reprise-gui` 25 项通过、现有主题族对比截图一致、GUI 启动无 panic、空闲无新增后台线程。
 2. **基础控件设置页试点**：Button / Checkbox / Input / NumberInput / Select / Tooltip + Heroicons SVG 接入，仅替换设置页手写控件。验收：现有设置项与持久化往返测试不变，播放栏与侧栏状态显示零变化。
