@@ -1,0 +1,78 @@
+# GUI 组件库局部引入计划（gpui-kit）
+
+> 目的：局部引入 `gpui-kit` 1.2.0（Apache-2.0）提升 GUI 视觉与交互质量，并为「非 HiFi 增强」提供现成控件；**不全量替换现有 UI**。
+> 状态：选型已定，尚未进入实施；与 `../TODO.md`、`DSP_EQ_RESEARCH.md` 配套。
+> 基线：`target/release/reprise-gui.exe` 24 MB、`reprise-gui` 依赖树 458 crate、GUI 18,435 行；`gpui =0.3.0` 与本工程**完全一致**。
+
+## 1. 组件清单（最终）
+
+### 首批引入
+
+| 组件 | 用途 |
+| --- | --- |
+| `Theme` | 替换 `theme.rs` 的多套主题实现框架，注入我们自己的配色（见 §2） |
+| `Button` | 通用按钮；简单提示用其自带 `.tooltip()` |
+| `Checkbox` | 多项选择 |
+| `Input` | 文本输入（搜索、路径、曲线文本等） |
+| `NumberInput` | 数值输入（EQ 频率 / Q / 增益、淡入淡出时长） |
+| `Select` | 下拉选择（Crossfeed 预设、淡入淡出曲线、音质链等） |
+| `Accordion` | 「音效增强」页各分项折叠卡片 |
+| `Tooltip` | 复杂悬浮说明（不需要时优先用 `Button::tooltip`） |
+
+### 非 HiFi 新页补充（相对初版清单增补）
+
+| 组件 | 用途 |
+| --- | --- |
+| `Switch` | 总开关与分项开关（比 Checkbox 更贴合「启用/旁路」语义） |
+| `Slider` | 16 段 EQ 增益/频率/Q、淡入淡出时长 |
+| `Tabs` | 图形 EQ / 参数 EQ 双视图切换、设置页分组 |
+| `Chart`（LineChart） | EQ 频响曲线（UI 图表，非音频可视化，不违反「不做可视化」约束） |
+| `GroupBox` / `Form` | 设置卡片与参数表单 |
+| `Dialog` / `Popover` | 曲线导入/导出、设置确认（替换或复用现有弹窗骨架） |
+| `Label` | 表单无障碍名称 |
+
+### 明确不做 / 后置
+
+- **不引 `OtpInput`**：面向短信/验证器 6 位验证码，GUI 无此场景；`reprise-auth` 的 OTP 是 FairPlay 内部算法派生。
+- **Sidebar 后置（第二批）**：其折叠/嵌套菜单/键盘导航更好，但我们侧栏底部耦合了播放监控、下载进度与更新提示，刚验收完，不和主题迁移一次做完。
+- **Toolbar 改用途**：它是透明水平**命令容器**（强制 `ghost + compact` 按钮），不适合承载左下角多行状态监控；监控卡片保持现有 div/GroupBox，Toolbar 可用于播放控制条的命令区（播放/暂停/上下曲/队列）。
+- **状态显示不动**：播放栏与侧栏的 bit-perfect / Processing 徽标与信息内容按已定口径保持不变（见 `DSP_EQ_RESEARCH.md` 与 `TODO.md`）。
+
+## 2. 主题策略：只保留我们自己的配色
+
+gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、Gruvbox、One 等）与我们 `theme.rs` 现有配色族**高度重叠**，故：
+
+- **不移植、不加载内置主题文件**，也不启用 `ThemeRegistry::watch_dir`（避免 `notify` 后台文件监听）。
+- 保留现有 `Settings.theme`（`light` / `dark` / `system`）与 `theme_family`（`jetbrains`、`jetbrains-islands`、`one`、`ayu`、`tokyo-night`、`catppuccin`、`nord`、`gruvbox`、`nethub`）与 4px `metrics`。
+- 在 `theme.rs` 中建立「`Palette::preset(...)` → gpui-kit 主题 token（`ThemeColor` / `apply_config`）」映射，使 `cx.theme()` 返回我们的配色；各 view 逐步从 `pal.*` 迁到 `cx.theme().*`，先保证组件与现有页面颜色一致。
+
+## 3. 图标策略：沿用 Heroicons
+
+- 现有图标为 Heroicons inline `svg().data()`，无运行时文件依赖；组件库默认 Lucide 图标不引入。
+- gpui-kit 的 `Icon::default().data(bytes)` 可直接把 SVG 字节传给 `Button::icon(...)`、`SidebarMenuItem::icon(...)`、菜单项等，无需注册资源源。
+- 依赖 feature 用 `gpui-pre`（`gpui-kit-assets` 不开 `bundled`，避免拉进 `reqwest`）。沿用 `docs/DESIGN.md` 的 gpui 陷阱：`Svg` 必须设 `.text_color()` 才绘制。
+
+## 4. 依赖与体积估算（实测 + 估算）
+
+| 项 | 数值 / 估算 |
+| --- | --- |
+| 当前 release exe | **24 MB 实测**（`strip="symbols"`、`lto=true`、`codegen-units=1`） |
+| `gpui-component` + `gpui-base` | **134,348 + 167,851 = 302,199 行 Rust**（crate 包 1.37 + 1.65 MB） |
+| 必选依赖约 30 个，其中已在我们树内 | `smol`、`resvg`、`notify`、`jiff`、`windows ^0.62`、`itertools`、`regex`、`anyhow`、`serde` 等 |
+| 真正新增约 12 个 | gpui-base / component / assets / macros / pre-macros / sum_tree，`enum-iterator`、`lsp-types`、`markdown`、`ropey`、`rust-i18n`、`similar`；tree-sitter / syntect / cpal 默认关闭 |
+| 部分引入后的体积 | 估算 **+3–8 MB**（约 27–32 MB）；完全引入约 +6–16 MB |
+| 运行时 | 无新异步运行时、无新后台线程；音频线程/GPUI 之外零影响；渲染元素增加带来每次重绘数 ms 级开销与约 +10–30 MB 常驻内存（估） |
+| 编译 | 首次 release 编译明显变长，增量不变 |
+
+## 5. 实施顺序与验收（每步单独 commit）
+
+1. **Theme + 入口隔离验证**：先在独立分支/临时 crate 验证 `gpui-component` 默认 feature 在 `stable-x86_64-pc-windows-gnu` + `GPUI_FXC_PATH` 下编译链接；再接入 `init(cx)` / `Root` 与配色映射。验收：`cargo test -p reprise-gui` 25 项通过、现有主题族对比截图一致、GUI 启动无 panic、空闲无新增后台线程。
+2. **基础控件设置页试点**：Button / Checkbox / Input / NumberInput / Select / Tooltip + Heroicons SVG 接入，仅替换设置页手写控件。验收：现有设置项与持久化往返测试不变，播放栏与侧栏状态显示零变化。
+3. **新「音效增强」页**：用 Accordion / Switch / Slider / Tabs / Chart / GroupBox / Dialog 搭建页面骨架与总开关/分项开关（默认全关、持久化），随后按 `DSP_EQ_RESEARCH.md` 接入 Fade / 16 段 EQ / Crossfeed 引擎。验收见 `TODO.md` 非 HiFi 增强项。
+4. **Sidebar / Toolbar 按效果再定**：Sidebar 第二批；Toolbar 若采用仅用于播放控制命令区，不动左下角监控卡片。
+
+## 6. 风险与注意
+
+- `Select` / `Tooltip` / `Dialog` / `Popover` 的浮层依赖 `Root` 包装与 `init(cx)` 初始化，需先确认与现有 `main.rs` 入口的兼容。
+- 组件库主题颜色来自 `cx.theme()`；映射不完整会导致个别组件配色与我们的页面不一致，需在亮/暗与全部 `theme_family` 下目检。
+- 图标尺寸档位（xsmall 12 / small 14 / medium 16 / large 24 px）与现有 Heroicons 尺寸对齐；组件 `Icon::data` 会复制 SVG 字节，注意传入的是静态内联数据。
