@@ -18,7 +18,7 @@ use reprise_runtime::player::{
     list_endpoints, open_asio_control_panel,
 };
 
-use gpui_component::{Disableable as _, Selectable as _, button::Button};
+use gpui_component::{toolbar::Toolbar, Disableable as _, button::{Button, ButtonVariants as _}};
 use crate::{RepriseApp, kit, settings::CONFIG_PATH, widgets};
 
 type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
@@ -519,18 +519,23 @@ impl RepriseApp {
 
         let fs_ctrl = |id: (&'static str, u32),
                        name: &'static str,
+                       size: f32,
                        tooltip: &'static str| {
             Button::new(id)
-                .icon(kit::heroicon(name))
+                .icon(kit::heroicon_size(name, size))
                 .tooltip(tooltip)
+                .ghost()
+                .compact()
+                .px(px(0.0))
                 .size(px(36.0))
-                .rounded_lg()
+                .flex_shrink_0()
                 .text_color(rgb(pal.fg))
                 .hover(|s| s.opacity(0.7))
         };
         let minimize = fs_ctrl(
             ("fullscreen-minimize", 0u32),
             "window-minimize",
+            16.0,
             self.t("minimize"),
         )
         .on_click(|_, window, _| window.minimize_window());
@@ -542,11 +547,12 @@ impl RepriseApp {
             } else {
                 "window-maximize"
             },
+            16.0,
             self.t("maximize"),
         )
         .window_control_area(WindowControlArea::Max);
         let entity = cx.entity();
-        let close = fs_ctrl(("fullscreen-close", 0u32), "x-mark", self.t("close"))
+        let close = fs_ctrl(("fullscreen-close", 0u32), "x-mark", 18.0, self.t("close"))
             .on_click(move |_, window, cx| {
                 entity.update(cx, |this, cx| this.close_fullscreen_player(window, cx));
             });
@@ -564,16 +570,17 @@ impl RepriseApp {
                               icon_name: &'static str,
                               tooltip: String,
                               size: f32,
-                              _icon_size: f32,
+                              icon_size: f32,
                               disabled: bool,
                               cx: &mut Context<Self>,
                               handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let fg = if disabled { 0xffffff66 } else { 0xffffffff };
             let entity = cx.entity();
             Button::new(id)
-                .icon(kit::heroicon(icon_name))
+                .icon(kit::heroicon_size(icon_name, icon_size))
                 .tooltip(tooltip)
                 .disabled(disabled)
+                .ghost()
                 .size(px(size))
                 .rounded_full()
                 .border_1()
@@ -1531,12 +1538,12 @@ impl RepriseApp {
             )
         });
         let (shuffle_button, repeat_button) = self.playback_mode_buttons(false, 1.0, cx);
-        let transport = div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .child(shuffle_button)
-            .child(player_icon_button(
+        let transport = Toolbar::new("player-transport")
+            .min_h(px(0.0))
+            .p(px(0.0))
+            .gap(px(0.0))
+            .content(shuffle_button)
+            .content(player_icon_button(
                 "player-prev",
                 "player-previous",
                 self.t("player_previous"),
@@ -1550,7 +1557,7 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(player_icon_button(
+            .content(player_icon_button(
                 "player-toggle",
                 if busy { "player-pause" } else { "player-play" },
                 self.t(if busy {
@@ -1572,7 +1579,7 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(player_icon_button(
+            .content(player_icon_button(
                 "player-next",
                 "player-next",
                 self.t("player_next"),
@@ -1586,7 +1593,7 @@ impl RepriseApp {
                     cx.notify();
                 },
             ))
-            .child(repeat_button);
+            .content(repeat_button);
         let volume = player_slider(
             "player-volume-slider",
             f32::from(self.settings.playback_volume) / 100.0,
@@ -2604,7 +2611,7 @@ fn player_icon_button(
     id: &'static str,
     glyph: &'static str,
     label: &str,
-    _size: f32,
+    size: f32,
     active: bool,
     disabled: bool,
     palette: crate::Palette,
@@ -2619,15 +2626,17 @@ fn player_icon_button(
         palette.fg
     };
     let entity = cx.entity();
-    div().id((id, 0u32)).child(
+    div().id((id, 0u32)).flex_shrink_0().child(
         Button::new(id)
-            .icon(kit::heroicon(glyph))
+            .icon(kit::heroicon_size(glyph, size))
             .tooltip(label.to_owned())
             .disabled(disabled)
-            .selected(active)
+            .ghost()
+            .compact()
+            .px(px(0.0))
             .w(px(26.0))
             .h(px(30.0))
-            .rounded_sm()
+            .flex_shrink_0()
             .text_color(rgb(color))
             .hover(move |style| style.bg(rgb(palette.card_hover)))
             .on_click(move |_, window, cx| {

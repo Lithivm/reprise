@@ -48,7 +48,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use i18n::Lang;
-use gpui_component::input::InputEvent;
+use gpui_component::{input::InputEvent, sidebar::{Sidebar, SidebarCollapsible}};
 use crate::kit::TextInput;
 use settings::{CONFIG_PATH, Settings};
 
@@ -2131,94 +2131,58 @@ impl Render for RepriseApp {
         }
 
         let pal = self.pal();
-        let mut tab_bar = div()
+        let header = div()
             .flex()
-            .flex_col()
-            .w(px(184.0))
-            .flex_shrink_0()
-            .h_full()
-            .px(px(14.0))
-            .pb(px(20.0))
-            .gap_1()
-            .bg(rgb(pal.sidebar))
-            .border_r_1()
-            .border_color(rgb(pal.border))
+            .items_center()
+            .pl(px(12.0))
+            .gap_2()
+            .h(px(TITLEBAR_HEIGHT - 12.0))
+            .window_control_area(WindowControlArea::Drag)
+            .child(branding::reprise(38.0))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .px(px(10.0))
-                    .gap_2()
-                    .h(px(TITLEBAR_HEIGHT))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(branding::reprise(38.0))
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Reprise"),
-                    ),
+                    .text_size(px(20.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child("Reprise"),
             );
         let active_jobs = self
             .queue
             .iter()
             .filter(|item| item.status == ItemStatus::Running)
             .count();
-        for (t, label, icon) in TABS {
-            let active = t == self.tab;
-            let fg = if active { pal.accent_text } else { pal.fg };
-            let item = div()
-                .id(("nav", t as usize))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px(px(10.0))
-                .h(px(42.0))
-                .rounded_lg()
-                .cursor_pointer()
-                .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
-                .text_color(rgb(fg))
-                .hover(move |s| {
-                    s.bg(rgb(if active {
-                        pal.accent_soft
-                    } else {
-                        pal.card_hover
-                    }))
-                })
-                .child(crate::icons::icon(icon, fg, 19.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(self.t(label)),
-                )
-                .when(t == Tab::Queue && active_jobs > 0, |el| {
-                    el.child(widgets::badge(
-                        pal.card,
-                        pal.accent_text,
-                        active_jobs.to_string(),
-                    ))
-                });
-            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
-                if t == Tab::Library && this.tab == Tab::Library {
-                    this.library_close_album();
-                }
-                this.select_tab(t, cx);
-            }));
-        }
-        tab_bar = tab_bar.child(div().flex_1());
+        let entity = cx.entity();
+        let items: Vec<kit::NavSidebarItem> = TABS
+            .iter()
+            .map(|&(t, label, icon)| kit::NavSidebarItem {
+                app: entity.clone(),
+                pal,
+                tab: t,
+                label: self.t(label).into(),
+                icon,
+                active: t == self.tab,
+                badge: (t == Tab::Queue && active_jobs > 0).then(|| active_jobs.to_string()),
+            })
+            .collect();
+        let mut footer = div().flex_col().gap_1().pb(px(8.0)).px(px(2.0));
         if let Some(row) = self.view_sidebar_update(pal, cx) {
-            tab_bar = tab_bar.child(row);
+            footer = footer.child(row);
         }
         if let Some(bar) = self.view_sidebar_progress(pal) {
-            tab_bar = tab_bar.child(bar);
+            footer = footer.child(bar);
         }
         #[cfg(windows)]
         {
-            tab_bar = tab_bar.child(div().pt(px(12.0)).child(self.view_sidebar_monitor(pal)));
+            footer = footer.child(div().pt(px(12.0)).child(self.view_sidebar_monitor(pal)));
         }
+        let tab_bar = Sidebar::new("reprise-sidebar")
+            .collapsible(SidebarCollapsible::None)
+            .w(px(184.0))
+            .bg(rgb(pal.sidebar))
+            .border_r_1()
+            .border_color(rgb(pal.border))
+            .header(header)
+            .children(items)
+            .footer(footer);
 
         let content = match self.tab {
             Tab::Library => {

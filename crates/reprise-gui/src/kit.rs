@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement, Render,
-    SharedString, Styled, Subscription, Window, px, rgb,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
 use gpui_component::{
-    Disableable as _, Icon,
+    Collapsible, Disableable as _, Icon, Sizable as _, Size,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
+    sidebar::SidebarItem,
     switch::Switch,
     theme::{Theme, ThemeConfig},
 };
@@ -85,7 +86,7 @@ pub fn theme_config(pal: &Palette) -> ThemeConfig {
         ("sidebar.primary.foreground", accent_fg.clone()),
         ("danger.background", danger_bg),
         ("danger.foreground", danger),
-        ("switch.background", focus.clone()),
+        ("switch.background", border.clone()),
         ("switch.thumb.background", accent_fg),
         ("slider.background", border.clone()),
         ("slider.thumb.background", focus.clone()),
@@ -120,6 +121,11 @@ pub fn theme_config(pal: &Palette) -> ThemeConfig {
 /// 用现有 Heroicons 内联 SVG 字节构造 gpui-kit 图标。
 pub fn heroicon(name: &str) -> Icon {
     Icon::empty().data(icons::icon_doc(name).as_bytes())
+}
+
+/// 指定像素尺寸的 Heroicons 图标（用于保持原有图标视觉大小）。
+pub fn heroicon_size(name: &str, size: f32) -> Icon {
+    heroicon(name).with_size(Size::Size(px(size)))
 }
 
 /// 图标动作按钮（设置页试点）：Heroicons + 组件库 tooltip，点击走 RepriseApp entity。
@@ -253,6 +259,83 @@ impl Focusable for TextInput {
     }
 }
 
+/// 侧栏导航条目：接入 gpui-kit Sidebar 的列表键盘导航，视觉沿用现有 Heroicons 条目。
+#[derive(Clone)]
+pub struct NavSidebarItem {
+    pub app: Entity<RepriseApp>,
+    pub pal: Palette,
+    pub tab: crate::Tab,
+    pub label: SharedString,
+    pub icon: &'static str,
+    pub active: bool,
+    pub badge: Option<String>,
+}
+
+impl Collapsible for NavSidebarItem {
+    fn is_collapsed(&self) -> bool {
+        false
+    }
+
+    fn collapsed(self, _: bool) -> Self {
+        self
+    }
+}
+
+impl SidebarItem for NavSidebarItem {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> impl IntoElement {
+        let pal = self.pal;
+        let fg = if self.active { pal.accent_text } else { pal.fg };
+        let app = self.app.clone();
+        let tab = self.tab;
+        let mut row = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .pl(px(12.0))
+            .pr(px(12.0))
+            .h(px(42.0))
+            .rounded_lg()
+            .cursor_pointer()
+            .bg(rgb(if self.active { pal.accent_soft } else { pal.sidebar }))
+            .text_color(rgb(fg))
+            .hover(move |s| {
+                s.bg(rgb(if self.active {
+                    pal.accent_soft
+                } else {
+                    pal.card_hover
+                }))
+            })
+            .child(icons::icon(self.icon, fg, 19.0))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(18.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.label),
+            );
+        if let Some(badge) = self.badge {
+            row = row.child(crate::widgets::badge(pal.card, pal.accent_text, badge));
+        }
+        row.on_mouse_down(gpui::MouseButton::Left, move |_, _window, cx| {
+            app.update(cx, |this, cx| {
+                if tab == crate::Tab::Library && this.tab == crate::Tab::Library {
+                    this.library_close_album();
+                }
+                this.select_tab(tab, cx);
+                cx.notify();
+            });
+            cx.stop_propagation();
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +356,20 @@ mod tests {
     fn theme_config_light_mode() {
         let pal = Palette::preset("nethub", "light", WindowAppearance::Light);
         assert!(!theme_config(&pal).mode.is_dark());
+    }
+
+    #[test]
+    fn switch_off_track_is_neutral_and_distinct_from_on_track() {
+        for mode in ["dark", "light"] {
+            let pal = Palette::preset("nethub", mode, if mode == "dark" {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            });
+            let colors = serde_json::to_value(theme_config(&pal).colors).unwrap();
+            assert_eq!(colors["switch.background"], hex(pal.border));
+            assert_eq!(colors["primary.background"], hex(pal.focus_accent()));
+            assert_ne!(colors["switch.background"], colors["primary.background"]);
+        }
     }
 }

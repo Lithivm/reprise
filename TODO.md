@@ -43,7 +43,8 @@
 - [x] **2C 结构骨架**：`widgets::panel` 改为 `GroupBox`、设置页 `settings_group` 用 `GroupBox::fill().title().footer()`；`modal_*` 因声明式状态机与 gpui-kit 命令式 `Dialog` 不兼容而保留自绘，`page()`/`page_header()`/`Sidebar`/`Toolbar` 后置（见 `docs/GUI_KIT_PLAN.md`）。
 - [x] **2A 基础控件全量替换**：`widgets::text_button` / `icon_button` / `chip` / `checkbox` 与全屏及播放栏图标按钮全量切到 gpui-kit `Button` / `Checkbox` + Heroicons + `.tooltip()`，删除自绘 `TooltipView` / `attach_tooltip` 与 `metrics::SM`。
 - [x] **2B 输入与下拉替换**：自绘 `search_input.rs`（含 `bind_keys`）删除，统一为 `kit::TextInput`（gpui-kit `InputState` + `Input`，保留 IME/掩码/焦点 API，搜索框 Enter 改由 `InputEvent::PressEnter` 触发）；下拉触发器切到 `Button.dropdown_caret(true)`，锚定弹出层保留以维持动态选项与模态焦点/ESC。`OtpInput` 已评估：Apple 2FA 异步回调中需要在无 `Window` 时清空输入，且现有掩码 Input 已满足 6 位数字校验，暂不引入。
-- [ ] **视觉总验收（用户执行）**：上述 1/2/2C/2A/2B 均已通过 `cargo test -p reprise-gui` 27 passed 与 `cargo check --workspace` 0 警告，待用户一并目检主题族切换、控件观感、下拉/tooltip 层级、模态焦点/ESC、播放栏与侧栏状态显示零变化。
+- [x] **Sidebar / Toolbar 第二批**：左侧栏改为 gpui-kit `Sidebar` + `kit::NavSidebarItem`（保留 Heroicons 条目和左下播放监控/下载进度/更新提示），顶部播放栏传输区改为 `Toolbar`（零内边距保持原几何）。
+- [ ] **视觉总验收（用户执行）**：上述 1/2/2C/2A/2B/Sidebar/Toolbar 均已通过 `cargo test -p reprise-gui` 28 passed 与 `cargo check --workspace` 0 警告（含开关两态单测），待用户一并目检主题族切换、覆盖已有文件开关两态、控件观感、下拉/tooltip 层级、模态焦点/ESC、播放栏与侧栏状态显示零变化。
 
 ## 本地资料库
 
