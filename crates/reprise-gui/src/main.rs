@@ -14,6 +14,7 @@ mod branding;
 mod feedback;
 mod i18n;
 mod icons;
+mod kit;
 mod search_input;
 mod settings;
 mod theme;
@@ -563,12 +564,14 @@ impl RepriseApp {
         app.library_reload(cx);
         app.library_sync_watcher(cx);
         app.library_start_scan(cx);
+        kit::sync_theme(cx, app.pal());
         app
     }
 
     /// 主题/语言变化后刷新全部输入框样式与占位文案（密码框掩码）。
     pub fn refresh_input_styles(&mut self, cx: &mut Context<Self>) {
         let pal = self.pal();
+        kit::sync_theme(cx, pal);
         let normal = pal.input_style(false);
         let masked = pal.input_style(true);
         let placeholder = self.t("search_ph").to_owned();
@@ -2314,6 +2317,7 @@ const UI_FONT_FALLBACKS: &[&str] = &["Microsoft YaHei UI", "Microsoft YaHei"];
 
 fn main() {
     application().run(|cx: &mut App| {
+        kit::init(cx);
         let fonts = [
             include_bytes!("../../../assets/fonts/Inter-Regular.ttf").as_slice(),
             include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf").as_slice(),
@@ -2339,7 +2343,10 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| RepriseApp::new(window, cx)),
+            |window, cx| {
+                let app = cx.new(|cx| RepriseApp::new(window, cx));
+                cx.new(|cx| gpui_component::Root::new(gpui::AnyView::from(app), window, cx))
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);

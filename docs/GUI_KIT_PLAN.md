@@ -33,7 +33,7 @@
 
 ### 明确不做 / 后置
 
-- **不引 `OtpInput`**：面向短信/验证器 6 位验证码，GUI 无此场景；`reprise-auth` 的 OTP 是 FairPlay 内部算法派生。
+- **不引 `OtpInput`（首批）**：GUI 的 `apple_2fa` 弹窗有 Apple ID 2FA 验证码输入场景，后续可评估用 `OtpInput` 替换现有手写输入，首批不涉及。
 - **Sidebar 后置（第二批）**：其折叠/嵌套菜单/键盘导航更好，但我们侧栏底部耦合了播放监控、下载进度与更新提示，刚验收完，不和主题迁移一次做完。
 - **Toolbar 改用途**：它是透明水平**命令容器**（强制 `ghost + compact` 按钮），不适合承载左下角多行状态监控；监控卡片保持现有 div/GroupBox，Toolbar 可用于播放控制条的命令区（播放/暂停/上下曲/队列）。
 - **状态显示不动**：播放栏与侧栏的 bit-perfect / Processing 徽标与信息内容按已定口径保持不变（见 `DSP_EQ_RESEARCH.md` 与 `TODO.md`）。
@@ -74,6 +74,12 @@ gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、G
 ## 5. 实施顺序与验收（每步单独 commit；每批改动完成后统一一次编译检查）
 
 > 本机 CPU 弱、`lto=true` 链接慢：同一批内的主题映射、控件替换与单测一次性写完，再统一跑一次 `cargo check/test`，不逐个小改反复编译。
+
+### 已完成（2026-12-29，批次 1）
+
+- `crates/reprise-gui/src/kit.rs`：gpui-kit `init` 与 `Theme` 映射（51 个 color token，来自我们自己的 `Palette`，不加载内置主题文件）、Heroicons 内联 SVG 字节适配（`icons::icon_doc`）、`icon_button`/`switch` 试点控件。
+- `main.rs`：`kit::init(cx)`、`gpui_component::Root` 包裹窗口视图、`kit::sync_theme` 在 `RepriseApp::new` 与 `refresh_input_styles` 同步；设置页两个图标按钮与 5 个 toggle 已切到试点控件。
+- 验证：`cargo test -p reprise-gui` 27 passed（含 2 项主题映射单测）；`cargo check --workspace` 0 警告。待 GUI 启动做视觉目检与主题族切换核对。
 
 1. **Theme + 入口隔离验证**：先在独立分支/临时 crate 验证 `gpui-component` 默认 feature 在 `stable-x86_64-pc-windows-gnu` + `GPUI_FXC_PATH` 下编译链接；再接入 `init(cx)` / `Root` 与配色映射。验收：`cargo test -p reprise-gui` 25 项通过、现有主题族对比截图一致、GUI 启动无 panic、空闲无新增后台线程。
 2. **基础控件设置页试点**：Button / Checkbox / Input / NumberInput / Select / Tooltip + Heroicons SVG 接入，仅替换设置页手写控件。验收：现有设置项与持久化往返测试不变，播放栏与侧栏状态显示零变化。

@@ -7,6 +7,7 @@ use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, div
 
 use crate::RepriseApp;
 use crate::i18n::{Lang, quality_label};
+use crate::kit;
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
 use crate::view_download::sources_capsules;
 use crate::widgets::{self, ChainEdit};
@@ -107,7 +108,7 @@ impl RepriseApp {
                     .child(self.t("out_dir")),
             )
             .child(div().flex_1().min_w_0().child(self.edit_out.clone()))
-            .child(widgets::icon_button(
+            .child(kit::icon_button(
                 "settings-out-browse",
                 "folder-open",
                 self.t("browse"),
@@ -117,7 +118,7 @@ impl RepriseApp {
                 cx,
                 |this, _, cx| this.pick_out_dir(cx),
             ))
-            .child(widgets::icon_button(
+            .child(kit::icon_button(
                 "settings-out-open",
                 "arrow-right-on-rectangle",
                 self.t("open_dir"),
@@ -473,13 +474,11 @@ impl RepriseApp {
         which: usize,
         label: &str,
         on: bool,
-    ) -> gpui::Stateful<gpui::Div> {
-        let pal = self.pal();
-        widgets::chip(
+    ) -> gpui_component::switch::Switch {
+        kit::switch(
             ("settings-toggle", which),
             label.to_owned(),
             on,
-            pal,
             cx,
             move |this, _, cx| {
                 match which {

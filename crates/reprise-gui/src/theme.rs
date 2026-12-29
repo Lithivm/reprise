@@ -208,6 +208,11 @@ impl Palette {
         }
     }
 
+    /// 明暗判定：供 gpui-kit 主题切换 `ThemeMode` 使用。
+    pub fn is_dark(&self) -> bool {
+        contrast_ratio(self.bg, 0xffffff) > contrast_ratio(self.bg, 0x000000)
+    }
+
     /// 控件边界色：把装饰性的 `border` 调到对 card/bg/sidebar 均 ≥3:1（WCAG 1.4.11）。
     pub fn control_border(&self) -> u32 {
         ensure_contrast(
@@ -496,5 +501,7 @@ mod tests {
             Palette::preset("ayu", "mirage", WindowAppearance::Dark).bg,
             Palette::preset("ayu", "dark", WindowAppearance::Dark).bg
         );
+        assert!(Palette::for_theme("dark").is_dark());
+        assert!(!Palette::for_theme("light").is_dark());
     }
 }
