@@ -91,7 +91,6 @@ pub struct PlayerUi {
     queue_scroll: ScrollHandle,
     queue_scroll_selected: Option<usize>,
     last_audible_volume: Option<u8>,
-    volume_drag_start: Option<u8>,
     progress_drag: Option<f32>,
     /// seek 期间播放线程会重建输出，保留上次有效输出快照避免监控数据闪空。
     last_output: Option<OutputPath>,
@@ -679,26 +678,11 @@ impl RepriseApp {
             .or_else(|| self.player.last_output.as_ref().map(|output| output.source.signal.rate))
             .unwrap_or(44_100)
             .max(1);
-        let progress_bar = fullscreen_progress_slider(
-            shown_progress,
-            duration,
-            ui,
-            cx,
-            |this, fraction| {
-                this.player.fs_progress_drag = Some(fraction);
-            },
-            move |this, fraction| {
-                if let Some(duration) = duration {
-                    let generation = this.player.player.snapshot().generation;
-                    this.player
-                        .player
-                        .seek((duration as f64 * f64::from(fraction)).round() as u64);
-                    if this.player.player.busy() {
-                        this.player.fs_seek_preview = Some((generation, duration, rate, fraction));
-                    }
-                }
-            },
-        );
+        let progress_bar = kit_slider(cx, window, "fullscreen-progress", shown_progress)
+            .disabled(duration.is_none())
+            .h(px(24.0 * ui))
+            .bg(rgb(0xffffffee))
+            .text_color(rgb(0xffffffee));
         let target_position_ms = snapshot.position as f64 * 1000.0 / f64::from(rate);
         let smooth_now = Instant::now();
         if self.player.fs_smooth_gen != snapshot.generation {
@@ -1374,7 +1358,7 @@ impl RepriseApp {
         (snapshot, error, visible)
     }
 
-    pub fn view_player(&self, cx: &mut Context<Self>) -> Div {
+    pub fn view_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = self.pal();
         let player = &self.player.player;
         let snapshot = player.snapshot();
@@ -1397,21 +1381,11 @@ impl RepriseApp {
                 (snapshot.position as f32 / duration as f32).min(1.0)
             })
         });
-        let track_bar = player_slider(
-            "player-progress",
-            progress,
-            false,
-            seekable.is_some(),
-            palette,
-            cx,
-            move |this, fraction| {
-                if let Some(duration) = seekable {
-                    this.player
-                        .player
-                        .seek((duration as f64 * f64::from(fraction)).round() as u64);
-                }
-            },
-        )
+        let track_bar = kit_slider(cx, window, "player-progress", progress)
+            .disabled(seekable.is_none())
+            .h(px(7.0))
+            .bg(rgb(palette.muted))
+            .text_color(rgb(palette.card_hover))
         .absolute()
         .bottom_0()
         .left_0()
@@ -1594,18 +1568,16 @@ impl RepriseApp {
                 },
             ))
             .content(repeat_button);
-        let volume = player_slider(
+        let volume = kit_slider(
+            cx,
+            window,
             "player-volume-slider",
             f32::from(self.settings.playback_volume) / 100.0,
-            true,
-            true,
-            palette,
-            cx,
-            |this, fraction| {
-                this.set_playback_volume((fraction * 100.0).round() as u8);
-            },
         )
-        .w(px(65.0));
+        .h(px(24.0))
+            .w(px(65.0))
+            .bg(rgb(palette.muted))
+            .text_color(rgb(palette.card_hover));
         let drag_space = || {
             div()
                 .w(px(8.0))
@@ -1990,7 +1962,7 @@ impl RepriseApp {
         self.player.player.select(index);
     }
 
-    pub fn view_playback_settings(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn view_playback_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = self.pal();
         let selected_id = &self.settings.playback_endpoint_id;
         let label = |mode: OutputPreference, name: &str| {
@@ -2062,6 +2034,7 @@ impl RepriseApp {
             panel = panel.child(div().text_sm().text_color(rgb(palette.muted)).child(status));
         }
         panel = panel.child(widgets::dropdown_owned(
+                window,
                 cx,
                 palette,
                 "playback-output",
@@ -3178,112 +3151,79 @@ fn lyrics_canvas(
     .inset_0()
 }
 
-fn fullscreen_progress_slider(
-    fraction: f32,
-    seekable: Option<u64>,
-    scale: f32,
+fn kit_slider(
     cx: &mut Context<RepriseApp>,
-    preview: impl Fn(&mut RepriseApp, f32) + 'static,
-    commit: impl Fn(&mut RepriseApp, f32) + 'static,
-) -> Stateful<Div> {
-    let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-    let measure = bounds.clone();
-    let enabled = seekable.is_some();
-    let preview = std::rc::Rc::new(preview);
-    let commit = std::rc::Rc::new(commit);
-    let fraction_at = |track: Bounds<Pixels>, x: Pixels| {
-        let width = f32::from(track.size.width);
-        if width > 0.0 {
-            (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0)
-        } else {
-            0.0
+    window: &mut Window,
+    id: &'static str,
+    value: f32,
+) -> gpui_component::slider::Slider {
+    let app = cx.entity();
+    app.update(cx, |this, cx| this.kit_slider(id, value, apply_slider_event, window, cx))
+}
+
+/// gpui-kit Slider 事件统一回写：进度预览/释放后 seek、音量即时生效。
+pub fn apply_slider_event(
+    this: &mut RepriseApp,
+    cx: &mut Context<RepriseApp>,
+    id: &str,
+    value: f32,
+    released: bool,
+) {
+    let value = value.clamp(0.0, 1.0);
+    match id {
+        "player-progress" => {
+            if released {
+                this.player.progress_drag = None;
+                let snapshot = this.player.player.snapshot();
+                if let Some(duration) = snapshot.duration.filter(|d| *d > 0) {
+                    this.player
+                        .player
+                        .seek((duration as f64 * f64::from(value)).round() as u64);
+                }
+            } else {
+                this.player.progress_drag = Some(value);
+            }
+            cx.notify();
         }
-    };
-    let move_listener = {
-        let preview = preview.clone();
-        let bounds = bounds.clone();
-        cx.listener(move |this: &mut RepriseApp, event: &MouseMoveEvent, window, cx| {
-            if this.player.fs_progress_drag.is_some() {
-                if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
-                    let fraction = fraction_at(bounds.get(), event.position.x);
-                    preview(this, fraction);
-                } else {
-                    this.player.fs_progress_drag = None;
-                }
-                cx.notify();
+        "player-volume-slider" => {
+            this.set_playback_volume((value * 100.0).round() as u8);
+            if released {
+                this.save_playback_settings();
             }
-        })
-    };
-    let up_listener = {
-        let commit = commit.clone();
-        cx.listener(move |this: &mut RepriseApp, event: &MouseUpEvent, _, cx| {
-            if event.button == MouseButton::Left {
-                if let Some(fraction) = this.player.fs_progress_drag.take() {
-                    commit(this, fraction);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }
-        })
-    };
-    let measure_bounds = bounds;
-    div()
-        .id("fullscreen-progress")
-        .relative()
-        .w_full()
-        .h(px(20.0 * scale))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .when(enabled, |el| el.cursor_pointer())
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .h(px(4.0 * scale))
-                .rounded_full()
-                .bg(rgba(0xffffff33))
-                .child(
-                    div()
-                        .w(relative(fraction))
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(0xffffffee)),
-                ),
-        )
-        .child(
-            canvas(
-                move |track, _, _| measure_bounds.set(track),
-                move |_, _, window, _| {
-                    if enabled {
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                move_listener(event, window, cx);
-                            }
-                        });
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                up_listener(event, window, cx);
-                            }
-                        });
+            cx.notify();
+        }
+        "fullscreen-progress" => {
+            if released {
+                this.player.fs_progress_drag = None;
+                let snapshot = this.player.player.snapshot();
+                if let Some(duration) = snapshot.duration.filter(|d| *d > 0) {
+                    let rate = snapshot
+                        .output
+                        .as_ref()
+                        .map(|output| output.source.signal.rate)
+                        .or_else(|| {
+                            this.player
+                                .last_output
+                                .as_ref()
+                                .map(|output| output.source.signal.rate)
+                        })
+                        .unwrap_or(44_100)
+                        .max(1);
+                    let generation = snapshot.generation;
+                    this.player
+                        .player
+                        .seek((duration as f64 * f64::from(value)).round() as u64);
+                    if this.player.player.busy() {
+                        this.player.fs_seek_preview = Some((generation, duration, rate, value));
                     }
-                },
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                if seekable.is_some() {
-                    let fraction = fraction_at(measure.get(), event.position.x);
-                    this.player.fs_progress_drag = Some(fraction);
-                    preview(this, fraction);
-                    cx.stop_propagation();
-                    cx.notify();
                 }
-            }),
-        )
+            } else {
+                this.player.fs_progress_drag = Some(value);
+            }
+            cx.notify();
+        }
+        _ => {}
+    }
 }
 
 fn fs_seed_from_key(key: &str) -> u32 {
@@ -3304,141 +3244,6 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 
-fn player_slider(
-    id: &'static str,
-    fraction: f32,
-    thumb: bool,
-    enabled: bool,
-    palette: crate::Palette,
-    cx: &mut Context<RepriseApp>,
-    change: impl Fn(&mut RepriseApp, f32) + 'static,
-) -> Stateful<Div> {
-    let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-    let measure = bounds.clone();
-    let apply = move |this: &mut RepriseApp, track: Bounds<Pixels>, x: Pixels| {
-        let width = f32::from(track.size.width);
-        if width > 0.0 {
-            change(
-                this,
-                (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0),
-            );
-        }
-    };
-    let apply = std::rc::Rc::new(apply);
-    let fraction_at = |track: Bounds<Pixels>, x: Pixels| -> Option<f32> {
-        let width = f32::from(track.size.width);
-        (width > 0.0).then(|| (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0))
-    };
-    let move_slider = {
-        let apply = apply.clone();
-        cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-            if thumb && this.player.volume_drag_start.is_some() {
-                if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
-                    apply(this, measure.get(), event.position.x);
-                } else {
-                    this.finish_volume_drag();
-                }
-                cx.notify();
-            } else if !thumb && this.player.progress_drag.is_some() {
-                if event.pressed_button == Some(MouseButton::Left) && window.is_window_active() {
-                    this.player.progress_drag = fraction_at(measure.get(), event.position.x);
-                } else {
-                    this.player.progress_drag = None;
-                }
-                cx.notify();
-            }
-        })
-    };
-    let release_slider = {
-        let track = bounds.clone();
-        let apply = apply.clone();
-        cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-            if thumb && this.player.volume_drag_start.is_some() && event.button == MouseButton::Left {
-                apply(this, track.get(), event.position.x);
-                this.finish_volume_drag();
-                cx.stop_propagation();
-                cx.notify();
-            } else if !thumb && this.player.progress_drag.is_some() && event.button == MouseButton::Left {
-                apply(this, track.get(), event.position.x);
-                this.player.progress_drag = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-        })
-    };
-    let measure = bounds.clone();
-    div()
-        .id(id)
-        .relative()
-        .h(px(if thumb { 24.0 } else { 7.0 }))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .when(!thumb, |el| el.items_end())
-        .when(thumb, |el| el.px(px(6.0)).occlude())
-        .when(enabled, |el| el.cursor_pointer())
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .h(px(3.0))
-                .bg(rgb(palette.border))
-                .child(div().w(relative(fraction)).h_full().bg(rgb(palette.muted)))
-                .when(thumb, |el| {
-                    el.rounded_full().child(
-                        div()
-                            .absolute()
-                            .left(relative(fraction))
-                            .top(px(-4.0))
-                            .ml(px(-5.5))
-                            .size(px(11.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(palette.muted))
-                            .bg(rgb(palette.card_hover)),
-                    )
-                })
-                .child(
-                    canvas(
-                        move |bounds, _, _| measure.set(bounds),
-                        move |_, _, window, _| {
-                            window.on_mouse_event(
-                                move |event: &MouseMoveEvent, phase, window, cx| {
-                                    if phase == DispatchPhase::Capture {
-                                        move_slider(event, window, cx);
-                                    }
-                                },
-                            );
-                            window.on_mouse_event(
-                                move |event: &MouseUpEvent, phase, window, cx| {
-                                    if phase == DispatchPhase::Capture {
-                                        release_slider(event, window, cx);
-                                    }
-                                },
-                            );
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                ),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                if enabled {
-                    if thumb {
-                        this.player.volume_drag_start = Some(this.settings.playback_volume);
-                        apply(this, bounds.get(), event.position.x);
-                    } else {
-                        // 进度条拖动期间只预览位置，松手时才 seek（避免每帧重建播放线程）。
-                        this.player.progress_drag = fraction_at(bounds.get(), event.position.x);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }),
-        )
-}
 
 impl RepriseApp {
     fn set_playback_volume(&mut self, volume: u8) {
@@ -3448,15 +3253,5 @@ impl RepriseApp {
         self.settings.playback_volume = volume;
     }
 
-    fn finish_volume_drag(&mut self) {
-        let Some(previous) = self.player.volume_drag_start.take() else {
-            return;
-        };
-        if self.settings.playback_volume == 0 && previous > 0 {
-            self.player.last_audible_volume = Some(previous);
-        }
-        if previous != self.settings.playback_volume {
-            self.save_playback_settings();
-        }
-    }
+
 }

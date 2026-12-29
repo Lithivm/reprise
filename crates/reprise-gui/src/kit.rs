@@ -9,10 +9,13 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
 use gpui_component::{
-    Collapsible, Disableable as _, Icon, Sizable as _, Size,
+    ActiveTheme as _, Collapsible, Disableable as _, Icon, IndexPath, Sizable as _, Size,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
+    searchable_list::{SearchableListItem, SearchableVec},
+    select::{Select, SelectEvent, SelectState},
     sidebar::SidebarItem,
+    slider::{Slider, SliderEvent, SliderState, SliderValue},
     switch::Switch,
     theme::{Theme, ThemeConfig},
 };
@@ -256,6 +259,184 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.state.read(cx).presentation().focus_handle().clone()
+    }
+}
+
+/// 滑块状态宿主：按 id 缓存于 `RepriseApp`，render 时同步外部值，拖动/释放回调给业务层。
+pub struct KitSlider {
+    state: Entity<SliderState>,
+    _sub: Subscription,
+}
+
+impl KitSlider {
+    pub fn new(
+        value: f32,
+        app: Entity<RepriseApp>,
+        id: &'static str,
+        handler: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, f32, bool),
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state =
+            cx.new(|_| SliderState::new().min(0.0).max(1.0).step(0.001).default_value(value));
+        let sub = cx.subscribe(&state, move |_, _, event: &SliderEvent, cx| {
+            let (value, released) = match event {
+                SliderEvent::Change(SliderValue::Single(v)) => (*v, false),
+                SliderEvent::Release(SliderValue::Single(v)) => (*v, true),
+                _ => return,
+            };
+            let app = app.clone();
+            app.update(cx, |this, cx| handler(this, cx, id, value, released));
+        });
+        Self { state, _sub: sub }
+    }
+
+    pub fn sync(&self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.state.read(cx).value().end() - value).abs() > 0.01 {
+            self.state.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+    }
+
+    pub fn element(&self) -> Slider {
+        Slider::new(&self.state).horizontal().tab_stop(false)
+    }
+}
+
+/// 与 gpui-kit `Accordion` 同源的弹性展开进度（0→1），用于面板高度插值与 Heroicons 箭头旋转。
+pub fn spring_progress(
+    id: impl Into<ElementId>,
+    open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    gpui_base::motion::spring(
+        (id.into(), "reprise-reveal"),
+        if open { 1. } else { 0. },
+        cx.theme().motion_tokens().spring_control,
+        window,
+        cx,
+    )
+}
+
+/// 与 gpui-kit `Accordion` 面板一致的 `MotionReveal` 展开容器；收起完成后子内容不挂载。
+pub fn reveal(
+    id: impl Into<ElementId>,
+    open: bool,
+    content: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let id: ElementId = id.into();
+    let progress = spring_progress(id.clone(), open, window, cx);
+    div()
+        .when(progress != 0. || cx.reduce_motion(), |this| {
+            this.child(gpui_base::motion::MotionReveal::new(
+                (id, "reprise-reveal-content"),
+                if open {
+                    progress.max(f32::MIN_POSITIVE)
+                } else {
+                    progress
+                },
+                content.into_any_element(),
+            ))
+        })
+        .into_any_element()
+}
+
+/// 下拉选项：`value` 为持久化 key，`title` 为展示文案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectOption {
+    pub key: String,
+    pub label: String,
+}
+
+impl SearchableListItem for SelectOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone().into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.key
+    }
+}
+
+pub type SelectDelegate = SearchableVec<SelectOption>;
+
+/// gpui-kit `Select` 状态宿主：按 id 缓存于 `RepriseApp`，在 render 时同步动态选项与当前值，
+/// 确认后把 key 回调给业务层（保持原 dropdown 回调签名不变）。
+pub struct KitSelect {
+    state: Entity<SelectState<SelectDelegate>>,
+    options: Vec<SelectOption>,
+    current: String,
+    id: &'static str,
+    _confirm_sub: Subscription,
+}
+
+impl KitSelect {
+    pub fn new(
+        id: &'static str,
+        options: Vec<SelectOption>,
+        current: &str,
+        app: Entity<RepriseApp>,
+        handler: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let selected = options
+            .iter()
+            .position(|opt| opt.key == current)
+            .map(IndexPath::new);
+        let state = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(options.clone()), selected, window, cx)
+        });
+        let confirm_app = app.clone();
+        let confirm_sub = cx.subscribe(&state, move |this, _, event: &SelectEvent<SelectDelegate>, cx| {
+            if let SelectEvent::Confirm(Some(key)) = event {
+                let app = confirm_app.clone();
+                let id = this.id;
+                let key = key.clone();
+                app.update(cx, |this, cx| handler(this, cx, id, &key));
+            }
+        });
+        Self {
+            state,
+            options,
+            current: current.to_owned(),
+            id,
+            _confirm_sub: confirm_sub,
+        }
+    }
+
+    pub fn sync(
+        &mut self,
+        options: Vec<SelectOption>,
+        current: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.options != options {
+            let selected = options
+                .iter()
+                .position(|opt| opt.key == current)
+                .map(IndexPath::new);
+            self.state.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(options.clone()), window, cx);
+                state.set_selected_index(selected, window, cx);
+            });
+            self.options = options;
+            self.current = current.to_owned();
+        } else if self.current != current {
+            let key = current.to_owned();
+            self.state.update(cx, |state, cx| {
+                state.set_selected_value(&key, window, cx);
+            });
+            self.current = key;
+        }
+    }
+
+    pub fn element(&self) -> Select<SelectDelegate> {
+        Select::new(&self.state).id(self.id)
     }
 }
 

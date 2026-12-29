@@ -1,7 +1,7 @@
 # GUI 组件库局部引入计划（gpui-kit）
 
 > 目的：局部引入 `gpui-kit` 1.2.0（Apache-2.0）提升 GUI 视觉与交互质量，并为「非 HiFi 增强」提供现成控件；**不全量替换现有 UI**。
-> 状态：选型已定，尚未进入实施；与 `../TODO.md`、`DSP_EQ_RESEARCH.md` 配套。
+> 状态：现有页面已尽可能替换为 gpui-kit 原版效果（见 §5「现有页面原版化替换」）；新「音效增强」页与 DSP 引擎待实施。与 `../TODO.md`、`DSP_EQ_RESEARCH.md` 配套。
 > 基线：`target/release/reprise-gui.exe` 24 MB、`reprise-gui` 依赖树 458 crate、GUI 18,435 行；`gpui =0.3.0` 与本工程**完全一致**。
 
 ## 1. 组件清单（最终）
@@ -37,8 +37,10 @@
 - **Sidebar 已第二批落地**：`main.rs` 左侧栏改用 gpui-kit `Sidebar`（`collapsible(None)` + `header`/`children`/`footer`），导航项由 `kit::NavSidebarItem` 实现 `SidebarItem` 接入列表键盘导航并保留既有 Heroicons 视觉；更新提示、下载进度与左下播放监控原样放入 `footer`，状态显示零变化。
 - **Toolbar 仅用于命令区**：透明度/内边距由调用方控制，顶部播放栏的传输按钮组使用 `Toolbar`（`.p(0).gap(0)` 保持原有几何）；左下监控卡片保持 div/GroupBox。
 - **弹窗保留自绘骨架（2C 决策）**：gpui-kit `Dialog` 是命令式浮层（`window.open_dialog` + `Root` 的 dialog layer），而本工程 8 类模态是 `render()` 内的声明式状态机（自定义焦点追踪、ESC、异步加载态），改造需重写状态机；故 2C 只换容器，不硬套 `Dialog`。`page()` / `page_header()` 为纯布局容器，gpui-kit 无对应件，保持现状。
-- **Toolbar 改用途（已落地）**：它是透明水平**命令容器**（强制 `ghost + compact` 按钮），不适合承载左下角多行状态监控；监控卡片保持现有 div/GroupBox，Toolbar 仅用于顶部播放栏传输命令区。
 - **状态显示不动**：播放栏与侧栏的 bit-perfect / Processing 徽标与信息内容按已定口径保持不变（见 `DSP_EQ_RESEARCH.md` 与 `TODO.md`）。
+- **原版优先（2026-12-29 用户口径）**：现有页面凡能用 gpui-kit 原版组件/效果替换的，一律直接用原版（含其自带动画、chevron、键盘导航与尺寸），不再「自绘 + 改得像」；仅当结构确实不兼容时才保留自绘并说明理由。
+- **行内展开**：账户卡片（3 处）与下载搜索分组改用 gpui-kit `Accordion` 原版（自带 `MotionReveal` 弹性展开与 chevron 旋转）；队列卡片、资料库曲目详情、MB 候选对比为列表行内展开，无法套 `Accordion` 卡片结构，改用同一套 `gpui_base::motion::{spring, MotionReveal}`（即 `Accordion` 内部同源动画）并沿用 Heroicons 箭头。
+- **弹窗 / OtpInput / NumberInput / Chart**：8 类声明式模态保持自绘骨架（理由见上）；Apple 2FA 异步回调无 `Window` 故仍不引 `OtpInput`；现有页面无数值微调/图表需求，`NumberInput` / `Chart` 留待新「音效增强」页。
 
 ## 2. 主题策略：只保留我们自己的配色
 
@@ -84,6 +86,19 @@ gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、G
 - 2A：`widgets::text_button` / `icon_button` / `chip` / `checkbox` 与 `view_player` 的全屏/播放栏图标按钮全部改为 gpui-kit `Button` / `Checkbox` + Heroicons + `.tooltip()`；自绘 `TooltipView` / `attach_tooltip` 与不再使用的 `metrics::SM` 删除。
 - 2B：删除自绘 `search_input.rs`（含 `bind_keys`），新增 `kit::TextInput` 包装 gpui-kit `InputState` + `Input`（保留 `set_style`/`set_placeholder`/`content`/`set_content`/`is_composing`/`Focusable` API，异步无 `Window` 设置暂存至 `render` 应用，搜索框 Enter 改由 `InputEvent::PressEnter` 触发）；下拉触发器改为 `Button.dropdown_caret(true)`，锚定菜单保留以兼容动态选项与声明式模态焦点/ESC（不强行迁移到需独立 `SelectState` 实体的 `Select`）。
 - 验证：`cargo test -p reprise-gui` 28 passed；`cargo check --workspace` 0 警告。视觉总验收由用户统一执行。
+### 现有页面原版化替换（2026-12-29，批次 3）
+
+按「尽可能用原版效果」复核此前列出的全部组件与现有自绘实现，统一一次 `cargo test -p reprise-gui` 28 passed、`cargo check --workspace` 0 警告：
+
+| 组件 | 现有页面落点 | 说明 |
+| --- | --- | --- |
+| `Select` | 设置页 8 处、下载专辑/歌手弹窗、资料库响度参考、播放设置音质链 | `kit::KitSelect` + `widgets::dropdown(_owned)`，动态选项与状态回写不变，自绘锚定菜单与 `open_drop` 删除 |
+| `Accordion` | 账户页 3 张供应商卡片、下载页搜索结果分组 | 原版 trigger/chevron/弹性展开，`on_toggle_click` 回写登录态与 QR 触发 |
+| `MotionReveal` + `spring` | 队列专辑卡片、资料库曲目详情、MB 候选差异（共 4 处） | `kit::reveal` / `kit::spring_progress` 复用 `Accordion` 同源动画与 `motion_tokens().spring_control`；列表行内结构不套卡片 |
+| `Slider` | 顶部播放进度、音量、全屏进度（共 3 处） | `kit::KitSlider` + `SliderEvent::Change/Release`：拖动预览、释放 seek、音量即时生效并持久化；删除自绘 `canvas` 拖拽滑块与 `volume_drag_start` |
+| `TabBar` | 日志等级过滤、设置页语言切换、响度 x2/x4/x8 倍频采样 | 原版 `pill()` 分段控件，替换自绘 chip 分段 |
+| `Form` / `Field` | 设置页代理输入行 | `h_form().label_width(px(120.0))` + `field().label()` |
+
 - **视觉修复（用户首轮目检反馈）**：`switch.background` 映射从 `focus_accent` 改为 `pal.border`（关闭态灰轨 + 左滑块，开启态蓝轨 + 右滑块，新增单测 `switch_off_track_is_neutral_and_distinct_from_on_track`）；全屏窗口控制与顶部播放栏图标按钮改用 `Button::ghost().compact().px(0)` + `kit::heroicon_size` 去掉 gpui-kit 默认底框/内边距，恢复原有扁平观感与 `player_icon_button` 26px 宽（专辑占位图坐标恢复）。
 
 1. **Theme + 入口隔离验证**：先在独立分支/临时 crate 验证 `gpui-component` 默认 feature 在 `stable-x86_64-pc-windows-gnu` + `GPUI_FXC_PATH` 下编译链接；再接入 `init(cx)` / `Root` 与配色映射。验收：`cargo test -p reprise-gui` 25 项通过、现有主题族对比截图一致、GUI 启动无 panic、空闲无新增后台线程。

@@ -17,23 +17,18 @@ use crate::icons::icon;
 use crate::theme::{Palette, metrics};
 use crate::i18n::{Lang, quality_label};
 
-pub struct Dropdown {
-    id: &'static str,
-    bounds: gpui::Bounds<Pixels>,
-    options: Vec<(String, String)>,
-    current: String,
-    select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
-}
-
+/// 下拉选择（gpui-kit Select + 动态选项同步）；回调签名保持不变。
 pub fn dropdown(
+    window: &mut Window,
     cx: &mut Context<RepriseApp>,
     pal: Palette,
     id: &'static str,
     current: &str,
     options: Vec<(&'static str, String)>,
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
-) -> Button {
+) -> gpui_component::select::Select<kit::SelectDelegate> {
     dropdown_owned(
+        window,
         cx,
         pal,
         id,
@@ -47,25 +42,33 @@ pub fn dropdown(
 }
 
 pub fn dropdown_owned(
+    window: &mut Window,
     cx: &mut Context<RepriseApp>,
     pal: Palette,
     id: &'static str,
     current: &str,
     options: Vec<(String, String)>,
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
-) -> Button {
-    let display = options
-        .iter()
-        .find(|(key, _)| *key == current)
-        .map_or_else(|| current.to_owned(), |(_, label)| label.clone());
-    let current = current.to_owned();
-    let measured = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<Pixels>::default()));
-    let capture = measured.clone();
-    let entity = cx.entity();
-    let trigger = Button::new(id)
-        .label(display)
-        .dropdown_caret(true)
-        .relative()
+) -> gpui_component::select::Select<kit::SelectDelegate> {
+    let opts: Vec<kit::SelectOption> = options
+        .into_iter()
+        .map(|(key, label)| kit::SelectOption { key, label })
+        .collect();
+    let app = cx.entity();
+    let state = app.update(cx, |this, cx| {
+        if let Some(existing) = this.kit_selects.get(id) {
+            return existing.clone();
+        }
+        let created = cx.new(|cx| {
+            kit::KitSelect::new(id, opts.clone(), current, app.clone(), select, window, cx)
+        });
+        this.kit_selects.insert(id, created.clone());
+        created
+    });
+    state.update(cx, |this, cx| this.sync(opts, current, window, cx));
+    state
+        .read(cx)
+        .element()
         .min_w(px(152.0))
         .h(px(34.0))
         .px(px(10.0))
@@ -75,97 +78,6 @@ pub fn dropdown_owned(
         .bg(rgb(pal.card_hover))
         .text_sm()
         .text_color(rgb(pal.fg))
-        .child(
-            gpui::canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
-        )
-        .on_click(move |_, window, cx| {
-            entity.update(cx, |this, cx| {
-                this.open_drop = Some(Dropdown {
-                    id,
-                    bounds: measured.get(),
-                    options: options.clone(),
-                    current: current.clone(),
-                    select,
-                });
-                this.dropdown_focus.focus(window, cx);
-            });
-        });
-    trigger
-}
-
-impl RepriseApp {
-    fn close_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_drop = None;
-        if self.modal.is_some() {
-            self.modal_focus.focus(window, cx);
-        } else {
-            window.blur(cx);
-        }
-    }
-
-    pub fn dropdown_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let menu = self.open_drop.as_ref()?;
-        let pal = self.pal();
-        let (id, select) = (menu.id, menu.select);
-        let rows = menu
-            .options
-            .iter()
-            .enumerate()
-            .map(|(index, (key, label))| {
-                let selected = key == &menu.current;
-                let key = key.clone();
-                let row = div()
-                    .id((id, index))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .h(px(30.0))
-                    .px(px(9.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgb(if selected { pal.accent_soft } else { pal.card }))
-                    .hover(move |style| style.bg(rgb(pal.card_hover)))
-                    .child(label.clone())
-                    .when(selected, |el| {
-                        el.child(icon("check", pal.accent_text, 13.0))
-                    });
-                click(row, cx, move |this, window, cx| {
-                    select(this, cx, id, &key);
-                    this.close_dropdown(window, cx);
-                })
-            });
-        let panel = panel(pal)
-            .min_w(menu.bounds.size.width)
-            .p(px(metrics::XS))
-            .flex()
-            .flex_col()
-            .text_sm()
-            .shadow_lg()
-            .child(scroll(id).max_h(px(220.0)).children(rows));
-        let anchored = gpui::anchored()
-            .attach(menu.bounds, gpui::Anchor::BottomLeft)
-            .offset(gpui::point(px(0.0), px(metrics::XS)))
-            .child(swallow(panel));
-        let layer = div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .track_focus(&self.dropdown_focus)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_dropdown(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(anchored);
-        Some(click(layer, cx, |this, window, cx| {
-            this.close_dropdown(window, cx)
-        }))
-    }
 }
 
 pub fn page() -> Div {

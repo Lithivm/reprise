@@ -1,11 +1,11 @@
 //! 队列页：横向状态卡、进度、失败重试与输出位置。
 
-use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
+use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px, relative, rgb};
 
-use crate::{ItemStatus, RepriseApp, fmt_speed, widgets};
+use crate::{ItemStatus, RepriseApp, fmt_speed, kit, widgets};
 
 impl RepriseApp {
-    pub fn view_queue(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn view_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let mut page = widgets::page().child(widgets::page_header(
             pal,
@@ -50,11 +50,11 @@ impl RepriseApp {
             .flex_col()
             .gap_2()
             .pb(px(8.0))
-            .children((0..self.queue.len()).map(|index| self.render_queue_card(index, cx)));
+            .children((0..self.queue.len()).map(|index| self.render_queue_card(index, window, cx)));
         page.child(widgets::scroll("queue-scroll").child(rows))
     }
 
-    fn render_queue_card(&mut self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn render_queue_card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let url = self.queue[index].cover_url.clone();
         let cover = self.cover_tile(url.as_deref(), 42.0, cx);
@@ -251,7 +251,7 @@ impl RepriseApp {
                     .child(progress)
                     .child(actions),
             )
-            .when(item.album && item.expanded, |panel| {
+            .child(kit::reveal(("queue-card", index), item.album && item.expanded, {
                 let mut rows = div().flex().flex_col().gap_2().text_sm();
                 if item.tracks.is_empty() {
                     rows = rows.child(self.t("queue_no_tracks"));
@@ -303,8 +303,8 @@ impl RepriseApp {
                             ),
                     );
                 }
-                panel.child(rows)
-            })
+                rows
+            }, window, cx))
             ;
         if let Some(text) = error_text {
             let key = format!("queue-error-{index}");

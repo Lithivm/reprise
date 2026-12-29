@@ -16,6 +16,7 @@ use reprise_runtime::library::{
 
 use crate::kit::TextInput;
 use crate::theme::metrics;
+use crate::kit;
 use crate::{RepriseApp, STATE_DIR, widgets};
 
 pub struct LibraryUiState {
@@ -1190,7 +1191,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    pub fn render_loudness_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_loudness_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let pal = self.pal();
         let modal = self.library.loudness_modal.clone()?;
         let scanning = matches!(modal.phase, LoudnessPhase::Scanning { .. });
@@ -1208,6 +1209,7 @@ impl RepriseApp {
                     .map(|(key, label, _)| (*key, (*label).to_owned()))
                     .collect();
                 let reference_drop = widgets::dropdown(
+                    window,
                     cx,
                     pal,
                     "loudness-ref",
@@ -1215,35 +1217,38 @@ impl RepriseApp {
                     options,
                     Self::select_loudness_reference,
                 );
-                let mut oversample_chips = div().flex().items_center().gap_2();
-                for factor in library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES {
-                    let active = modal.oversample == *factor;
-                    let chip = div()
-                        .id(("loudness-oversample", *factor as u32))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px(px(11.0))
-                        .py(px(5.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(if active { pal.ok } else { pal.control_border() }))
-                        .bg(rgb(if active { pal.card_hover } else { pal.card }))
-                        .text_sm()
-                        .text_color(rgb(if active { pal.ok } else { pal.muted }))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(pal.card_hover)))
-                        .child(format!("x{factor}"));
-                    oversample_chips =
-                        oversample_chips.child(widgets::click(chip, cx, move |this, _, cx| {
-                            if let Some(modal) = this.library.loudness_modal.as_mut() {
-                                modal.oversample = *factor;
-                            }
-                            this.settings.replaygain_true_peak_oversample = *factor;
-                            let _ = this.settings.save(Path::new(crate::settings::CONFIG_PATH));
-                            cx.notify();
-                        }));
-                }
+                let oversample_index = library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES
+                    .iter()
+                    .position(|factor| *factor == modal.oversample)
+                    .unwrap_or(0);
+                let app = cx.entity().clone();
+                let oversample_chips =
+                    gpui_component::tab::TabBar::new("loudness-oversample")
+                        .pill()
+                        .selected_index(oversample_index)
+                        .children(
+                            library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES
+                                .iter()
+                                .map(|factor| format!("x{factor}")),
+                        )
+                        .on_click(move |index, _, cx| {
+                            let Some(factor) = library::loudness::TRUE_PEAK_OVERSAMPLE_CHOICES
+                                .get(*index)
+                                .copied()
+                            else {
+                                return;
+                            };
+                            app.update(cx, |this, cx| {
+                                if let Some(modal) = this.library.loudness_modal.as_mut() {
+                                    modal.oversample = factor;
+                                }
+                                this.settings.replaygain_true_peak_oversample = factor;
+                                let _ = this
+                                    .settings
+                                    .save(Path::new(crate::settings::CONFIG_PATH));
+                                cx.notify();
+                            });
+                        });
                 panel_body.push(div().text_sm().text_color(rgb(pal.muted)).child(format!(
                     "{} {}",
                     modal.tracks.len(),
@@ -1746,7 +1751,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    pub fn render_mb_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_mb_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let pal = self.pal();
         let modal = self.library.mb_modal.clone()?;
         let has_selection = modal.selected.iter().any(|s| s.is_some());
@@ -1881,14 +1886,10 @@ impl RepriseApp {
                         .rounded_md()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(pal.card_hover)))
-                        .child(crate::icons::icon(
-                            if expanded {
-                                "chevron-down"
-                            } else {
-                                "chevron-left"
-                            },
-                            pal.muted,
-                            13.0,
+                        .child(crate::icons::icon("chevron-down", pal.muted, 13.0).with_transformation(gpui::Transformation::rotate(gpui::Radians(
+                                kit::spring_progress(format!("mb-candidate-{track_index}-{candidate_index}"), expanded, window, cx)
+                                    * std::f32::consts::FRAC_PI_2,
+                            )),
                         )),
                     cx,
                     move |this, _, cx| {
@@ -1935,7 +1936,7 @@ impl RepriseApp {
                     }))
                     .child(toggle_btn);
                 body = body.child(row);
-                if expanded {
+                body = body.child(kit::reveal(format!("mb-candidate-{track_index}-{candidate_index}"), expanded, {
                     let current = track.current.clone();
                     let diff_cell = |label: &'static str, value: String| -> Div {
                         div()
@@ -2010,8 +2011,7 @@ impl RepriseApp {
                             self.t("lib_meta_disc_no"),
                             candidate.disc_no.map(|n| n.to_string()).unwrap_or_default(),
                         ));
-                    body = body.child(
-                        div()
+                    div()
                             .flex()
                             .items_start()
                             .gap_4()
@@ -2051,9 +2051,8 @@ impl RepriseApp {
                                             .child(self.t("mb_candidate")),
                                     )
                                     .child(candidate_col),
-                            ),
-                    );
-                }
+                            )
+                }, window, cx));
             }
         }
         let apply_disabled = !has_selection;
@@ -2203,6 +2202,7 @@ impl RepriseApp {
 
     pub fn view_library(
         &mut self,
+        window: &mut Window,
         viewport_width: f32,
         viewport_height: f32,
         maximized: bool,
@@ -2212,7 +2212,7 @@ impl RepriseApp {
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
         if self.library.selected_album.is_some() {
             if let Some(detail) = self.library.detail.clone() {
-                return self.render_album_detail(&detail, viewport_height, cx);
+                return self.render_album_detail(&detail, viewport_height, window, cx);
             }
         }
         let mut page = widgets::page().child(widgets::page_header(
@@ -2798,6 +2798,7 @@ impl RepriseApp {
         &mut self,
         detail: &AlbumDetail,
         viewport_height: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
@@ -3153,15 +3154,11 @@ impl RepriseApp {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(pal.card_hover)))
-                    .child(crate::icons::icon(
-                        if expanded {
-                            "chevron-down"
-                        } else {
-                            "chevron-left"
-                        },
-                        pal.muted,
-                        14.0,
-                    )),
+                    .child(crate::icons::icon("chevron-down", pal.muted, 14.0).with_transformation(gpui::Transformation::rotate(gpui::Radians(
+                                kit::spring_progress(format!("track-expand-{}", track.path), expanded, window, cx)
+                                    * std::f32::consts::FRAC_PI_2,
+                            )),
+                        )),
                 cx,
                 move |this, _, cx| this.toggle_track_expand(track_id, cx),
             );
@@ -3232,9 +3229,13 @@ impl RepriseApp {
                 }),
             );
             rows = rows.child(row);
-            if expanded {
-                rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref(), cx));
-            }
+            rows = rows.child(kit::reveal(
+                format!("track-expand-{}", track.path),
+                expanded,
+                self.render_track_expand(track, album.cover_path.as_deref(), cx),
+                window,
+                cx,
+            ));
         }
 
         div()

@@ -42,9 +42,10 @@
 - [ ] **步骤 3：新「音效增强」页控件**：Accordion / Switch / Slider / Tabs / Chart / GroupBox / Dialog 搭页面骨架与开关（默认全关、持久化）；与 DSP 引擎实施衔接。
 - [x] **2C 结构骨架**：`widgets::panel` 改为 `GroupBox`、设置页 `settings_group` 用 `GroupBox::fill().title().footer()`；`modal_*` 因声明式状态机与 gpui-kit 命令式 `Dialog` 不兼容而保留自绘，`page()`/`page_header()`/`Sidebar`/`Toolbar` 后置（见 `docs/GUI_KIT_PLAN.md`）。
 - [x] **2A 基础控件全量替换**：`widgets::text_button` / `icon_button` / `chip` / `checkbox` 与全屏及播放栏图标按钮全量切到 gpui-kit `Button` / `Checkbox` + Heroicons + `.tooltip()`，删除自绘 `TooltipView` / `attach_tooltip` 与 `metrics::SM`。
-- [x] **2B 输入与下拉替换**：自绘 `search_input.rs`（含 `bind_keys`）删除，统一为 `kit::TextInput`（gpui-kit `InputState` + `Input`，保留 IME/掩码/焦点 API，搜索框 Enter 改由 `InputEvent::PressEnter` 触发）；下拉触发器切到 `Button.dropdown_caret(true)`，锚定弹出层保留以维持动态选项与模态焦点/ESC。`OtpInput` 已评估：Apple 2FA 异步回调中需要在无 `Window` 时清空输入，且现有掩码 Input 已满足 6 位数字校验，暂不引入。
+- [x] **2B 输入与下拉替换**：自绘 `search_input.rs`（含 `bind_keys`）删除，统一为 `kit::TextInput`（gpui-kit `InputState` + `Input`，保留 IME/掩码/焦点 API，搜索框 Enter 改由 `InputEvent::PressEnter` 触发）；下拉后续全量迁移原版 `Select`（见「现有页面原版化」）。`OtpInput` 已评估：Apple 2FA 异步回调中需要在无 `Window` 时清空输入，且现有掩码 Input 已满足 6 位数字校验，暂不引入。
 - [x] **Sidebar / Toolbar 第二批**：左侧栏改为 gpui-kit `Sidebar` + `kit::NavSidebarItem`（保留 Heroicons 条目和左下播放监控/下载进度/更新提示），顶部播放栏传输区改为 `Toolbar`（零内边距保持原几何）。
-- [ ] **视觉总验收（用户执行）**：上述 1/2/2C/2A/2B/Sidebar/Toolbar 均已通过 `cargo test -p reprise-gui` 28 passed 与 `cargo check --workspace` 0 警告（含开关两态单测），待用户一并目检主题族切换、覆盖已有文件开关两态、控件观感、下拉/tooltip 层级、模态焦点/ESC、播放栏与侧栏状态显示零变化。
+- [x] **现有页面原版化（批次 3，原版效果优先）**：复核清单一一落位——下拉全部换原版 `Select`（自绘 `Dropdown`/`open_drop`/锚定层删除）；账户卡片与下载分组换原版 `Accordion`；队列/资料库行内展开用同源 `spring + MotionReveal`；播放进度/音量/全屏进度换原版 `Slider`；日志等级、语言、响度倍频采样换原版 `TabBar`；设置代理行换原版 `Form`/`Field`。不引 `OtpInput`（异步无 `Window`）、不硬套声明式模态的 `Dialog`、无数值微调/图表需求故 `NumberInput`/`Chart` 留待新页。`cargo test -p reprise-gui` 28 passed、`cargo check --workspace` 0 警告。
+- [ ] **视觉总验收（用户执行）**：上述 1/2/2C/2A/2B/Sidebar/Toolbar/原版化替换均已通过 `cargo test -p reprise-gui` 28 passed 与 `cargo check --workspace` 0 警告（含开关两态单测），待用户一并目检主题族切换、覆盖已有文件开关两态、控件观感、下拉/tooltip 层级、模态焦点/ESC、播放栏与侧栏状态显示零变化。
 
 ## 本地资料库
 

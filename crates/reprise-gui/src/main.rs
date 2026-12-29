@@ -364,7 +364,6 @@ pub struct RepriseApp {
     pub tab: Tab,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
-    dropdown_focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
     pub toasts: feedback::ToastCenter,
     pub dialog: Option<feedback::DialogState>,
@@ -409,8 +408,10 @@ pub struct RepriseApp {
     /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
     pub qr_gen: u64,
     pub qr_polling: bool,
-    /// 打开的下拉（模态并发/设置下拉共用一个槽）。
-    pub open_drop: Option<widgets::Dropdown>,
+    /// gpui-kit Select 状态按 id 缓存，供动态选项同步。
+    pub kit_selects: HashMap<&'static str, Entity<kit::KitSelect>>,
+    /// gpui-kit Slider 状态按 id 缓存，供播放进度同步。
+    pub kit_sliders: HashMap<&'static str, Entity<kit::KitSlider>>,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
     #[cfg(windows)]
@@ -455,7 +456,6 @@ impl RepriseApp {
             tab: Tab::Library,
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
-            dropdown_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             toasts: feedback::ToastCenter::default(),
             dialog: None,
@@ -521,7 +521,8 @@ impl RepriseApp {
             qr_polling: false,
             devices: view_devices::DeviceAdminState::default(),
             update: view_update::UpdateState::default(),
-            open_drop: None,
+            kit_selects: HashMap::new(),
+            kit_sliders: HashMap::new(),
             library: view_library::LibraryUiState::new(window, cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),
@@ -618,9 +619,31 @@ impl RepriseApp {
     }
 
     /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
+    pub fn kit_slider(
+        &mut self,
+        id: &'static str,
+        value: f32,
+        handler: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, f32, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_component::slider::Slider {
+        let app = cx.entity();
+        let state = app.update(cx, |this, cx| {
+            if let Some(existing) = this.kit_sliders.get(id) {
+                return existing.clone();
+            }
+            let created =
+                cx.new(|cx| kit::KitSlider::new(value, app.clone(), id, handler, cx));
+            this.kit_sliders.insert(id, created.clone());
+            created
+        });
+        state.update(cx, |slider, cx| slider.sync(value, window, cx));
+        state.read(cx).element()
+    }
+
+    /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
     pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
-        self.open_drop = None;
         if tab == Tab::Settings {
             self.ensure_apple_devices_loaded(cx);
             #[cfg(windows)]
@@ -1954,7 +1977,7 @@ impl RepriseApp {
         )
     }
 
-    fn window_titlebar(&self, pal: Palette, maximized: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn window_titlebar(&mut self, pal: Palette, maximized: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let ctrl = |name: &'static str, color: u32, hover_bg: u32| {
             div()
                 .flex()
@@ -1967,7 +1990,7 @@ impl RepriseApp {
                 .child(crate::icons::icon(name, color, 15.0))
         };
         #[cfg(windows)]
-        let leading = self.view_player(cx);
+        let leading = self.view_player(window, cx);
         #[cfg(not(windows))]
         let leading = div()
             .window_control_area(WindowControlArea::Drag)
@@ -2187,6 +2210,7 @@ impl Render for RepriseApp {
         let content = match self.tab {
             Tab::Library => {
                 self.view_library(
+                    window,
                     f32::from(window.viewport_size().width),
                     f32::from(window.viewport_size().height),
                     window.is_maximized(),
@@ -2196,10 +2220,10 @@ impl Render for RepriseApp {
             Tab::Download => {
                 self.view_download(f32::from(window.viewport_size().width) - 232.0, cx)
             }
-            Tab::Queue => self.view_queue(cx),
+            Tab::Queue => self.view_queue(window, cx),
             Tab::Account => self.view_account(cx),
             Tab::Logs => self.view_logs(cx),
-            Tab::Settings => self.view_settings(cx),
+            Tab::Settings => self.view_settings(window, cx),
         };
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。
@@ -2209,7 +2233,7 @@ impl Render for RepriseApp {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.window_titlebar(pal, window.is_maximized(), cx));
+            .child(self.window_titlebar(pal, window.is_maximized(), window, cx));
         content_col = content_col.child(content);
         #[cfg(windows)]
         if let Some(panel) = self.view_player_panel(
@@ -2247,7 +2271,7 @@ impl Render for RepriseApp {
             root = root.child(fullscreen);
         }
         if self.modal.is_some() {
-            root = root.child(self.render_modal(cx));
+            root = root.child(self.render_modal(window, cx));
         }
         if let Some(modal) = self.render_library_edit_modal(cx) {
             root = root.child(modal);
@@ -2255,10 +2279,10 @@ impl Render for RepriseApp {
         if let Some(modal) = self.render_library_batch_edit_modal(cx) {
             root = root.child(modal);
         }
-        if let Some(modal) = self.render_mb_modal(cx) {
+        if let Some(modal) = self.render_mb_modal(window, cx) {
             root = root.child(modal);
         }
-        if let Some(modal) = self.render_loudness_modal(cx) {
+        if let Some(modal) = self.render_loudness_modal(window, cx) {
             root = root.child(modal);
         }
         if self.acct.apple_otp_open {
@@ -2266,9 +2290,6 @@ impl Render for RepriseApp {
         }
         if let Some(confirm) = self.render_device_confirm(cx) {
             root = root.child(confirm);
-        }
-        if let Some(menu) = self.dropdown_overlay(cx) {
-            root = root.child(menu);
         }
         if let Some(menu) = self.render_track_menu(cx) {
             root = root.child(menu);

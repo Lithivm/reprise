@@ -150,7 +150,6 @@ impl RepriseApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_drop = None;
         self.dialog = Some(dialog);
         self.dialog_focus.focus(window, cx);
         cx.notify();

@@ -70,25 +70,33 @@ impl RepriseApp {
                     .text_color(rgb(pal.muted))
                     .child(self.t("log_level")),
             );
-        for (index, (name, filter)) in [
+        let filters = [
             (self.t("log_all"), LogFilter::All),
             ("DEBUG", LogFilter::Exact(Level::Debug)),
             ("INFO", LogFilter::Exact(Level::Info)),
             ("WARN", LogFilter::Exact(Level::Warning)),
             ("ERROR", LogFilter::Errors),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            controls = controls.child(widgets::chip(
-                ("log-filter", index),
-                name,
-                self.log_filter == filter,
-                pal,
-                cx,
-                move |this, _, _| this.log_filter = filter,
-            ));
-        }
+        ];
+        let selected = filters
+            .iter()
+            .position(|(_, filter)| *filter == self.log_filter)
+            .unwrap_or(0);
+        let app = cx.entity().clone();
+        controls = controls.child(
+            gpui_component::tab::TabBar::new("log-filter")
+                .pill()
+                .selected_index(selected)
+                .children(filters.iter().map(|(name, _)| *name))
+                .on_click(move |index, _, cx| {
+                    let filter = filters.get(*index).map(|(_, f)| *f);
+                    if let Some(filter) = filter {
+                        app.update(cx, |this, cx| {
+                            this.log_filter = filter;
+                            cx.notify();
+                        });
+                    }
+                }),
+        );
         controls = controls.child(
             div()
                 .w(px(220.0))

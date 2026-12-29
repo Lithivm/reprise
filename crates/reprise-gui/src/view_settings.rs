@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{Context, ParentElement, SharedString, Styled, Window, div, px, rgb};
 
 use crate::RepriseApp;
 use crate::i18n::{Lang, quality_label};
@@ -14,7 +14,7 @@ use crate::widgets::{self, ChainEdit};
 use reprise_runtime::sources::Source;
 
 impl RepriseApp {
-    pub fn view_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let theme = self.settings.theme.clone();
         let family = self.settings.theme_family.clone();
@@ -35,35 +35,20 @@ impl RepriseApp {
         let rg_mode = self.settings.replaygain_mode.clone();
         let rg_preamp = format!("{}", self.settings.replaygain_preamp_db.round() as i32);
         let selected_language = self.settings.language.unwrap_or_else(Lang::from_system);
-        let mut language_switch = div()
-            .flex()
-            .rounded_full()
-            .bg(rgb(pal.card_hover))
-            .p(px(3.0));
-        for (id, label, language) in [(0u32, "中文", Lang::Zh), (1u32, "EN", Lang::En)] {
-            let selected = selected_language == language;
-            language_switch = language_switch.child(widgets::click(
-                div()
-                    .id(("settings-language", id))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(54.0))
-                    .h(px(26.0))
-                    .rounded_full()
-                    .text_sm()
-                    .bg(rgb(if selected { pal.focus_accent() } else { pal.card_hover }))
-                    .text_color(rgb(if selected { pal.accent_fg } else { pal.fg }))
-                    .child(label),
-                cx,
-                move |this, _, cx| {
+        let app = cx.entity().clone();
+        let language_switch = gpui_component::tab::TabBar::new("settings-language")
+            .pill()
+            .selected_index(if selected_language == Lang::Zh { 0 } else { 1 })
+            .children(["中文", "EN"])
+            .on_click(move |index, _, cx| {
+                let language = if *index == 0 { Lang::Zh } else { Lang::En };
+                app.update(cx, |this, cx| {
                     this.settings.language = Some(language);
                     this.apply_settings(cx);
                     this.refresh_input_styles(cx);
                     cx.notify();
-                },
-            ));
-        }
+                });
+            });
         let appearance = self
             .settings_group("appearance_group", "appearance_hint")
             .child(
@@ -73,6 +58,7 @@ impl RepriseApp {
                     .items_start()
                     .gap_3()
                     .child(self.dropdown(
+                        window,
                         cx,
                         "set_theme_family",
                         self.t("theme_family"),
@@ -89,7 +75,7 @@ impl RepriseApp {
                         ],
                         &family,
                     ))
-                    .child(self.dropdown(cx, "set_theme", self.t("theme"), modes, &theme))
+                    .child(self.dropdown(window, cx, "set_theme", self.t("theme"), modes, &theme))
                     .child(div().flex().flex_col().gap_1()
                         .child(div().text_sm().child(self.t("language")))
                         .child(language_switch)),
@@ -152,6 +138,7 @@ impl RepriseApp {
                     .items_start()
                     .gap_3()
                     .child(self.dropdown(
+                        window,
                         cx,
                         "set_conc",
                         self.t("concurrency"),
@@ -159,6 +146,7 @@ impl RepriseApp {
                         &segments,
                     ))
                     .child(self.dropdown(
+                        window,
                         cx,
                         "set_song_conc",
                         self.t("song_concurrency"),
@@ -174,6 +162,7 @@ impl RepriseApp {
             .settings_group("quality_chain", "quality_hint")
             .child(self.chain_section(cx, 0, Source::Apple))
             .child(self.dropdown(
+                window,
                 cx,
                 "set_qobuz_quality",
                 "Qobuz",
@@ -182,6 +171,7 @@ impl RepriseApp {
             ))
             .child(self.chain_section(cx, 2, Source::Netease))
             .child(self.dropdown(
+                window,
                 cx,
                 "set_netease_source",
                 self.t("netease_source_group"),
@@ -197,6 +187,7 @@ impl RepriseApp {
                     .items_start()
                     .gap_3()
                     .child(self.dropdown(
+                        window,
                         cx,
                         "set_replaygain_mode",
                         self.t("replaygain_mode"),
@@ -204,6 +195,7 @@ impl RepriseApp {
                         &rg_mode,
                     ))
                     .child(self.dropdown(
+                        window,
                         cx,
                         "set_replaygain_preamp",
                         self.t("replaygain_preamp"),
@@ -233,7 +225,7 @@ impl RepriseApp {
         let update = self.update_body(cx);
 
         #[cfg(windows)]
-        let playback = Some(self.view_playback_settings(cx));
+        let playback = Some(self.view_playback_settings(window, cx));
         #[cfg(not(windows))]
         let playback = None::<gpui::Div>;
         widgets::page()
@@ -326,6 +318,7 @@ impl RepriseApp {
     /// 通过共享浮层选择设置值。
     fn dropdown(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         id: &'static str,
         label: &'static str,
@@ -343,6 +336,7 @@ impl RepriseApp {
             .gap_1()
             .child(div().text_sm().text_color(rgb(pal.muted)).child(label))
             .child(widgets::dropdown(
+                window,
                 cx,
                 pal,
                 id,
@@ -386,23 +380,18 @@ impl RepriseApp {
 
     fn row_field(
         &self,
-        label: &str,
+        label: impl Into<SharedString>,
         entity: &gpui::Entity<crate::kit::TextInput>,
     ) -> gpui::Div {
-        div()
-            .flex()
-            .flex_row()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .w(px(120.0))
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(rgb(self.pal().muted))
-                    .child(SharedString::from(label)),
-            )
-            .child(div().flex_1().min_w_0().child(entity.clone()))
+        div().child(
+            gpui_component::form::h_form()
+                .label_width(px(120.0))
+                .child(
+                    gpui_component::form::field()
+                        .label(label.into())
+                        .child(entity.clone()),
+                ),
+        )
     }
 
     /// 第 `which` 个供应商（0 Apple / 1 Qobuz / 2 网易云）的横向拖拽链编辑器。
