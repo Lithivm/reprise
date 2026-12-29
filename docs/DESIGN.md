@@ -93,7 +93,7 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 3. **Svg 无 `text_color` 不绘制**（见上）。
 4. **滚动**：`StatefulInteractiveElement`（含 `overflow_y_scroll`）只对 `Stateful<E>`/`Img` 实现，普通 `Div` 没有 → 共享滚动容器设置稳定 `id` 和 `min_h_0`。
 5. **bat 脚本必须 ASCII + CRLF**，中文注释 + LF 会被 cmd 打碎。
-6. **构建前置**：`rust-toolchain.toml` 钉 gnu 工具链；`GPUI_FXC_PATH` 指向 Windows SDK `fxc.exe`；PATH 含 WinLibs mingw64（`windres`+`gcc`）。一次性配置用 `scripts/setup-env.ps1`（自动探测并写入用户环境），之后直接 `cargo`；双击根目录 `gui.bat` 做增量 release → `dist\reprise-gui.exe` → 从仓库根启动。
+6. **构建前置与提速**：`rust-toolchain.toml` 钉 gnu 工具链；`GPUI_FXC_PATH` 指向 Windows SDK `fxc.exe`；PATH 含 WinLibs mingw64（`windres`+`gcc`）。一次性配置用 `scripts/setup-env.ps1`（自动探测并写入用户环境），之后直接 `cargo`；双击根目录 `gui.bat` 默认走 dev profile（无 LTO、`debug="line-tables-only"`）→ `dist\Reprise.exe` → 从仓库根启动，用于视觉验收高频迭代；`gui.bat -Release` 走 release（`lto="thin"`, `codegen-units=4`），`scripts/release.ps1` 用于正式打包。实测：dev 改单文件约 20s，release 改单文件约 7m50s，release 冷编译约 30m（大头 `windows` 508s、`reprise-gui` 474s、`gpui` 309s、`gpui-base` 280s、`libsqlite3-sys` C 编译 255s、`gpui-component` 213s）。
 
 ## 4. 测试策略（三层）
 

@@ -1,5 +1,11 @@
-# Incremental release build of the GUI, update dist\Reprise.exe, and launch it
+param(
+    [switch]$Release,
+    [switch]$Timings
+)
+
+# Fast incremental build of the GUI by default, update dist\Reprise.exe, and launch it
 # with the repo root as cwd (state/reprise.toml/downloads are cwd-relative).
+# -Release uses the optimized release profile (see scripts\release.ps1 for formal builds).
 
 $ErrorActionPreference = "Stop"
 
@@ -32,11 +38,22 @@ if (($env:PATH -split ';') -notcontains $cargoBin) {
     $env:PATH = "$cargoBin;$env:PATH"
 }
 
-Write-Host "Building reprise-gui (release)..."
-& $cargo build --release -p reprise-gui
+if ($Release) {
+    $profile = "release"
+    $cargoArgs = @("build", "--release", "-p", "reprise-gui")
+} else {
+    $profile = "debug"
+    $cargoArgs = @("build", "-p", "reprise-gui")
+}
+$src = Join-Path $root "target\$profile\reprise-gui.exe"
+if ($Timings) { $cargoArgs += "--timings" }
+$sw = [Diagnostics.Stopwatch]::StartNew()
+Write-Host "Building reprise-gui ($profile)..."
+& $cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$sw.Stop()
+Write-Host ("Build finished in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
-$src = Join-Path $root "target\release\reprise-gui.exe"
 $distDir = Join-Path $root "dist"
 $dst = Join-Path $distDir "Reprise.exe"
 if (-not (Test-Path -LiteralPath $distDir)) {

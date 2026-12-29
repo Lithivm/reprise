@@ -16,8 +16,15 @@ license = "AGPL-3.0-only"
 
 [profile.release]
 strip = "symbols"
-lto = true
-codegen-units = 1
+# thin LTO + 多 codegen-units：gpui-component 引入 71 个传递 crate 后，
+# fat LTO + codegen-units=1 在 8 核弱 CPU 上链接一次要十几分钟。
+lto = "thin"
+codegen-units = 4
+
+[profile.dev]
+# GUI 视觉迭代默认 profile：保留行号用于 backtrace，但不生成完整 debuginfo，
+# 使目标文件与增量链接都明显更快。
+debug = "line-tables-only"
 
 [profile.test]
 debug = 1

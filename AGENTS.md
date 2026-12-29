@@ -50,7 +50,7 @@ Apple Music（`run`）、Qobuz（`qobuz`）、网易云（`netease`）三源；�
 ## 构建
 
 - 本机无 MSVC/VS Build Tools：`rust-toolchain.toml` 已钉 `stable-x86_64-pc-windows-gnu`（`rust-mingw` 自带 MinGW 链接器），根目录直接 `cargo build/run/test` 即可；默认 `stable-msvc` 因缺 MSVC `link.exe` 无法链接。
-- GUI 机器级前置（`GPUI_FXC_PATH`、WinLibs mingw64 的 `windres`/`gcc` 在 PATH）：首次跑 `powershell -ExecutionPolicy Bypass -File scripts/setup-env.ps1` 持久化到用户环境。根目录 `gui.bat` = 增量 release 构建 → 更新 `dist\reprise-gui.exe` → 从仓库根启动（GUI 的 state/配置/下载目录按 cwd 解析）。
+- GUI 机器级前置（`GPUI_FXC_PATH`、WinLibs mingw64 的 `windres`/`gcc` 在 PATH）：首次跑 `powershell -ExecutionPolicy Bypass -File scripts/setup-env.ps1` 持久化到用户环境。根目录 `gui.bat` 默认 **dev 快速增量构建**（`[profile.dev] debug="line-tables-only"`，改一个 GUI 文件约 20s）→ 更新 `dist\Reprise.exe` → 从仓库根启动（GUI 的 state/配置/下载目录按 cwd 解析）；`gui.bat -Release` 才走 release（`thin LTO + codegen-units=4`，改一个 GUI 文件约 8 分钟），正式发行用 `scripts/release.ps1`。
 - ASIO 后端：`reprise-runtime` 的 `asio` feature 默认关闭，GUI/CLI 默认开启；开启时需 C++ 编译器（WinLibs g++，`build.rs` 用 `cc` 编译 `third_party/asio-sdk` + `asio_shim.cpp`）；SDK 不自动下载，可用 `REPRISE_ASIO_SDK` 覆盖目录。
 
 ## 文档索引
