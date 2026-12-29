@@ -22,8 +22,8 @@
 ### 非 HiFi 增强（便捷向 EQ/DSP；独立设置页/卡片 + 统一开关，现有部分不动）
 
 - [ ] **独立「音效增强」设置页/卡片**：现有 bit-perfect 路径、设置页、播放栏与侧栏状态显示一律不动；把后续 EQ/DSP 等便捷向功能集中到新的独立页面/设置卡片，页内提供统一总开关（默认关闭、持久化）旁路全部增强阶段，各功能另有独立开关且仅在总开关打开时生效。引擎侧仅按 `docs/PLAYER_SPEC.md` SP-EXT-01 预留阶段接入可选增强链，不改动 SP-SIG-02 的 bit-perfect 推导与现有 UI；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。
-- [ ] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio` 已核对——独立 DSP 页面内各块独立 checkbox、可拖拽排序，`Audio Path` 挂在 DSP 按钮显示实际链路、无处理称 Direct，`Output Format` 用 "no change" 直通；待补 foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 DSP 页面组织与 bit-perfect / EQ 共存口径（本轮检索受限，未取得一手页面）。
-- [ ] **候选功能（按低风险分批，默认全关）**：图形/参数 EQ（biquad 纯 Rust、默认平坦、防削波）、耳机交叉馈送（crossfeed）、响度补偿；已落地的 ReplayGain 与多声道下混保持现状，不并入新页总开关。验收：新页总开关关闭或分项全关时，现有 bit-perfect 单测、设置项与真机 PCM/DoP/native DSD 结果完全不变；任一分项开启时仅增强链生效并可按 SP-EXT-01 报告 `Processing` 标志，切换开关不重建输出流、无爆音；平时不关心此功能的用户不会看到任何变化。
+- [x] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio`、foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 DSP 页面组织与 bit-perfect / EQ 共存口径已补齐，见 `docs/DSP_EQ_RESEARCH.md`。
+- [ ] **候选功能（按低风险分批，默认全关）**：16 段参数 EQ 引擎（自研纯 Rust biquad，零新依赖；图形滑块与参数编辑双视图共存，默认平坦、防削波）、耳机交叉馈送（crossfeed）、响度补偿；已落地的 ReplayGain 与多声道下混保持现状，不并入新页总开关。验收：新页总开关关闭或分项全关时，现有 bit-perfect 单测、设置项与真机 PCM/DoP/native DSD 结果完全不变；任一分项开启时仅增强链生效并可按 SP-EXT-01 报告 `Processing` 标志，切换开关不重建输出流、无爆音；平时不关心此功能的用户不会看到任何变化。
 
 ### 暂不做（已记录，待后续排期）
 
