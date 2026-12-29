@@ -71,7 +71,7 @@ gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、G
 | `gpui-component` + `gpui-base` | **134,348 + 167,851 = 302,199 行 Rust**（crate 包 1.37 + 1.65 MB） |
 | 部分引入后主工程 release exe | **39 MB 实测**（原 24 MB；`lto="thin"` + `codegen-units=4`） |
 | 运行时 | 无新异步运行时被我们主动启动（`smol` 由组件库自带，非业务使用）；音频线程零影响；渲染元素增加带来每次重绘数 ms 级开销与约 +10–30 MB 常驻内存（估） |
-| 编译 | 冷编译实测约 30 分钟（626 单元累计 CPU 5491s、8 核有效并行约 3x）；release 改单 GUI 文件约 7m50s；`gui.bat` 默认 dev profile（无 LTO、`debug="line-tables-only"`）改单文件约 **20s** |
+| 编译 | 冷编译实测约 30 分钟（626 单元累计 CPU 5491s、8 核有效并行约 3x）；release 改单 GUI 文件约 7m50s；`build.bat` 默认 dev profile（无 LTO、`debug="line-tables-only"`）改单文件约 **20s** |
 
 > 若后续需要进一步压缩体积，可评估 `gpui_base::init`（零样式原语）替代 `gpui_component::init`，但那等于放弃现成样式组件，当前不采用。
 

@@ -72,7 +72,7 @@ Reprise 的解码内核站在开源上游的肩膀上：Apple Music 的 FairPlay
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup-env.ps1
-cargo build --release -p reprise-gui     # 或直接双击 gui.bat
+cargo build --release -p reprise-gui     # 或直接双击 build.bat（dev 快速构建）
 cargo build --release -p reprise-cli
 ```
 

@@ -1,6 +1,7 @@
 param(
     [switch]$Release,
-    [switch]$Timings
+    [switch]$Timings,
+    [switch]$NoLaunch
 )
 
 # Fast incremental build of the GUI by default, update dist\Reprise.exe, and launch it
@@ -54,8 +55,14 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sw.Stop()
 Write-Host ("Build finished in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+# 目标目录超过阈值时自动回收旧产物（只删旧 hash/incremental，保留当前缓存）。
+& (Join-Path $PSScriptRoot "clean-target.ps1") -Profile $profile -Apply
+
 $distDir = Join-Path $root "dist"
 $dst = Join-Path $distDir "Reprise.exe"
+# The dev build is a debug binary: keep it under a distinct name so dist\Reprise.exe
+# always stays the optimized release artifact produced by scripts\release.ps1.
+if (-not $Release) { $dst = Join-Path $distDir "Reprise-dev.exe" }
 if (-not (Test-Path -LiteralPath $distDir)) {
     New-Item -ItemType Directory -Path $distDir | Out-Null
 }
@@ -66,5 +73,10 @@ try {
     exit 1
 }
 Write-Host "Packaged: $dst"
+
+if ($NoLaunch) {
+    Write-Host "Built (not launched): $dst"
+    exit 0
+}
 
 Start-Process -FilePath $dst -WorkingDirectory $root

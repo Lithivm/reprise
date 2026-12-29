@@ -3,7 +3,7 @@
 //! 构建前置（实测见 TODO.md 阶段 8「gpui 工具链探针」；一次性配置 `scripts/setup-env.ps1`）：
 //! - `GPUI_FXC_PATH` 指向 Windows SDK 的 `fxc.exe`；
 //! - PATH 里有 WinLibs mingw64 的 `windres`/`gcc`（embed-resource 编译窗口 manifest 用）；
-//! - 工具链由根 `rust-toolchain.toml` 钉为 windows-gnu；日常入口 `gui.bat`（release→dist→启动）。
+//! - 工具链由根 `rust-toolchain.toml` 钉为 windows-gnu；日常入口 `build.bat`（release→dist→启动）。
 //!
 //! 模块划分：本文件只有外壳（tab/状态/worker 事件泵）；五个视图在 view_*.rs，
 //! 均为 `impl RepriseApp` 块，保持「GUI 薄壳、业务在 runtime」。

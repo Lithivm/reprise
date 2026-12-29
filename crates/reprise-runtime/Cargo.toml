@@ -26,7 +26,7 @@ base64 = "0.23"
 [features]
 # ASIO 输出后端（A1/A2）。构建用 C++ 编译器编译仓库内 third_party/asio-sdk（GPLv3），
 # 运行 FFI 为自研最小 shim（无 LLVM/bindgen 依赖）；发布打包默认开启
-# （见 scripts/release.ps1 / gui.ps1），普通 cargo build 默认关闭。
+# （见 scripts/release.ps1 / scripts/build.ps1），普通 cargo build 默认关闭。
 asio = []
 
 [build-dependencies]

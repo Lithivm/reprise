@@ -72,7 +72,7 @@ Build from source (Windows x64):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup-env.ps1
-cargo build --release -p reprise-gui     # or just double-click gui.bat
+cargo build --release -p reprise-gui     # or just double-click build.bat (fast dev build)
 cargo build --release -p reprise-cli
 ```
 
