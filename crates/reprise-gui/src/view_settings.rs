@@ -14,7 +14,7 @@ use crate::widgets::{self, ChainEdit};
 use reprise_runtime::sources::Source;
 
 impl RepriseApp {
-    pub fn view_settings(&mut self, section: Tab, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let theme = self.settings.theme.clone();
         let family = self.settings.theme_family.clone();
@@ -255,43 +255,78 @@ impl RepriseApp {
         let playback = Some(self.view_playback_settings(cx));
         #[cfg(not(windows))]
         let playback = None::<gpui::Div>;
-        let mut cards: Vec<gpui::Div> = Vec::new();
-        match section {
-            Tab::SettingsGeneral => {
-                cards.push(appearance);
-                cards.push(network);
-                cards.push(update);
-            }
-            Tab::SettingsPlayback => {
-                cards.extend(playback);
-                cards.push(downmix);
-            }
-            Tab::SettingsDownload => {
-                cards.push(files);
-                cards.push(transfer);
-                cards.push(quality);
-                cards.push(devices);
-            }
-            Tab::SettingsSearch => cards.push(search_sources),
-            Tab::SettingsLoudness => cards.push(replaygain),
-            _ => {}
+        // 分类子项 = 页内锚点：全部卡片按序装配在单页内滚动，
+        // 每个分类容器挂 canvas 捕获边界供 scrollspy 与点击滚动定位。
+        let wrap = |anchors: &[(Tab, std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>)],
+                    section: Tab,
+                    card: gpui::Div|
+         -> gpui::Stateful<gpui::Div> {
+            let anchor = anchors
+                .iter()
+                .find(|(tab, _)| *tab == section)
+                .expect("设置分类锚点已初始化")
+                .1
+                .clone();
+            div()
+                .relative()
+                .id(("settings-section", section as u64))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(card)
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| anchor.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+        };
+        let anchors = &self.settings_anchors;
+        let mut content = div().flex().flex_col().gap_3().pb(px(8.0));
+        content = content
+            .child(wrap(anchors, Tab::SettingsGeneral, appearance))
+            .child(wrap(anchors, Tab::SettingsGeneral, network))
+            .child(wrap(anchors, Tab::SettingsGeneral, update))
+            .child(wrap(anchors, Tab::SettingsLoudness, replaygain));
+        if let Some(playback) = playback {
+            content = content
+                .child(wrap(anchors, Tab::SettingsPlayback, playback))
+                .child(wrap(anchors, Tab::SettingsPlayback, downmix));
         }
+        content = content
+            .child(wrap(anchors, Tab::SettingsDownload, files))
+            .child(wrap(anchors, Tab::SettingsDownload, transfer))
+            .child(wrap(anchors, Tab::SettingsDownload, quality))
+            .child(wrap(anchors, Tab::SettingsDownload, devices))
+            .child(wrap(anchors, Tab::SettingsSearch, search_sources));
+        let container_cell = self.settings_container.clone();
+        let page_scroll = widgets::scroll_with_handle("settings-scroll", &self.settings_scroll)
+            .child(content)
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| container_cell.set(bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            // 滚动时反向更新侧栏高亮分类（scrollspy）。
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                let active = this.settings_active_section();
+                if active != this.tab {
+                    this.tab = active;
+                    cx.notify();
+                }
+            }));
         widgets::page()
             .child(widgets::page_header(
                 pal,
                 self.t("tab_settings"),
                 self.t("settings_subtitle"),
             ))
-            .child(
-                widgets::scroll("settings-scroll").child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .pb(px(8.0))
-                        .children(cards),
-                ),
-            )
+            .child(page_scroll)
     }
 
     fn settings_group(&self, label: &str, hint: &str) -> gpui::Div {

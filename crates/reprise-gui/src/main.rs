@@ -129,14 +129,17 @@ pub const NAV: &[NavNode] = &[
     },
     NavNode::Parent {
         icon: "cog-6-tooth",
-        children: &[
-            Tab::SettingsGeneral,
-            Tab::SettingsPlayback,
-            Tab::SettingsDownload,
-            Tab::SettingsSearch,
-            Tab::SettingsLoudness,
-        ],
+        children: &SETTINGS_SECTIONS,
     },
+];
+
+/// 设置页分类（侧栏子项 = 页内锚点，单页瀑布滚动 + scrollspy）。
+pub const SETTINGS_SECTIONS: [Tab; 5] = [
+    Tab::SettingsGeneral,
+    Tab::SettingsPlayback,
+    Tab::SettingsDownload,
+    Tab::SettingsSearch,
+    Tab::SettingsLoudness,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -414,6 +417,10 @@ pub struct RepriseApp {
     /// 侧栏可展开父组状态（下载/设置），会话态。
     pub nav_download_open: bool,
     pub nav_settings_open: bool,
+    /// 设置页单页滚动：滚动句柄 + 各分类锚点/容器的边界捕获（canvas 逐帧写入）。
+    pub settings_scroll: gpui::ScrollHandle,
+    pub settings_container: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub settings_anchors: Vec<(Tab, std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>)>,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
     dropdown_focus: gpui::FocusHandle,
@@ -507,6 +514,17 @@ impl RepriseApp {
             tab: Tab::Library,
             nav_download_open: true,
             nav_settings_open: false,
+            settings_scroll: gpui::ScrollHandle::new(),
+            settings_container: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
+            settings_anchors: SETTINGS_SECTIONS
+                .iter()
+                .map(|&tab| {
+                    (
+                        tab,
+                        std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
+                    )
+                })
+                .collect(),
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
@@ -686,6 +704,53 @@ impl RepriseApp {
             self.library_reload(cx);
             self.library_sync_watcher(cx);
         }
+    }
+
+    /// 滚动设置页到指定分类锚点（侧栏子项点击）。
+    fn scroll_settings_to(&mut self, section: Tab) {
+        let container = self.settings_container.get();
+        if container.size.width <= px(0.0) {
+            return; // 首帧尚未捕获边界，忽略（子项高亮仍会更新）。
+        }
+        let Some((_, cell)) = self
+            .settings_anchors
+            .iter()
+            .find(|(tab, _)| *tab == section)
+        else {
+            return;
+        };
+        let bounds = cell.get();
+        if bounds.size.height <= px(0.0) {
+            return;
+        }
+        let off = self.settings_scroll.offset().y;
+        // 锚点在内容坐标中的位置 = 绝对 y − 容器顶部 y + 当前滚动量。
+        let target: gpui::Pixels = bounds.origin.y - container.origin.y + off;
+        let max = self.settings_scroll.max_offset().y;
+        self.settings_scroll
+            .set_offset(gpui::point(px(0.0), target.clamp(px(0.0), max)));
+    }
+
+    /// scrollspy：按滚动位置推断当前应高亮的设置分类。
+    fn settings_active_section(&self) -> Tab {
+        let container = self.settings_container.get();
+        if container.size.width <= px(0.0) {
+            return SETTINGS_SECTIONS[0];
+        }
+        let off = self.settings_scroll.offset().y;
+        let mut active = SETTINGS_SECTIONS[0];
+        for (tab, cell) in &self.settings_anchors {
+            let bounds = cell.get();
+            if bounds.size.height <= px(0.0) {
+                continue;
+            }
+            let rel: gpui::Pixels = bounds.origin.y - container.origin.y + off;
+            // 顶部越过视口上沿一段距离后视为已进入该分类。
+            if rel <= px(80.0) {
+                active = *tab;
+            }
+        }
+        active
     }
 
     pub fn has_activity(&self) -> bool {
@@ -2271,6 +2336,10 @@ impl Render for RepriseApp {
                     this.library_close_album();
                 }
                 this.select_tab(tab, cx);
+                // 设置分类子项 = 页内锚点：滚动到对应卡片（scrollspy 反向高亮）。
+                if SETTINGS_SECTIONS.contains(&tab) {
+                    this.scroll_settings_to(tab);
+                }
             }))
         };
         for (node_index, node) in NAV.iter().enumerate() {
@@ -2372,7 +2441,7 @@ impl Render for RepriseApp {
             | Tab::SettingsPlayback
             | Tab::SettingsDownload
             | Tab::SettingsSearch
-            | Tab::SettingsLoudness => self.view_settings(self.tab, cx),
+            | Tab::SettingsLoudness => self.view_settings(cx),
         };
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。

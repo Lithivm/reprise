@@ -391,6 +391,17 @@ pub fn scroll(id: &'static str) -> Stateful<Div> {
     div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll()
 }
 
+/// 带滚动句柄的滚动容器：供外部编程滚动与 scrollspy（设置页锚点）。
+pub fn scroll_with_handle(id: &'static str, handle: &gpui::ScrollHandle) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll()
+        .track_scroll(handle)
+}
+
 pub fn empty(pal: Palette, symbol: &'static str, title: &'static str, hint: &'static str) -> Div {
     div()
         .flex()
