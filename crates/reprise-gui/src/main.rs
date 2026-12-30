@@ -2215,14 +2215,17 @@ impl Render for RepriseApp {
                     f32::from(window.viewport_size().width),
                     f32::from(window.viewport_size().height),
                     window.is_maximized(),
+                    window,
                     cx,
                 )
             }
-            Tab::Download => {
-                self.view_download(f32::from(window.viewport_size().width) - 232.0, cx)
-            }
-            Tab::Queue => self.view_queue(cx),
-            Tab::Account => self.view_account(cx),
+            Tab::Download => self.view_download(
+                f32::from(window.viewport_size().width) - 232.0,
+                window,
+                cx,
+            ),
+            Tab::Queue => self.view_queue(window, cx),
+            Tab::Account => self.view_account(window, cx),
             Tab::Logs => self.view_logs(cx),
             Tab::Settings => self.view_settings(cx),
         };
@@ -2280,7 +2283,7 @@ impl Render for RepriseApp {
         if let Some(modal) = self.render_library_batch_edit_modal(cx) {
             root = root.child(modal);
         }
-        if let Some(modal) = self.render_mb_modal(cx) {
+        if let Some(modal) = self.render_mb_modal(window, cx) {
             root = root.child(modal);
         }
         if let Some(modal) = self.render_loudness_modal(cx) {

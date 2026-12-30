@@ -796,25 +796,9 @@ impl RevealSpring {
         self.position
     }
 
-    /// 目标进度。
-    pub fn target(&self) -> f32 {
-        self.target
-    }
-
     /// 设定目标进度；保留当前速度，便于动画中途反向。
     pub fn set_target(&mut self, target: f32) {
         self.target = target;
-    }
-
-    /// 直接设置位置与速度（用于「减少动效」时直接跳到目标）。
-    pub fn set(&mut self, position: f32, velocity: f32) {
-        self.position = position;
-        self.velocity = velocity;
-    }
-
-    /// 速度（单位：进度/秒）。
-    pub fn velocity(&self) -> f32 {
-        self.velocity
     }
 
     /// 向目标推进 `dt` 秒，返回是否已到位。
@@ -840,62 +824,6 @@ impl RevealSpring {
     /// 位置与速度都到位才算停。
     pub fn settled(&self) -> bool {
         (self.position - self.target).abs() < 0.001 && self.velocity.abs() < 0.02
-    }
-}
-
-/// 一组按曲目 ID 索引的展开弹簧。
-///
-/// 目标进度由调用方给出（展开的曲目趋向 1，其余趋向 0）；收起完成（进度归零并静止）
-/// 后条目被移除，对应面板内容随之卸载。
-pub struct RevealSprings {
-    springs: HashMap<i64, RevealSpring>,
-}
-
-impl RevealSprings {
-    pub fn new() -> Self {
-        Self {
-            springs: HashMap::new(),
-        }
-    }
-
-    /// 某条目的当前进度（0=收起，1=展开）；条目不存在时为 0。
-    pub fn progress(&self, id: i64) -> f32 {
-        self.springs.get(&id).map_or(0.0, |spring| spring.position())
-    }
-
-    /// 条目是否存在：存在即表示该面板内容需要挂载。
-    pub fn contains(&self, id: i64) -> bool {
-        self.springs.contains_key(&id)
-    }
-
-    /// 清空全部条目（切换专辑时调用）。
-    pub fn clear(&mut self) {
-        self.springs.clear();
-    }
-
-    /// 推进全部弹簧，返回是否仍有动画未结束。
-    ///
-    /// `expanded` 是当前展开的曲目（同时只展开一首）；`reduce_motion` 时直接跳到目标。
-    pub fn advance(&mut self, expanded: Option<i64>, dt: f32, reduce_motion: bool) -> bool {
-        // 展开目标必须先有弹簧，才能从 0 起步展开。
-        if let Some(id) = expanded {
-            self.springs.entry(id).or_insert_with(|| RevealSpring::new(0.0));
-        }
-        let mut animating = false;
-        self.springs.retain(|&id, spring| {
-            let target = if expanded == Some(id) { 1.0 } else { 0.0 };
-            spring.set_target(target);
-            if reduce_motion {
-                spring.set(target, 0.0);
-            } else {
-                spring.advance(dt);
-            }
-            let settled = spring.settled();
-            animating |= !settled;
-            // 收起完成 → 卸载内容
-            !(settled && target == 0.0)
-        });
-        animating
     }
 }
 
@@ -959,6 +887,13 @@ pub fn reveal_progress(
         }
         position
     })
+}
+
+/// 展开箭头（横向变体）：`chevron-right` 旋转 0°→90°（右→下），其余同 `reveal_chevron`。
+pub fn reveal_chevron_right(progress: f32, color: u32, size: f32) -> gpui::Svg {
+    icon("chevron-right", color, size).with_transformation(gpui::Transformation::rotate(
+        gpui::radians(progress.clamp(0.0, 1.08) * std::f32::consts::FRAC_PI_2),
+    ))
 }
 
 /// 展开容器：按 `progress` 裁剪内容高度（内容高度取自上一帧测量，首次展开先量后放）。
@@ -1124,44 +1059,6 @@ mod tests {
         }
         assert!(settled);
         assert!(spring.position().abs() < 0.01);
-    }
-
-    #[test]
-    fn reveal_springs_advance_and_prune() {
-        let mut springs = RevealSprings::new();
-        // 未展开时没有条目。
-        assert!(!springs.contains(7));
-        assert_eq!(springs.progress(7), 0.0);
-        // 展开目标会创建条目并趋向 1。
-        let mut animating = true;
-        for _ in 0..240 {
-            animating = springs.advance(Some(7), 1.0 / 60.0, false);
-            if !animating {
-                break;
-            }
-        }
-        assert!(!animating);
-        assert!(springs.contains(7));
-        assert!((springs.progress(7) - 1.0).abs() < 0.01);
-        // 收起：趋向 0，收敛后条目被移除（内容卸载）。
-        let mut animating = true;
-        for _ in 0..240 {
-            animating = springs.advance(None, 1.0 / 60.0, false);
-            if !animating {
-                break;
-            }
-        }
-        assert!(!animating);
-        assert!(!springs.contains(7));
-    }
-
-    #[test]
-    fn reveal_springs_reduce_motion_jumps() {
-        let mut springs = RevealSprings::new();
-        springs.advance(Some(3), 0.0, true);
-        assert!((springs.progress(3) - 1.0).abs() < 0.001);
-        springs.advance(None, 0.0, true);
-        assert!(!springs.contains(3));
     }
 
     #[test]

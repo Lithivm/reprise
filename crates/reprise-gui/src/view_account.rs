@@ -30,16 +30,16 @@ const TEST_URLS: [&str; 3] = [
 ];
 
 impl RepriseApp {
-    pub fn view_account(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_account(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let cards = div()
             .flex()
             .flex_col()
             .gap_3()
             .pb(px(8.0))
-            .child(self.account_card(0, cx))
-            .child(self.account_card(1, cx))
-            .child(self.account_card(2, cx));
+            .child(self.account_card(0, window, cx))
+            .child(self.account_card(1, window, cx))
+            .child(self.account_card(2, window, cx));
         widgets::page()
             .child(widgets::page_header(
                 pal,
@@ -75,10 +75,17 @@ impl RepriseApp {
         }
     }
 
-    fn account_card(&mut self, idx: usize, cx: &mut Context<Self>) -> gpui::Div {
+    fn account_card(
+        &mut self,
+        idx: usize,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let pal = self.pal();
         let source = PROVIDERS[idx];
         let expanded = self.acct.expanded[idx];
+        // 箭头与展开面板共用同一进度：动画期间（含收起）面板仍需构建。
+        let reveal = widgets::reveal_progress(("acct-reveal", idx as u64), expanded, window, cx);
         let status = self.acct.status[idx].clone();
         let busy = self.acct.busy[idx];
         let logged_in = self.account_logged_in(idx);
@@ -136,15 +143,7 @@ impl RepriseApp {
                     ),
             )
             .child(widgets::badge(pal.card_hover, badge_fg, badge_text))
-            .child(icon(
-                if expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                pal.muted,
-                15.0,
-            ));
+            .child(widgets::reveal_chevron_right(reveal, pal.muted, 15.0));
         card = card.child(widgets::click(head, cx, move |this, _, _| {
             this.acct.expanded[idx] = !this.acct.expanded[idx];
             if idx == 2
@@ -205,7 +204,7 @@ impl RepriseApp {
             card = card.child(row);
         }
 
-        if expanded {
+        if reveal > 0.0 {
             let form = match idx {
                 0 => self.apple_form(cx),
                 1 => self.qobuz_form(cx),
@@ -242,7 +241,9 @@ impl RepriseApp {
                     });
                 },
             );
-            card = card.child(
+            card = card.child(widgets::reveal(
+                ("acct-reveal-panel", idx),
+                reveal,
                 div()
                     .flex()
                     .flex_col()
@@ -268,7 +269,7 @@ impl RepriseApp {
                             )
                             .child(test),
                     ),
-            );
+            ));
         }
         card
     }

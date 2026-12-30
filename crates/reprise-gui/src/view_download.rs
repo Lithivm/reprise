@@ -1,5 +1,6 @@
 //! 下载页：跨源搜索、分列结果与下载设置弹窗。
 
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -44,7 +45,12 @@ fn group_hits(results: &[SourceResult]) -> Vec<(GroupKey, Vec<SearchHit>)> {
 }
 
 impl RepriseApp {
-    pub fn view_download(&mut self, content_width: f32, cx: &mut Context<Self>) -> Div {
+    pub fn view_download(
+        &mut self,
+        content_width: f32,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         let can_search = self.sources.contains(&true);
         let search = widgets::icon_button(
@@ -168,11 +174,16 @@ impl RepriseApp {
             ));
         }
         page.child(
-            widgets::scroll("download-scroll").child(self.render_cards(content_width, cx)),
+            widgets::scroll("download-scroll").child(self.render_cards(content_width, window, cx)),
         )
     }
 
-    fn render_cards(&mut self, content_width: f32, cx: &mut Context<Self>) -> Div {
+    fn render_cards(
+        &mut self,
+        content_width: f32,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         let groups = group_hits(&self.results);
         let mut area = div().flex().flex_col().gap_3().pb(px(12.0));
@@ -246,7 +257,7 @@ impl RepriseApp {
         let column_count = if content_width >= 740.0 { 2 } else { 1 };
         let mut columns: Vec<Vec<Div>> = (0..column_count).map(|_| Vec::new()).collect();
         for (index, (key, hits)) in groups.into_iter().enumerate() {
-            columns[index % column_count].push(self.result_card(index, key, &hits, cx));
+            columns[index % column_count].push(self.result_card(index, key, &hits, window, cx));
         }
         area.child(
             div()
@@ -291,6 +302,7 @@ impl RepriseApp {
         index: usize,
         key: GroupKey,
         hits: &[SearchHit],
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
@@ -318,6 +330,13 @@ impl RepriseApp {
             "kind_track"
         });
         let expanded = !is_album && !is_artist && self.expanded.as_ref() == Some(&key);
+        // 分组键（含无 Hash 的 SearchKind）经 Debug 字符串哈希成稳定元素 ID：
+        // 箭头与展开面板共用同一进度，动画期间（含收起）面板仍需构建。
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        format!("{key:?}").hash(&mut hasher);
+        let key_hash = std::hash::Hasher::finish(&hasher);
+        let reveal =
+            widgets::reveal_progress(("dl-group-reveal", key_hash), expanded, window, cx);
         let providers = PROVIDERS
             .iter()
             .filter(|&&source| hits.iter().any(|hit| hit.source == source))
@@ -372,15 +391,7 @@ impl RepriseApp {
                 pal.muted,
                 format!("{providers} {}", self.t("source_count")),
             ))
-            .child(icon(
-                if expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                pal.muted,
-                14.0,
-            ));
+            .child(widgets::reveal_chevron_right(reveal, pal.muted, 14.0));
         let header_hits = hits.to_vec();
         let mut card = widgets::panel(pal)
             .border_color(rgb(if expanded {
@@ -401,7 +412,7 @@ impl RepriseApp {
                     };
                 }
             }));
-        if expanded {
+        if reveal > 0.0 {
             let rows = hits.iter().enumerate().map(|(row_index, hit)| {
                 let source = hit.source;
                 let row = div()
@@ -458,7 +469,9 @@ impl RepriseApp {
                     this.modal_focus.focus(window, cx);
                 })
             });
-            card = card.child(
+            card = card.child(widgets::reveal(
+                ("dl-group-reveal-panel", key_hash),
+                reveal,
                 div()
                     .flex()
                     .flex_col()
@@ -466,7 +479,7 @@ impl RepriseApp {
                     .px(px(16.0))
                     .pb(px(12.0))
                     .children(rows),
-            );
+            ));
         }
         card
     }

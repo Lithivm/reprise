@@ -1746,7 +1746,11 @@ impl RepriseApp {
         cx.notify();
     }
 
-    pub fn render_mb_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_mb_modal(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let pal = self.pal();
         let modal = self.library.mb_modal.clone()?;
         let has_selection = modal.selected.iter().any(|s| s.is_some());
@@ -1837,6 +1841,13 @@ impl RepriseApp {
             for (candidate_index, candidate) in track.candidates.iter().enumerate() {
                 let selected = modal.selected[track_index] == Some(candidate_index);
                 let expanded = modal.expanded == Some((track_index, candidate_index));
+                // 箭头与展开面板共用同一进度：动画期间（含收起）面板仍需构建。
+                let reveal = widgets::reveal_progress(
+                    ("mb-reveal", (track_index * 100 + candidate_index) as u64),
+                    expanded,
+                    window,
+                    cx,
+                );
                 let selectable = div()
                     .flex()
                     .items_center()
@@ -1881,15 +1892,7 @@ impl RepriseApp {
                         .rounded_md()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(pal.card_hover)))
-                        .child(crate::icons::icon(
-                            if expanded {
-                                "chevron-down"
-                            } else {
-                                "chevron-left"
-                            },
-                            pal.muted,
-                            13.0,
-                        )),
+                        .child(widgets::reveal_chevron_right(reveal, pal.muted, 13.0)),
                     cx,
                     move |this, _, cx| {
                         if let Some(modal) = this.library.mb_modal.as_mut() {
@@ -1935,7 +1938,7 @@ impl RepriseApp {
                     }))
                     .child(toggle_btn);
                 body = body.child(row);
-                if expanded {
+                if reveal > 0.0 {
                     let current = track.current.clone();
                     let diff_cell = |label: &'static str, value: String| -> Div {
                         div()
@@ -2010,7 +2013,9 @@ impl RepriseApp {
                             self.t("lib_meta_disc_no"),
                             candidate.disc_no.map(|n| n.to_string()).unwrap_or_default(),
                         ));
-                    body = body.child(
+                    body = body.child(widgets::reveal(
+                        ("mb-reveal-panel", (track_index * 100 + candidate_index) as u64),
+                        reveal,
                         div()
                             .flex()
                             .items_start()
@@ -2052,7 +2057,7 @@ impl RepriseApp {
                                     )
                                     .child(candidate_col),
                             ),
-                    );
+                    ));
                 }
             }
         }

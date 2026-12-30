@@ -1,11 +1,13 @@
 //! 队列页：横向状态卡、进度、失败重试与输出位置。
 
+use std::hash::Hash;
+
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
 use crate::{ItemStatus, RepriseApp, fmt_speed, widgets};
 
 impl RepriseApp {
-    pub fn view_queue(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn view_queue(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let mut page = widgets::page().child(widgets::page_header(
             pal,
@@ -50,15 +52,30 @@ impl RepriseApp {
             .flex_col()
             .gap_2()
             .pb(px(8.0))
-            .children((0..self.queue.len()).map(|index| self.render_queue_card(index, cx)));
+            .children(
+                (0..self.queue.len()).map(|index| self.render_queue_card(index, window, cx)),
+            );
         page.child(widgets::scroll("queue-scroll").child(rows))
     }
 
-    fn render_queue_card(&mut self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn render_queue_card(
+        &mut self,
+        index: usize,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pal = self.pal();
         let url = self.queue[index].cover_url.clone();
         let cover = self.cover_tile(url.as_deref(), 42.0, cx);
         let item = &self.queue[index];
+        // 队列条目可能被移除（下标不稳），以标签+输出目录哈希作稳定元素 ID。
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        format!("{}|{}", item.label, item.params.out_dir()).hash(&mut hasher);
+        let item_hash = std::hash::Hasher::finish(&hasher);
+        // 箭头与展开面板共用同一进度：动画期间（含收起）面板仍需构建。
+        let expanded = item.album && item.expanded;
+        let reveal =
+            widgets::reveal_progress(("queue-reveal", item_hash), expanded, window, cx);
         let failed = item.status == ItemStatus::Failed;
         let album_fraction = || {
             if item.tracks.is_empty() || item.track_total == 0 {
@@ -122,15 +139,7 @@ impl RepriseApp {
                 title
                     .id(("queue-album", index))
                     .cursor_pointer()
-                    .child(crate::icons::icon(
-                        if item.expanded {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        pal.muted,
-                        14.0,
-                    )),
+                    .child(widgets::reveal_chevron_right(reveal, pal.muted, 14.0)),
                 cx,
                 move |this, _, _| {
                     this.queue[index].expanded = !this.queue[index].expanded;
@@ -251,7 +260,7 @@ impl RepriseApp {
                     .child(progress)
                     .child(actions),
             )
-            .when(item.album && item.expanded, |panel| {
+            .when(item.album && reveal > 0.0, |panel| {
                 let mut rows = div().flex().flex_col().gap_2().text_sm();
                 if item.tracks.is_empty() {
                     rows = rows.child(self.t("queue_no_tracks"));
@@ -303,7 +312,11 @@ impl RepriseApp {
                             ),
                     );
                 }
-                panel.child(rows)
+                panel.child(widgets::reveal(
+                    ("queue-reveal-panel", item_hash),
+                    reveal,
+                    rows,
+                ))
             })
             ;
         if let Some(text) = error_text {
