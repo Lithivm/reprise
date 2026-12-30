@@ -22,7 +22,6 @@ use crate::{RepriseApp, STATE_DIR, widgets};
 pub struct LibraryUiState {
     pub albums: Vec<AlbumSummary>,
     /// 单曲视图：全库可见曲目（library_reload 时按 track_sort 拉取）。
-    pub mode: LibraryMode,
     pub tracks: Vec<TrackRow>,
     pub track_sort: TrackSort,
     /// 单曲表格虚拟列表（变高：展开行撑高所在行）。
@@ -121,13 +120,6 @@ pub enum LibrarySort {
     Manual,
 }
 
-/// 资料库页内子视图：专辑墙 / 单曲表格。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LibraryMode {
-    Albums,
-    Tracks,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditField {
     Title,
@@ -219,7 +211,6 @@ impl LibraryUiState {
     pub fn new(cx: &mut Context<RepriseApp>) -> Self {
         Self {
             albums: Vec::new(),
-            mode: LibraryMode::Albums,
             tracks: Vec::new(),
             track_sort: TrackSort::TitleAsc,
             track_list_state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.0)),
@@ -2263,11 +2254,10 @@ impl RepriseApp {
 
         // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
-        let (sort_icon, sort_label) = if self.library.mode == LibraryMode::Tracks {
-            match self.library.track_sort {
-                TrackSort::TitleAsc => ("bars-arrow-up", self.t("lib_sort_asc")),
-                TrackSort::TitleDesc => ("bars-arrow-down", self.t("lib_sort_desc")),
-            }
+        let track_mode = self.tab == crate::Tab::LibraryTracks;
+        let (sort_icon, sort_label) = if track_mode {
+            // 单曲模式：排序走表头点击，不显示独立排序按钮。
+            ("bars-arrow-up", "")
         } else {
             match self.library.sort {
                 LibrarySort::TitleAsc => ("bars-arrow-up", self.t("lib_sort_asc")),
@@ -2309,32 +2299,25 @@ impl RepriseApp {
             .border_b_1()
             .border_color(rgb(pal.border))
             .child(div().flex_1())
-            .child(widgets::icon_button(
-                ("lib-sort", 0u32),
-                sort_icon,
-                sort_label,
-                pal,
-                false,
-                false,
-                cx,
-                |this, _, cx| {
-                    if this.library.mode == LibraryMode::Tracks {
-                        // 单曲视图：标题升/降序切换，独立持久化（track_sort）。
-                        let next = match this.library.track_sort {
-                            TrackSort::TitleAsc => TrackSort::TitleDesc,
-                            TrackSort::TitleDesc => TrackSort::TitleAsc,
-                        };
-                        this.set_track_sort(next, cx);
-                    } else {
+            .when(!track_mode, |el| {
+                el.child(widgets::icon_button(
+                    ("lib-sort", 0u32),
+                    sort_icon,
+                    sort_label,
+                    pal,
+                    false,
+                    false,
+                    cx,
+                    |this, _, cx| {
                         let next = match this.library.sort {
                             LibrarySort::TitleAsc => LibrarySort::TitleDesc,
                             LibrarySort::TitleDesc => LibrarySort::Manual,
                             LibrarySort::Manual => LibrarySort::TitleAsc,
                         };
                         this.set_library_sort(next, cx);
-                    }
-                },
-            ))
+                    },
+                ))
+            })
             .child(widgets::icon_button(
                 ("lib-rescan", 0u32),
                 "arrow-path",
@@ -2355,41 +2338,6 @@ impl RepriseApp {
                 cx,
                 |this, _, cx| this.library_pick_root(cx),
             ));
-        // 视图分段切换：专辑 / 单曲（复用语言切换的 segmented 样式）。
-        let mut mode_switch = div()
-            .flex()
-            .rounded_full()
-            .bg(rgb(pal.card_hover))
-            .p(px(3.0));
-        for (id, label, mode) in [
-            (0u32, self.t("lib_view_albums"), LibraryMode::Albums),
-            (1u32, self.t("lib_view_tracks"), LibraryMode::Tracks),
-        ] {
-            let selected = self.library.mode == mode;
-            mode_switch = mode_switch.child(widgets::click(
-                div()
-                    .id(("lib-mode", id))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(64.0))
-                    .h(px(26.0))
-                    .rounded_full()
-                    .text_sm()
-                    .bg(rgb(if selected { pal.focus_accent() } else { pal.card_hover }))
-                    .text_color(rgb(if selected { pal.accent_fg } else { pal.fg }))
-                    .child(label),
-                cx,
-                move |this, _, cx| {
-                    if this.library.mode != mode {
-                        this.library.mode = mode;
-                        this.library.expanded_track = None;
-                        cx.notify();
-                    }
-                },
-            ));
-        }
-        toolbar = toolbar.child(mode_switch);
         page = page.child(toolbar);
 
         // 根目录列表（含离线标记与移除）。
@@ -2500,7 +2448,7 @@ impl RepriseApp {
             .unwrap_or_default();
 
         let card_width = Self::album_card_width(viewport_width, maximized);
-        let content = if self.library.mode == LibraryMode::Tracks {
+        let content = if track_mode {
             // 单曲视图：内容由 render_track_table 的 uniform_list 自带虚拟滚动，此处不装配专辑墙。
             div().into_any_element()
         } else if needle.is_empty() {
@@ -2643,7 +2591,7 @@ impl RepriseApp {
             }
             results_stack.into_any_element()
         };
-        if self.library.mode == LibraryMode::Tracks {
+        if track_mode {
             // 单曲视图：表格自带 uniform_list 虚拟滚动，不经通用滚动容器。
             return page
                 .child(
@@ -2830,6 +2778,10 @@ impl RepriseApp {
             .h(px(30.0))
             .border_b_1()
             .border_color(rgb(pal.border))
+            // 批量模式下列首多出勾选框，表头同步占位保持各列垂直对齐。
+            .when(self.library.batch_selecting, |el| {
+                el.child(div().w(px(18.0)).flex_shrink_0())
+            })
             .child(header(self.t("lib_col_no"), Some(40.0), false))
             .child(widgets::click(
                 header(self.t("lib_meta_title"), None, true),

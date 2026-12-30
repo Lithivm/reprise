@@ -72,7 +72,8 @@ use reprise_runtime::player::{OutputMode, SampleKind, SourceFormat};
 /// 左侧导航叶子页面。侧栏按 `NAV` 分组渲染（下载为可展开父项，参考 gpui-kit Sidebar）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
-    Library,
+    LibraryAlbums,
+    LibraryTracks,
     DownloadSearch,
     DownloadTasks,
     DownloadSources,
@@ -84,7 +85,8 @@ impl Tab {
     /// 导航项文案。
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Library => "tab_library",
+            Tab::LibraryAlbums => "lib_view_albums",
+            Tab::LibraryTracks => "lib_view_tracks",
             Tab::DownloadSearch => "tab_download_search",
             Tab::DownloadTasks => "tab_download_tasks",
             Tab::DownloadSources => "tab_download_sources",
@@ -107,9 +109,9 @@ pub enum NavNode {
 }
 
 pub const NAV: &[NavNode] = &[
-    NavNode::Leaf {
-        tab: Tab::Library,
+    NavNode::Parent {
         icon: "musical-note",
+        children: &[Tab::LibraryAlbums, Tab::LibraryTracks],
     },
     NavNode::Parent {
         icon: "arrow-down-tray",
@@ -397,7 +399,8 @@ pub enum UiEvent {
 /// 全局状态（阶段 7）。
 pub struct RepriseApp {
     pub tab: Tab,
-    /// 侧栏可展开父组状态（下载），会话态。
+    /// 侧栏可展开父组状态（资料库/下载），会话态。
+    pub nav_library_open: bool,
     pub nav_download_open: bool,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
@@ -489,8 +492,9 @@ impl RepriseApp {
             });
         }
         let mut app = Self {
-            tab: Tab::Library,
+            tab: Tab::LibraryAlbums,
             nav_download_open: true,
+            nav_library_open: true,
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
@@ -656,6 +660,9 @@ impl RepriseApp {
         self.open_drop = None;
         // 导航落到子页时自动展开所属父组；父项点击默认进入其第一个子页。
         match tab {
+            Tab::LibraryAlbums | Tab::LibraryTracks => {
+                self.nav_library_open = true;
+            }
             Tab::DownloadSearch | Tab::DownloadTasks | Tab::DownloadSources => {
                 self.nav_download_open = true;
             }
@@ -666,7 +673,7 @@ impl RepriseApp {
             #[cfg(windows)]
             self.scan_player_endpoints();
         }
-        if tab == Tab::Library {
+        if matches!(tab, Tab::LibraryAlbums | Tab::LibraryTracks) {
             self.library_reload(cx);
             self.library_sync_watcher(cx);
         }
@@ -2251,7 +2258,9 @@ impl Render for RepriseApp {
                 ));
             }
             tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
-                if tab == Tab::Library && this.tab == Tab::Library {
+                if this.tab == tab
+                    && matches!(tab, Tab::LibraryAlbums | Tab::LibraryTracks)
+                {
                     this.library_close_album();
                 }
                 this.select_tab(tab, cx);
@@ -2263,12 +2272,19 @@ impl Render for RepriseApp {
                     tab_bar = render_nav_leaf(tab_bar, *tab, icon, false, self, cx);
                 }
                 NavNode::Parent { icon, children } => {
-                    // 目前仅「下载」是可展开父项。
-                    let open = self.nav_download_open;
+                    let open = if children.contains(&Tab::LibraryAlbums) {
+                        self.nav_library_open
+                    } else {
+                        self.nav_download_open
+                    };
                     let active = children.contains(&self.tab);
                     // 选中态同子项：灰白底、常规字重。
                     let fg = pal.fg;
-                    let parent_label = "tab_download";
+                    let parent_label = if children.contains(&Tab::LibraryAlbums) {
+                        "tab_library"
+                    } else {
+                        "tab_download"
+                    };
                     let parent = div()
                         .id(("nav-parent", node_index as u64))
                         .flex()
@@ -2313,13 +2329,21 @@ impl Render for RepriseApp {
                                 )),
                             cx,
                             move |this, _, cx| {
-                                this.nav_download_open = !this.nav_download_open;
+                                if children.contains(&Tab::LibraryAlbums) {
+                                    this.nav_library_open = !this.nav_library_open;
+                                } else {
+                                    this.nav_download_open = !this.nav_download_open;
+                                }
                                 cx.notify();
                             },
                         ));
                     tab_bar = tab_bar.child(widgets::click(parent, cx, move |this, _, cx| {
                         // 默认行为：进入第一个子页（同时展开父组）。
-                        this.nav_download_open = true;
+                        if children.contains(&Tab::LibraryAlbums) {
+                            this.nav_library_open = true;
+                        } else {
+                            this.nav_download_open = true;
+                        }
                         this.select_tab(children[0], cx);
                     }));
                     if open {
@@ -2353,7 +2377,7 @@ impl Render for RepriseApp {
         }
 
         let content = match self.tab {
-            Tab::Library => {
+            Tab::LibraryAlbums | Tab::LibraryTracks => {
                 self.view_library(
                     f32::from(window.viewport_size().width),
                     f32::from(window.viewport_size().height),
