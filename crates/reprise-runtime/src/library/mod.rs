@@ -26,8 +26,8 @@ pub use loudness::{gain_db, measure_album, AlbumLoudness, TrackLoudness};
 pub use lookup::{search_recordings, MbCandidate};
 pub use metadata::{resolve_album, read_meta, AlbumIdentity, TrackMeta};
 pub use query::{
-    album_detail, list_albums, list_roots, search, stats, AlbumDetail, AlbumSort, AlbumSummary,
-    LibraryStats, RootInfo, SearchResults, TrackRow,
+    album_detail, list_albums, list_roots, list_tracks, search, stats, AlbumDetail, AlbumSort,
+    AlbumSummary, LibraryStats, RootInfo, SearchResults, TrackRow, TrackSort,
 };
 pub use replaygain::{
     compute_playback_gain, parse_gain_db, parse_peak, r128_to_replaygain, read_replaygain_tags,

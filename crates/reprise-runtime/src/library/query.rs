@@ -24,6 +24,13 @@ pub enum AlbumSort {
     TitleDesc,
 }
 
+/// 单曲视图排序（与 AlbumSort 同构；持久化独立于专辑）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackSort {
+    TitleAsc,
+    TitleDesc,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRow {
     pub id: i64,
@@ -277,6 +284,58 @@ pub fn album_detail(db: &LibraryDb, album_key: &str) -> Result<Option<AlbumDetai
     Ok(Some(AlbumDetail { album, tracks }))
 }
 
+/// 单曲视图：全库可见曲目，标题/艺人/专辑子串过滤，标题正/反序。
+///
+/// 可见性口径与 `album_detail` 一致：缺失文件（`missing_since`）与离线根不显示。
+pub fn list_tracks(db: &LibraryDb, sort: TrackSort, query: Option<&str>) -> Result<Vec<TrackRow>> {
+    let sql = format!(
+        "SELECT {TRACK_COLUMNS}
+         FROM tracks t
+         LEFT JOIN library_roots r ON r.path = t.root
+         WHERE t.missing_since IS NULL AND COALESCE(r.offline, 0) = 0"
+    );
+    let mut stmt = db
+        .conn()
+        .prepare(&sql)
+        .map_err(|e| sql_err("prepare tracks", e))?;
+    let mapped = stmt
+        .query_map([], track_from_row)
+        .map_err(|e| sql_err("query tracks", e))?;
+    let mut rows: Vec<TrackRow> = Vec::new();
+    for row in mapped {
+        rows.push(row.map_err(|e| sql_err("read track", e))?);
+    }
+    if let Some(query) = query {
+        let needle = query.trim().to_lowercase();
+        if !needle.is_empty() {
+            rows.retain(|track| {
+                matches_ci(&track.title, &needle)
+                    || matches_ci(&track.artist, &needle)
+                    || matches_ci(&track.album, &needle)
+            });
+        }
+    }
+    rows.sort_by(|a, b| {
+        let ord = (
+            a.title.to_lowercase(),
+            a.artist.to_lowercase(),
+            a.album.to_lowercase(),
+            a.id,
+        )
+            .cmp(&(
+                b.title.to_lowercase(),
+                b.artist.to_lowercase(),
+                b.album.to_lowercase(),
+                b.id,
+            ));
+        match sort {
+            TrackSort::TitleAsc => ord,
+            TrackSort::TitleDesc => ord.reverse(),
+        }
+    });
+    Ok(rows)
+}
+
 /// 跨专辑元数据搜索（专辑：标题/专辑艺人；曲目：标题/艺人/专辑艺人/专辑/流派，ASCII 大小写不敏感）。
 pub fn search(db: &LibraryDb, query: &str) -> Result<SearchResults> {
     let needle = query.trim();
@@ -433,6 +492,32 @@ mod tests {
         let mut db = LibraryDb::open(&state.join("library.db")).unwrap();
         scan(&mut db, &[root.clone()], &ScanOptions::default()).unwrap();
         (root, db, state)
+    }
+
+    #[test]
+    fn list_tracks_sorts_filters_and_respects_visibility() {
+        let (root, db, _state) = setup("list-tracks");
+        // 三首可见曲目（Alpha 两首 + beta 一首），标题为文件名去扩展名。
+        let asc = list_tracks(&db, TrackSort::TitleAsc, None).unwrap();
+        let titles: Vec<&str> = asc.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["a", "b", "c"]);
+        let desc = list_tracks(&db, TrackSort::TitleDesc, None).unwrap();
+        let titles: Vec<&str> = desc.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["c", "b", "a"]);
+
+        // 子串过滤：标题/艺人/专辑均命中。
+        assert_eq!(list_tracks(&db, TrackSort::TitleAsc, Some("b")).unwrap().len(), 2);
+
+        // 可见性：标记缺失后不再出现。
+        db.conn()
+            .execute(
+                "UPDATE tracks SET missing_since = '2026-01-01' WHERE title = 'a'",
+                [],
+            )
+            .unwrap();
+        let visible = list_tracks(&db, TrackSort::TitleAsc, None).unwrap();
+        assert_eq!(visible.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
