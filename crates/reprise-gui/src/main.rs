@@ -619,29 +619,6 @@ impl RepriseApp {
     }
 
     /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
-    pub fn kit_slider(
-        &mut self,
-        id: &'static str,
-        value: f32,
-        handler: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, f32, bool),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_component::slider::Slider {
-        let app = cx.entity();
-        let state = app.update(cx, |this, cx| {
-            if let Some(existing) = this.kit_sliders.get(id) {
-                return existing.clone();
-            }
-            let created =
-                cx.new(|cx| kit::KitSlider::new(value, app.clone(), id, handler, cx));
-            this.kit_sliders.insert(id, created.clone());
-            created
-        });
-        state.update(cx, |slider, cx| slider.sync(value, window, cx));
-        state.read(cx).element()
-    }
-
-    /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
     pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         if tab == Tab::Settings {

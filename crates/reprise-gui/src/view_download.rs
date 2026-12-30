@@ -799,6 +799,7 @@ impl RepriseApp {
             .text_sm()
             .child(self.t("song_concurrency"))
             .child(widgets::dropdown(
+                &mut self.kit_selects,
                 window,
                 cx,
                 pal,
@@ -1114,6 +1115,7 @@ impl RepriseApp {
             .text_sm()
             .child(self.t("song_concurrency"))
             .child(widgets::dropdown(
+                &mut self.kit_selects,
                 window,
                 cx,
                 pal,

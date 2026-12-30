@@ -1209,6 +1209,7 @@ impl RepriseApp {
                     .map(|(key, label, _)| (*key, (*label).to_owned()))
                     .collect();
                 let reference_drop = widgets::dropdown(
+                    &mut self.kit_selects,
                     window,
                     cx,
                     pal,

@@ -336,6 +336,7 @@ impl RepriseApp {
             .gap_1()
             .child(div().text_sm().text_color(rgb(pal.muted)).child(label))
             .child(widgets::dropdown(
+                &mut self.kit_selects,
                 window,
                 cx,
                 pal,

@@ -1,8 +1,10 @@
 //! 通用交互/展示组件：统一鼠标点击（on_mouse_down + stop_propagation + notify）、
 //! 图标按钮（tooltip/禁用态）、toggle chip、质量链拖拽编辑器、tooltip 视图。
 
+use std::collections::HashMap;
+
 use gpui::{
-    Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
+    Context, Div, ElementId, Entity, Half, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba, size,
 };
@@ -19,6 +21,7 @@ use crate::i18n::{Lang, quality_label};
 
 /// 下拉选择（gpui-kit Select + 动态选项同步）；回调签名保持不变。
 pub fn dropdown(
+    selects: &mut HashMap<&'static str, Entity<kit::KitSelect>>,
     window: &mut Window,
     cx: &mut Context<RepriseApp>,
     pal: Palette,
@@ -28,6 +31,7 @@ pub fn dropdown(
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
 ) -> gpui_component::select::Select<kit::SelectDelegate> {
     dropdown_owned(
+        selects,
         window,
         cx,
         pal,
@@ -42,6 +46,7 @@ pub fn dropdown(
 }
 
 pub fn dropdown_owned(
+    selects: &mut HashMap<&'static str, Entity<kit::KitSelect>>,
     window: &mut Window,
     cx: &mut Context<RepriseApp>,
     pal: Palette,
@@ -55,16 +60,15 @@ pub fn dropdown_owned(
         .map(|(key, label)| kit::SelectOption { key, label })
         .collect();
     let app = cx.entity();
-    let state = app.update(cx, |this, cx| {
-        if let Some(existing) = this.kit_selects.get(id) {
-            return existing.clone();
-        }
+    let state = if let Some(existing) = selects.get(id) {
+        existing.clone()
+    } else {
         let created = cx.new(|cx| {
-            kit::KitSelect::new(id, opts.clone(), current, app.clone(), select, window, cx)
+            kit::KitSelect::new(id, opts.clone(), current, app, select, window, cx)
         });
-        this.kit_selects.insert(id, created.clone());
+        selects.insert(id, created.clone());
         created
-    });
+    };
     state.update(cx, |this, cx| this.sync(opts, current, window, cx));
     state
         .read(cx)
@@ -322,17 +326,7 @@ pub fn text_button(
         .bg(rgb(bg))
         .text_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(fg))
-        .when(!disabled, |btn| {
-            btn.hover(move |s| {
-                let (hover_bg, hover_border) = match kind {
-                    ButtonKind::Primary => (pal.focus_accent(), pal.focus_accent()),
-                    ButtonKind::Secondary => (pal.border, pal.focus_accent()),
-                    ButtonKind::Danger => (pal.border, pal.danger),
-                };
-                s.bg(rgb(hover_bg)).border_color(rgb(hover_border))
-            })
-        });
+        .text_color(rgb(fg));
     if let Some(icon_name) = icon_name {
         btn = btn.icon(kit::heroicon(icon_name));
     }
@@ -375,16 +369,6 @@ pub fn icon_button(
         }))
         .bg(rgb(bg))
         .text_color(rgb(fg))
-        .when(!disabled, |btn| {
-            btn.hover(move |s| {
-                s.bg(rgb(if primary {
-                    pal.focus_accent()
-                } else {
-                    pal.border
-                }))
-                .border_color(rgb(pal.focus_accent()))
-            })
-        })
         .on_click(move |_, window, cx| {
             entity.update(cx, |this, cx| handler(this, window, cx));
         })
@@ -410,14 +394,7 @@ pub fn chip(
         .border_color(rgb(pal.control_border()))
         .text_sm()
         .bg(rgb(if active { pal.accent_soft } else { pal.card }))
-        .text_color(rgb(if active { pal.fg } else { pal.muted }))
-        .hover(move |s| {
-            s.bg(rgb(if active {
-                pal.accent_soft
-            } else {
-                pal.card_hover
-            }))
-        });
+        .text_color(rgb(if active { pal.fg } else { pal.muted }));
     if active {
         btn = btn.icon(kit::heroicon("check"));
     }

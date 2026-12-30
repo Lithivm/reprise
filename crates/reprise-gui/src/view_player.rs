@@ -586,7 +586,6 @@ impl RepriseApp {
                 .border_color(rgba(if disabled { 0xffffff22 } else { 0xffffff44 }))
                 .bg(rgba(if disabled { 0xffffff12 } else { 0xffffff22 }))
                 .text_color(rgb(fg))
-                .hover(move |style| style.bg(rgba(0xffffff38)))
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| handler(this, window, cx));
                 })
@@ -678,7 +677,7 @@ impl RepriseApp {
             .or_else(|| self.player.last_output.as_ref().map(|output| output.source.signal.rate))
             .unwrap_or(44_100)
             .max(1);
-        let progress_bar = kit_slider(cx, window, "fullscreen-progress", shown_progress)
+        let progress_bar = kit_slider(&mut self.kit_sliders, cx.entity(), window, "fullscreen-progress", shown_progress, cx)
             .disabled(duration.is_none())
             .h(px(24.0 * ui))
             .bg(rgb(0xffffffee))
@@ -1381,7 +1380,7 @@ impl RepriseApp {
                 (snapshot.position as f32 / duration as f32).min(1.0)
             })
         });
-        let track_bar = kit_slider(cx, window, "player-progress", progress)
+        let track_bar = kit_slider(&mut self.kit_sliders, cx.entity(), window, "player-progress", progress, cx)
             .disabled(seekable.is_none())
             .h(px(7.0))
             .bg(rgb(palette.muted))
@@ -1569,10 +1568,12 @@ impl RepriseApp {
             ))
             .content(repeat_button);
         let volume = kit_slider(
-            cx,
+            &mut self.kit_sliders,
+            cx.entity(),
             window,
             "player-volume-slider",
             f32::from(self.settings.playback_volume) / 100.0,
+            cx,
         )
         .h(px(24.0))
             .w(px(65.0))
@@ -2034,6 +2035,7 @@ impl RepriseApp {
             panel = panel.child(div().text_sm().text_color(rgb(palette.muted)).child(status));
         }
         panel = panel.child(widgets::dropdown_owned(
+                &mut self.kit_selects,
                 window,
                 cx,
                 palette,
@@ -2611,7 +2613,6 @@ fn player_icon_button(
             .h(px(30.0))
             .flex_shrink_0()
             .text_color(rgb(color))
-            .hover(move |style| style.bg(rgb(palette.card_hover)))
             .on_click(move |_, window, cx| {
                 entity.update(cx, |this, cx| handler(this, window, cx));
             }),
@@ -3152,13 +3153,22 @@ fn lyrics_canvas(
 }
 
 fn kit_slider(
-    cx: &mut Context<RepriseApp>,
+    sliders: &mut HashMap<&'static str, Entity<kit::KitSlider>>,
+    app: Entity<RepriseApp>,
     window: &mut Window,
     id: &'static str,
     value: f32,
+    cx: &mut Context<RepriseApp>,
 ) -> gpui_component::slider::Slider {
-    let app = cx.entity();
-    app.update(cx, |this, cx| this.kit_slider(id, value, apply_slider_event, window, cx))
+    let state = if let Some(existing) = sliders.get(id) {
+        existing.clone()
+    } else {
+        let created = cx.new(|cx| kit::KitSlider::new(value, app, id, apply_slider_event, cx));
+        sliders.insert(id, created.clone());
+        created
+    };
+    state.update(cx, |slider, cx| slider.sync(value, window, cx));
+    state.read(cx).element()
 }
 
 /// gpui-kit Slider 事件统一回写：进度预览/释放后 seek、音量即时生效。
