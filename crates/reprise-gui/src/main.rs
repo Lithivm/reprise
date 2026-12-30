@@ -410,8 +410,6 @@ pub struct RepriseApp {
     pub qr_polling: bool,
     /// 打开的下拉（模态并发/设置下拉共用一个槽）。
     pub open_drop: Option<widgets::Dropdown>,
-    /// 下拉浮层是否正在收起（弹簧动画中，面板仍需构建）。
-    pub drop_closing: bool,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
     #[cfg(windows)]
@@ -523,7 +521,6 @@ impl RepriseApp {
             devices: view_devices::DeviceAdminState::default(),
             update: view_update::UpdateState::default(),
             open_drop: None,
-            drop_closing: false,
             library: view_library::LibraryUiState::new(cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),
@@ -2298,7 +2295,7 @@ impl Render for RepriseApp {
         if let Some(confirm) = self.render_device_confirm(cx) {
             root = root.child(confirm);
         }
-        if let Some(menu) = self.dropdown_overlay(window, cx) {
+        if let Some(menu) = self.dropdown_overlay(cx) {
             root = root.child(menu);
         }
         if let Some(menu) = self.render_track_menu(cx) {
