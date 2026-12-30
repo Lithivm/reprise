@@ -571,6 +571,7 @@ impl RepriseApp {
         } else {
             "player_resume"
         });
+        let control_palette = fullscreen_palette();
         let control_button = |id: (&'static str, u32),
                               icon_name: &'static str,
                               tooltip: String,
@@ -579,7 +580,7 @@ impl RepriseApp {
                               disabled: bool,
                               cx: &mut Context<Self>,
                               handler: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let fg = if disabled { 0xffffff66 } else { 0xffffffff };
+            let fg = if disabled { control_palette.muted } else { 0xffffffff };
             let btn = div()
                 .id(id)
                 .flex()
@@ -753,7 +754,6 @@ impl RepriseApp {
                 || "–:––".to_owned(),
                 |total| format!("−{}", fmt_player_clock(total.saturating_sub(displayed_ms))),
             ));
-        let control_palette = fullscreen_palette();
         let view_buttons = div()
             .flex()
             .gap(px(8.0 * ui))
@@ -1392,8 +1392,12 @@ impl RepriseApp {
         let busy = player.busy();
         let current = player.current();
         let info = current.and_then(|track| self.player.track_info.get(&track.path));
-        let title =
-            current.map_or_else(|| self.t("player_idle").into(), |track| track.title.clone());
+        let has_playback = current.is_some() || busy || paused;
+        let title = if has_playback {
+            current.map_or_else(|| self.t("player_idle").into(), |track| track.title.clone())
+        } else {
+            "".into()
+        };
         let subtitle = self
             .player
             .error
@@ -1527,7 +1531,6 @@ impl RepriseApp {
                     .child(track_bar),
             )
             ;
-        let has_playback = current.is_some() || busy || paused;
         let now_playing = now_playing.when(has_playback, |el| {
             el.child(
                 div()
@@ -1624,6 +1627,7 @@ impl RepriseApp {
                 .window_control_area(WindowControlArea::Drag)
         };
         div()
+            .relative()
             .flex()
             .items_center()
             .flex_1()
@@ -1677,6 +1681,20 @@ impl RepriseApp {
                 Self::toggle_playback_queue,
             ))
             .child(drag_space())
+            .when(!has_playback, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .line_height(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("player_idle")),
+                )
+            })
     }
 
     pub fn view_player_panel(
