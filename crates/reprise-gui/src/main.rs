@@ -2228,34 +2228,35 @@ impl Render for RepriseApp {
                                cx: &mut Context<RepriseApp>|
          -> gpui::Div {
             let active = tab == this.tab;
-            let fg = if active { pal.accent_text } else { pal.fg };
+            // 选中态用灰白（card），不用强调色。
+            let fg = pal.fg;
             let mut item = div()
                 .id(("nav", tab as usize))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .when(indent, |el| el.pl(px(28.0)))
+                .when(indent, |el| el.pl(px(38.0)))
                 .px(px(10.0))
                 .h(px(if indent { 36.0 } else { 42.0 }))
                 .rounded_lg()
                 .cursor_pointer()
-                .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
+                .bg(rgb(if active { pal.card } else { pal.sidebar }))
                 .text_color(rgb(fg))
                 .hover(move |s| {
                     s.bg(rgb(if active {
-                        pal.accent_soft
+                        pal.card
                     } else {
                         pal.card_hover
                     }))
                 });
             if indent {
-                item = item.text_size(px(15.0)).font_weight(gpui::FontWeight::MEDIUM);
+                item = item.text_size(px(15.0)).font_weight(gpui::FontWeight::NORMAL);
             } else {
                 item = item
                     .child(crate::icons::icon(icon, fg, 19.0))
                     .text_size(px(18.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD);
+                    .font_weight(gpui::FontWeight::NORMAL);
             }
             item = item.child(div().flex_1().child(this.t(tab.label())));
             if tab == Tab::DownloadTasks && active_jobs > 0 {
@@ -2285,7 +2286,8 @@ impl Render for RepriseApp {
                         self.nav_settings_open
                     };
                     let active = children.contains(&self.tab);
-                    let fg = if active { pal.accent_text } else { pal.fg };
+                    // 选中态同子项：灰白底、常规字重。
+                    let fg = pal.fg;
                     let parent_label = if download { "tab_download" } else { "tab_settings" };
                     let parent = div()
                         .id(("nav-parent", node_index as u64))
@@ -2297,11 +2299,11 @@ impl Render for RepriseApp {
                         .h(px(42.0))
                         .rounded_lg()
                         .cursor_pointer()
-                        .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
+                        .bg(rgb(if active { pal.card } else { pal.sidebar }))
                         .text_color(rgb(fg))
                         .hover(move |s| {
                             s.bg(rgb(if active {
-                                pal.accent_soft
+                                pal.card
                             } else {
                                 pal.card_hover
                             }))
@@ -2311,7 +2313,7 @@ impl Render for RepriseApp {
                             div()
                                 .flex_1()
                                 .text_size(px(18.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(self.t(parent_label)),
                         )
                         // 父项展开指示：右→下，随展开状态旋转（无动画，参考 Select 的干脆感）。
