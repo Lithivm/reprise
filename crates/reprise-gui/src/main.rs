@@ -2301,7 +2301,7 @@ impl Render for RepriseApp {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .when(indent, |el| el.pl(px(38.0)))
+                .when(indent, |el| el.pl(px(10.0)))
                 .px(px(10.0))
                 .h(px(if indent { 36.0 } else { 42.0 }))
                 .rounded_lg()
@@ -2400,9 +2400,19 @@ impl Render for RepriseApp {
                         cx.notify();
                     }));
                     if open {
+                        // 子项包在带左竖线的缩进容器内（参考 gpui-kit Sidebar 演示的层级线）。
+                        let mut sub = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .ml(px(16.0))
+                            .border_l_1()
+                            .border_color(rgb(pal.border))
+                            .pl(px(10.0));
                         for child in children.iter() {
-                            tab_bar = render_nav_leaf(tab_bar, *child, "", true, self, cx);
+                            sub = render_nav_leaf(sub, *child, "", true, self, cx);
                         }
+                        tab_bar = tab_bar.child(sub);
                     }
                 }
             }

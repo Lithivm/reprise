@@ -288,7 +288,6 @@ impl RepriseApp {
         content = content
             .child(wrap(anchors, Tab::SettingsGeneral, appearance))
             .child(wrap(anchors, Tab::SettingsGeneral, network))
-            .child(wrap(anchors, Tab::SettingsGeneral, update))
             .child(wrap(anchors, Tab::SettingsLoudness, replaygain));
         if let Some(playback) = playback {
             content = content
@@ -300,7 +299,9 @@ impl RepriseApp {
             .child(wrap(anchors, Tab::SettingsDownload, transfer))
             .child(wrap(anchors, Tab::SettingsDownload, quality))
             .child(wrap(anchors, Tab::SettingsDownload, devices))
-            .child(wrap(anchors, Tab::SettingsSearch, search_sources));
+            .child(wrap(anchors, Tab::SettingsSearch, search_sources))
+            // 更新卡片始终压轴在最底部。
+            .child(wrap(anchors, Tab::SettingsGeneral, update));
         let container_cell = self.settings_container.clone();
         let page_scroll = widgets::scroll_with_handle("settings-scroll", &self.settings_scroll)
             .child(content)
