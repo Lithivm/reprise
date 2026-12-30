@@ -2338,13 +2338,13 @@ impl Render for RepriseApp {
                             },
                         ));
                     tab_bar = tab_bar.child(widgets::click(parent, cx, move |this, _, cx| {
-                        // 默认行为：进入第一个子页（同时展开父组）。
+                        // 整行点击 = 收/展（导航到子页由子项承担）。
                         if children.contains(&Tab::LibraryAlbums) {
-                            this.nav_library_open = true;
+                            this.nav_library_open = !this.nav_library_open;
                         } else {
-                            this.nav_download_open = true;
+                            this.nav_download_open = !this.nav_download_open;
                         }
-                        this.select_tab(children[0], cx);
+                        cx.notify();
                     }));
                     if open {
                         // 子项包在带左竖线的缩进容器内（参考 gpui-kit Sidebar 演示的层级线）。
