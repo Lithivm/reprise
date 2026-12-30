@@ -11,6 +11,10 @@ use crate::RepriseApp;
 use crate::icons::icon;
 use crate::theme::{Palette, metrics};
 use crate::i18n::{Lang, quality_label};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::time::Instant;
+use std::rc::Rc;
 
 pub struct Dropdown {
     id: &'static str,
@@ -763,9 +767,384 @@ pub fn chain_editor<T: 'static>(
     )
 }
 
+/// 展开动效：自研阻尼弹簧（周期 0.28s、阻尼比 0.7），展开时略微过冲后回落。
+///
+/// 不依赖 gpui-kit：只借用 GPUI 自身的渲染原语（测量 + 裁剪）。
+pub struct RevealSpring {
+    position: f32,
+    velocity: f32,
+    /// 目标进度（1=展开，0=收起）。
+    target: f32,
+}
+
+/// 弹簧周期（秒）：越小越快。
+const REVEAL_PERIOD: f32 = 0.28;
+/// 阻尼比：1.0 为临界阻尼（无过冲），小于 1 会回弹。
+const REVEAL_DAMPING_RATIO: f32 = 0.7;
+
+impl RevealSpring {
+    /// 从 `position` 起步（速度为零）。
+    pub fn new(position: f32) -> Self {
+        Self {
+            position,
+            velocity: 0.0,
+            target: position,
+        }
+    }
+
+    pub fn position(&self) -> f32 {
+        self.position
+    }
+
+    /// 目标进度。
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// 设定目标进度；保留当前速度，便于动画中途反向。
+    pub fn set_target(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// 直接设置位置与速度（用于「减少动效」时直接跳到目标）。
+    pub fn set(&mut self, position: f32, velocity: f32) {
+        self.position = position;
+        self.velocity = velocity;
+    }
+
+    /// 速度（单位：进度/秒）。
+    pub fn velocity(&self) -> f32 {
+        self.velocity
+    }
+
+    /// 向目标推进 `dt` 秒，返回是否已到位。
+    ///
+    /// 固定步长子步进（1/240s），避免帧长波动导致积分发散。
+    pub fn advance(&mut self, dt: f32) -> bool {
+        let target = self.target;
+        let omega = std::f32::consts::TAU / REVEAL_PERIOD;
+        let stiffness = omega * omega;
+        let damping = 2.0 * REVEAL_DAMPING_RATIO * omega;
+        let mut remaining = dt.min(0.1);
+        let step = 1.0 / 240.0;
+        while remaining > 0.0 {
+            let h = remaining.min(step);
+            let accel = -stiffness * (self.position - target) - damping * self.velocity;
+            self.velocity += accel * h;
+            self.position += self.velocity * h;
+            remaining -= h;
+        }
+        self.settled()
+    }
+
+    /// 位置与速度都到位才算停。
+    pub fn settled(&self) -> bool {
+        (self.position - self.target).abs() < 0.001 && self.velocity.abs() < 0.02
+    }
+}
+
+/// 一组按曲目 ID 索引的展开弹簧。
+///
+/// 目标进度由调用方给出（展开的曲目趋向 1，其余趋向 0）；收起完成（进度归零并静止）
+/// 后条目被移除，对应面板内容随之卸载。
+pub struct RevealSprings {
+    springs: HashMap<i64, RevealSpring>,
+}
+
+impl RevealSprings {
+    pub fn new() -> Self {
+        Self {
+            springs: HashMap::new(),
+        }
+    }
+
+    /// 某条目的当前进度（0=收起，1=展开）；条目不存在时为 0。
+    pub fn progress(&self, id: i64) -> f32 {
+        self.springs.get(&id).map_or(0.0, |spring| spring.position())
+    }
+
+    /// 条目是否存在：存在即表示该面板内容需要挂载。
+    pub fn contains(&self, id: i64) -> bool {
+        self.springs.contains_key(&id)
+    }
+
+    /// 清空全部条目（切换专辑时调用）。
+    pub fn clear(&mut self) {
+        self.springs.clear();
+    }
+
+    /// 推进全部弹簧，返回是否仍有动画未结束。
+    ///
+    /// `expanded` 是当前展开的曲目（同时只展开一首）；`reduce_motion` 时直接跳到目标。
+    pub fn advance(&mut self, expanded: Option<i64>, dt: f32, reduce_motion: bool) -> bool {
+        // 展开目标必须先有弹簧，才能从 0 起步展开。
+        if let Some(id) = expanded {
+            self.springs.entry(id).or_insert_with(|| RevealSpring::new(0.0));
+        }
+        let mut animating = false;
+        self.springs.retain(|&id, spring| {
+            let target = if expanded == Some(id) { 1.0 } else { 0.0 };
+            spring.set_target(target);
+            if reduce_motion {
+                spring.set(target, 0.0);
+            } else {
+                spring.advance(dt);
+            }
+            let settled = spring.settled();
+            animating |= !settled;
+            // 收起完成 → 卸载内容
+            !(settled && target == 0.0)
+        });
+        animating
+    }
+}
+
+/// 展开箭头：与面板共用同一进度，`chevron-down` 旋转 0°→180°。
+///
+/// 进度允许略微超过 1（弹簧过冲）：箭头会越过 180° 再回落，形成回弹。
+pub fn reveal_chevron(progress: f32, color: u32, size: f32) -> gpui::Svg {
+    icon("chevron-down", color, size).with_transformation(gpui::Transformation::rotate(
+        gpui::radians(progress.clamp(0.0, 1.08) * std::f32::consts::PI),
+    ))
+}
+
+/// 展开进度注册表：按元素 ID 索引的弹簧 + 各自的上一帧时间。
+///
+/// 存为 gpui 全局状态，让「哪一行在展开」与动效进度脱离视图状态存活，
+/// 多视图共用同一套驱动（gpui-kit Accordion 的自绘等价物）。
+struct RevealRegistry {
+    springs: HashMap<String, (RevealSpring, Instant)>,
+}
+
+impl Default for RevealRegistry {
+    fn default() -> Self {
+        Self {
+            springs: HashMap::new(),
+        }
+    }
+}
+
+impl gpui::Global for RevealRegistry {}
+
+/// 取某条目的展开进度（0=收起，1=展开），并把弹簧推向目标。
+///
+/// 每帧渲染时对每行各调用一次：首次调用创建弹簧并从 0 起步展开；
+/// 之后每帧由动画循环（`window.request_animation_frame`）驱动推进。
+/// 收起完成（进度归零并静止）的条目会被移除，面板内容随之卸载。
+pub fn reveal_progress(
+    id: impl Into<ElementId>,
+    expanded: bool,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> f32 {
+    let key = format!("{:?}", id.into());
+    cx.update_default_global(|registry: &mut RevealRegistry, _| {
+        let now = Instant::now();
+        let entry = registry
+            .springs
+            .entry(key.clone())
+            .or_insert_with(|| (RevealSpring::new(0.0), now));
+        let (spring, last) = entry;
+        let dt = now.duration_since(*last).as_secs_f32().min(0.1);
+        *last = now;
+        spring.set_target(if expanded { 1.0 } else { 0.0 });
+        spring.advance(dt);
+        let position = spring.position();
+        // 收起完成（归零且静止）→ 移除条目，面板内容随之卸载。
+        let settled = spring.settled() && !expanded;
+        if settled {
+            registry.springs.remove(&key);
+        } else {
+            window.request_animation_frame();
+        }
+        position
+    })
+}
+
+/// 展开容器：按 `progress` 裁剪内容高度（内容高度取自上一帧测量，首次展开先量后放）。
+///
+/// 高度进度夹在 1.0 内：过冲只体现在箭头上，避免面板高出内容、让下方列表抖动。
+pub fn reveal(id: impl Into<ElementId>, progress: f32, content: impl IntoElement) -> Reveal {
+    Reveal {
+        id: id.into(),
+        progress: progress.max(0.0),
+        content: content.into_any_element(),
+    }
+}
+
+pub struct Reveal {
+    id: ElementId,
+    progress: f32,
+    content: gpui::AnyElement,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RevealState {
+    height: Option<Pixels>,
+}
+
+impl gpui::Element for Reveal {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        let height = window.with_element_state(
+            global_id.expect("Reveal must have an id"),
+            |state: Option<RevealState>, _| {
+                let state = state.unwrap_or_default();
+                (state.height, state)
+            },
+        );
+        let mut style = gpui::Style::default();
+        style.size.width = gpui::relative(1.0).into();
+        style.size.height = px(height.map_or(0.0, |height| f32::from(height) * self.progress.min(1.0))).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Self::PrepaintState {
+        if self.progress == 0.0 {
+            return;
+        }
+        let measured = self.content.layout_as_root(
+            size(
+                gpui::AvailableSpace::Definite(bounds.size.width),
+                gpui::AvailableSpace::MinContent,
+            ),
+            window,
+            cx,
+        );
+        let changed = window.with_element_state(
+            global_id.expect("Reveal must have an id"),
+            |state: Option<RevealState>, _| {
+                let mut state = state.unwrap_or_default();
+                let changed = state.height != Some(measured.height);
+                state.height = Some(measured.height);
+                (changed, state)
+            },
+        );
+        if changed {
+            window.request_animation_frame();
+        }
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            self.content.prepaint_at(bounds.origin, window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if self.progress == 0.0 {
+            return;
+        }
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            self.content.paint(window, cx);
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_spring_overshoots_then_settles() {
+        let mut spring = RevealSpring::new(0.0);
+        spring.set_target(1.0);
+        let mut max: f32 = 0.0;
+        let mut settled = false;
+        for _ in 0..240 {
+            settled = spring.advance(1.0 / 60.0);
+            max = max.max(spring.position());
+            if settled {
+                break;
+            }
+        }
+        assert!(settled, "弹簧应收敛到位");
+        assert!(max > 1.0, "应有过冲（回弹），实际最大 {max}");
+        assert!((spring.position() - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn reveal_spring_collapses_back_to_zero() {
+        let mut spring = RevealSpring::new(1.0);
+        spring.set_target(0.0);
+        let mut settled = false;
+        for _ in 0..240 {
+            settled = spring.advance(1.0 / 60.0);
+            if settled {
+                break;
+            }
+        }
+        assert!(settled);
+        assert!(spring.position().abs() < 0.01);
+    }
+
+    #[test]
+    fn reveal_springs_advance_and_prune() {
+        let mut springs = RevealSprings::new();
+        // 未展开时没有条目。
+        assert!(!springs.contains(7));
+        assert_eq!(springs.progress(7), 0.0);
+        // 展开目标会创建条目并趋向 1。
+        let mut animating = true;
+        for _ in 0..240 {
+            animating = springs.advance(Some(7), 1.0 / 60.0, false);
+            if !animating {
+                break;
+            }
+        }
+        assert!(!animating);
+        assert!(springs.contains(7));
+        assert!((springs.progress(7) - 1.0).abs() < 0.01);
+        // 收起：趋向 0，收敛后条目被移除（内容卸载）。
+        let mut animating = true;
+        for _ in 0..240 {
+            animating = springs.advance(None, 1.0 / 60.0, false);
+            if !animating {
+                break;
+            }
+        }
+        assert!(!animating);
+        assert!(!springs.contains(7));
+    }
+
+    #[test]
+    fn reveal_springs_reduce_motion_jumps() {
+        let mut springs = RevealSprings::new();
+        springs.advance(Some(3), 0.0, true);
+        assert!((springs.progress(3) - 1.0).abs() < 0.001);
+        springs.advance(None, 0.0, true);
+        assert!(!springs.contains(3));
+    }
 
     #[test]
     fn chain_move_remove_add() {
