@@ -41,10 +41,10 @@
 
 ### 单曲视图（foobar2000 风行式表格）
 
-- [ ] **数据层**：`library/query.rs` 新增 `list_tracks(db, TrackSort, query)`，排序枚举与 AlbumSort 同构（TitleAsc/TitleDesc），可见性口径与 `album_detail` 一致；单测对齐。
-- [ ] **表格 UI**：资料库页内「专辑 / 单曲」分段切换；`uniform_list` 虚拟滚动（行高 32px、无背景 + 底部分割线、表头点击排序）、双击播放（队列 = 过滤后全量曲目）、右键复用 TrackContextMenu；排序持久化 `track_sort`（独立于专辑）。
-- [ ] **行展开与批量**：行尾 chevron 复用 Reveal 弹簧 + render_track_expand（抽共用）；批量选择接入现有 checkbox/批量编辑。
-- [ ] **日志页表格化**：表头列（时间/级别/模块/消息）+ 行分割线；时间升降序 toggle，持久化 `log_sort_desc`（独立字段）。
+- [x] **数据层**：`library/query.rs` 新增 `list_tracks(db, TrackSort, query)`，排序枚举与 AlbumSort 同构（TitleAsc/TitleDesc），可见性口径与 `album_detail` 一致；单测对齐。
+- [x] **表格 UI**：资料库页内「专辑 / 单曲」分段切换；`uniform_list` 虚拟滚动（行高 32px、无背景 + 底部分割线、表头点击排序）、双击播放（队列 = 过滤后全量曲目）、右键复用 TrackContextMenu；排序持久化 `track_sort`（独立于专辑）。
+- [x] **行展开与批量**：行尾 chevron 复用 Reveal 弹簧 + render_track_expand（抽共用）；批量选择接入现有 checkbox/批量编辑。
+- [x] **日志页表格化**：表头列（时间/级别/模块/消息）+ 行分割线；时间升降序 toggle，持久化 `log_sort_desc`（独立字段）。
 
 - [ ] 暂缓/低价值：`REPLAYGAIN_REFERENCE_LOUDNESS` 标签（lofty 不支持自定义键）、显式专辑分组键（同上）、歌词编辑、冲突检测/备份/局部刷新（已确认全局增量重扫足够）、歌词正文检索（只做元数据；歌词展示/全屏歌词已完成，见 `DONE.md`）。
 - [ ] 暂缓：重复检测（仅能抓字节完全相同副本，标签改动/换格式抓不到，价值低）。
