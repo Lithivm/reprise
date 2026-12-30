@@ -69,16 +69,75 @@ use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceRes
 #[cfg(windows)]
 use reprise_runtime::player::{OutputMode, SampleKind, SourceFormat};
 
-/// 左侧 tab 顺序即定稿顺序。
+/// 左侧导航叶子页面。侧栏按 `NAV` 分组渲染（下载/设置为可展开父项，参考 gpui-kit Sidebar）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Library,
-    Download,
-    Queue,
-    Account,
+    DownloadSearch,
+    DownloadTasks,
+    DownloadSources,
     Logs,
-    Settings,
+    SettingsGeneral,
+    SettingsPlayback,
+    SettingsDownload,
+    SettingsSearch,
+    SettingsLoudness,
 }
+
+impl Tab {
+    /// 导航项文案。
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Library => "tab_library",
+            Tab::DownloadSearch => "tab_download_search",
+            Tab::DownloadTasks => "tab_download_tasks",
+            Tab::DownloadSources => "tab_download_sources",
+            Tab::Logs => "tab_logs",
+            Tab::SettingsGeneral => "settings_cat_general",
+            Tab::SettingsPlayback => "settings_cat_playback",
+            Tab::SettingsDownload => "settings_cat_download",
+            Tab::SettingsSearch => "settings_cat_search",
+            Tab::SettingsLoudness => "settings_cat_loudness",
+        }
+    }
+}
+
+/// 侧栏导航定义：父项可展开，子项为叶子页。
+pub enum NavNode {
+    Leaf {
+        tab: Tab,
+        icon: &'static str,
+    },
+    Parent {
+        icon: &'static str,
+        children: &'static [Tab],
+    },
+}
+
+pub const NAV: &[NavNode] = &[
+    NavNode::Leaf {
+        tab: Tab::Library,
+        icon: "musical-note",
+    },
+    NavNode::Parent {
+        icon: "arrow-down-tray",
+        children: &[Tab::DownloadSearch, Tab::DownloadTasks, Tab::DownloadSources],
+    },
+    NavNode::Leaf {
+        tab: Tab::Logs,
+        icon: "document-text",
+    },
+    NavNode::Parent {
+        icon: "cog-6-tooth",
+        children: &[
+            Tab::SettingsGeneral,
+            Tab::SettingsPlayback,
+            Tab::SettingsDownload,
+            Tab::SettingsSearch,
+            Tab::SettingsLoudness,
+        ],
+    },
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SearchFilter {
@@ -87,15 +146,6 @@ pub enum SearchFilter {
     Albums,
     Artists,
 }
-
-pub const TABS: [(Tab, &str, &str); 6] = [
-    (Tab::Library, "tab_library", "musical-note"),
-    (Tab::Download, "tab_download", "arrow-down-tray"),
-    (Tab::Queue, "tab_queue", "queue-list"),
-    (Tab::Account, "tab_account", "user-circle"),
-    (Tab::Logs, "tab_logs", "document-text"),
-    (Tab::Settings, "tab_settings", "cog-6-tooth"),
-];
 
 /// 队列任务的可重建参数（Apple / Qobuz / 网易云）。
 #[derive(Clone)]
@@ -361,6 +411,9 @@ pub enum UiEvent {
 /// 全局状态（阶段 7）。
 pub struct RepriseApp {
     pub tab: Tab,
+    /// 侧栏可展开父组状态（下载/设置），会话态。
+    pub nav_download_open: bool,
+    pub nav_settings_open: bool,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
     dropdown_focus: gpui::FocusHandle,
@@ -452,6 +505,8 @@ impl RepriseApp {
         }
         let mut app = Self {
             tab: Tab::Library,
+            nav_download_open: true,
+            nav_settings_open: false,
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
@@ -610,10 +665,22 @@ impl RepriseApp {
     pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.open_drop = None;
-        if tab == Tab::Settings {
-            self.ensure_apple_devices_loaded(cx);
-            #[cfg(windows)]
-            self.scan_player_endpoints();
+        // 导航落到子页时自动展开所属父组（对话框跳转等场景）。
+        match tab {
+            Tab::DownloadSearch | Tab::DownloadTasks | Tab::DownloadSources => {
+                self.nav_download_open = true;
+            }
+            Tab::SettingsGeneral
+            | Tab::SettingsPlayback
+            | Tab::SettingsDownload
+            | Tab::SettingsSearch
+            | Tab::SettingsLoudness => {
+                self.nav_settings_open = true;
+                self.ensure_apple_devices_loaded(cx);
+                #[cfg(windows)]
+                self.scan_player_endpoints();
+            }
+            _ => {}
         }
         if tab == Tab::Library {
             self.library_reload(cx);
@@ -2153,17 +2220,24 @@ impl Render for RepriseApp {
             .iter()
             .filter(|item| item.status == ItemStatus::Running)
             .count();
-        for (t, label, icon) in TABS {
-            let active = t == self.tab;
+        let render_nav_leaf = |tab_bar: gpui::Div,
+                               tab: Tab,
+                               icon: &'static str,
+                               indent: bool,
+                               this: &mut RepriseApp,
+                               cx: &mut Context<RepriseApp>|
+         -> gpui::Div {
+            let active = tab == this.tab;
             let fg = if active { pal.accent_text } else { pal.fg };
-            let item = div()
-                .id(("nav", t as usize))
+            let mut item = div()
+                .id(("nav", tab as usize))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .when(indent, |el| el.pl(px(28.0)))
                 .px(px(10.0))
-                .h(px(42.0))
+                .h(px(if indent { 36.0 } else { 42.0 }))
                 .rounded_lg()
                 .cursor_pointer()
                 .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
@@ -2174,28 +2248,93 @@ impl Render for RepriseApp {
                     } else {
                         pal.card_hover
                     }))
-                })
-                .child(crate::icons::icon(icon, fg, 19.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(self.t(label)),
-                )
-                .when(t == Tab::Queue && active_jobs > 0, |el| {
-                    el.child(widgets::badge(
-                        pal.card,
-                        pal.accent_text,
-                        active_jobs.to_string(),
-                    ))
                 });
-            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
-                if t == Tab::Library && this.tab == Tab::Library {
+            if indent {
+                item = item.text_size(px(15.0)).font_weight(gpui::FontWeight::MEDIUM);
+            } else {
+                item = item
+                    .child(crate::icons::icon(icon, fg, 19.0))
+                    .text_size(px(18.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD);
+            }
+            item = item.child(div().flex_1().child(this.t(tab.label())));
+            if tab == Tab::DownloadTasks && active_jobs > 0 {
+                item = item.child(widgets::badge(
+                    pal.card,
+                    pal.accent_text,
+                    active_jobs.to_string(),
+                ));
+            }
+            tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
+                if tab == Tab::Library && this.tab == Tab::Library {
                     this.library_close_album();
                 }
-                this.select_tab(t, cx);
-            }));
+                this.select_tab(tab, cx);
+            }))
+        };
+        for (node_index, node) in NAV.iter().enumerate() {
+            match node {
+                NavNode::Leaf { tab, icon } => {
+                    tab_bar = render_nav_leaf(tab_bar, *tab, icon, false, self, cx);
+                }
+                NavNode::Parent { icon, children } => {
+                    let download = children.contains(&Tab::DownloadSearch);
+                    let open = if download {
+                        self.nav_download_open
+                    } else {
+                        self.nav_settings_open
+                    };
+                    let active = children.contains(&self.tab);
+                    let fg = if active { pal.accent_text } else { pal.fg };
+                    let parent_label = if download { "tab_download" } else { "tab_settings" };
+                    let parent = div()
+                        .id(("nav-parent", node_index as u64))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px(px(10.0))
+                        .h(px(42.0))
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
+                        .text_color(rgb(fg))
+                        .hover(move |s| {
+                            s.bg(rgb(if active {
+                                pal.accent_soft
+                            } else {
+                                pal.card_hover
+                            }))
+                        })
+                        .child(crate::icons::icon(icon, fg, 19.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(18.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(self.t(parent_label)),
+                        )
+                        // 父项展开指示：右→下，随展开状态旋转（无动画，参考 Select 的干脆感）。
+                        .child(widgets::reveal_chevron_right(
+                            if open { 1.0 } else { 0.0 },
+                            fg,
+                            15.0,
+                        ));
+                    tab_bar = tab_bar.child(widgets::click(parent, cx, move |this, _, cx| {
+                        if download {
+                            this.nav_download_open = !this.nav_download_open;
+                        } else {
+                            this.nav_settings_open = !this.nav_settings_open;
+                        }
+                        cx.notify();
+                    }));
+                    if open {
+                        for child in children.iter() {
+                            tab_bar = render_nav_leaf(tab_bar, *child, "", true, self, cx);
+                        }
+                    }
+                }
+            }
         }
         tab_bar = tab_bar.child(div().flex_1());
         if let Some(row) = self.view_sidebar_update(pal, cx) {
@@ -2219,15 +2358,19 @@ impl Render for RepriseApp {
                     cx,
                 )
             }
-            Tab::Download => self.view_download(
+            Tab::DownloadSearch => self.view_download(
                 f32::from(window.viewport_size().width) - 232.0,
                 window,
                 cx,
             ),
-            Tab::Queue => self.view_queue(window, cx),
-            Tab::Account => self.view_account(window, cx),
+            Tab::DownloadTasks => self.view_queue(window, cx),
+            Tab::DownloadSources => self.view_account(window, cx),
             Tab::Logs => self.view_logs(cx),
-            Tab::Settings => self.view_settings(cx),
+            Tab::SettingsGeneral
+            | Tab::SettingsPlayback
+            | Tab::SettingsDownload
+            | Tab::SettingsSearch
+            | Tab::SettingsLoudness => self.view_settings(self.tab, cx),
         };
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。

@@ -6,6 +6,7 @@ use std::path::Path;
 use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
 
 use crate::RepriseApp;
+use crate::Tab;
 use crate::i18n::{Lang, quality_label};
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
 use crate::view_download::sources_capsules;
@@ -13,7 +14,7 @@ use crate::widgets::{self, ChainEdit};
 use reprise_runtime::sources::Source;
 
 impl RepriseApp {
-    pub fn view_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_settings(&mut self, section: Tab, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let theme = self.settings.theme.clone();
         let family = self.settings.theme_family.clone();
@@ -217,7 +218,15 @@ impl RepriseApp {
                     self.t("replaygain_prevent_clipping"),
                     self.settings.replaygain_prevent_clipping,
                 )),
-            )
+            );
+        let devices = self
+            .settings_group("devices_group", "devices_hint")
+            .child(self.apple_devices_body(cx));
+        let update = self.update_body(cx);
+
+        // 多声道下混属播放行为，从响度卡片拆出单独成卡（播放分类）。
+        let downmix = self
+            .settings_group("downmix_group", "downmix_hint")
             .child(
                 div().flex().flex_wrap().gap_2().child(self.toggle(
                     cx,
@@ -226,15 +235,47 @@ impl RepriseApp {
                     self.settings.downmix_multichannel,
                 )),
             );
-        let devices = self
-            .settings_group("devices_group", "devices_hint")
-            .child(self.apple_devices_body(cx));
-        let update = self.update_body(cx);
+        // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）。
+        let mut search_sources = self.settings_group("search_sources_group", "search_sources_hint")
+            .child(div().flex().flex_wrap().gap_2());
+        for (which, source) in [
+            (5usize, Source::Apple),
+            (6, Source::Qobuz),
+            (7, Source::Netease),
+        ] {
+            search_sources = search_sources.child(self.toggle(
+                cx,
+                which,
+                widgets::source_name(self, source),
+                self.sources[which - 5],
+            ));
+        }
 
         #[cfg(windows)]
         let playback = Some(self.view_playback_settings(cx));
         #[cfg(not(windows))]
         let playback = None::<gpui::Div>;
+        let mut cards: Vec<gpui::Div> = Vec::new();
+        match section {
+            Tab::SettingsGeneral => {
+                cards.push(appearance);
+                cards.push(network);
+                cards.push(update);
+            }
+            Tab::SettingsPlayback => {
+                cards.extend(playback);
+                cards.push(downmix);
+            }
+            Tab::SettingsDownload => {
+                cards.push(files);
+                cards.push(transfer);
+                cards.push(quality);
+                cards.push(devices);
+            }
+            Tab::SettingsSearch => cards.push(search_sources),
+            Tab::SettingsLoudness => cards.push(replaygain),
+            _ => {}
+        }
         widgets::page()
             .child(widgets::page_header(
                 pal,
@@ -248,15 +289,7 @@ impl RepriseApp {
                         .flex_col()
                         .gap_3()
                         .pb(px(8.0))
-                        .children(playback)
-                        .child(replaygain)
-                        .child(appearance)
-                        .child(files)
-                        .child(transfer)
-                        .child(network)
-                        .child(quality)
-                        .child(devices)
-                        .child(update),
+                        .children(cards),
                 ),
             )
     }
@@ -489,6 +522,13 @@ impl RepriseApp {
                     3 => {
                         this.settings.replaygain_prevent_clipping =
                             !this.settings.replaygain_prevent_clipping
+                    }
+                    4 => this.settings.downmix_multichannel = !this.settings.downmix_multichannel,
+                    5 | 6 | 7 => {
+                        // 跨源搜索源开关：与搜索页共享同一份状态，走搜索态持久化。
+                        let index = which - 5;
+                        this.sources[index] = !this.sources[index];
+                        this.persist_search_state();
                     }
                     _ => this.settings.downmix_multichannel = !this.settings.downmix_multichannel,
                 }

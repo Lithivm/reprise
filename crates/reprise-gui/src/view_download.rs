@@ -749,7 +749,7 @@ impl RepriseApp {
                 if let Some(modal) = this.modal.take() {
                     this.open_drop = None;
                     this.queue_hit(&modal.hit, &modal.chain, modal.concurrency);
-                    this.tab = Tab::Queue;
+                    this.tab = Tab::DownloadTasks;
                     window.blur(cx);
                 }
             },
@@ -1167,7 +1167,7 @@ impl RepriseApp {
                         }
                     }
                 }
-                this.tab = Tab::Queue;
+                this.tab = Tab::DownloadTasks;
                 window.blur(cx);
             },
         );

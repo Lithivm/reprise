@@ -43,7 +43,7 @@ impl RepriseApp {
         widgets::page()
             .child(widgets::page_header(
                 pal,
-                self.t("tab_account"),
+                self.t("tab_download_sources"),
                 self.t("account_subtitle"),
             ))
             .child(widgets::scroll("account-scroll").child(cards))

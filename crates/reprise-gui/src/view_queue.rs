@@ -11,7 +11,7 @@ impl RepriseApp {
         let pal = self.pal();
         let mut page = widgets::page().child(widgets::page_header(
             pal,
-            self.t("tab_queue"),
+            self.t("tab_download_tasks"),
             self.t("queue_subtitle"),
         ));
         if self.queue.is_empty() {

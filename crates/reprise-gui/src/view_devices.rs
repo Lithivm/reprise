@@ -196,7 +196,7 @@ impl RepriseApp {
                 pal,
                 cx,
                 |this, window, cx| {
-                    this.tab = Tab::Account;
+                    this.tab = Tab::DownloadSources;
                     this.acct.expanded[0] = true;
                     window.blur(cx);
                     cx.notify();
