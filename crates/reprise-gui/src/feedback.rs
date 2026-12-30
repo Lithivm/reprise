@@ -191,7 +191,7 @@ impl RepriseApp {
         cx: &mut Context<Self>,
     ) {
         match action {
-            DialogAction::OpenSettings => self.select_tab(Tab::SettingsGeneral, cx),
+            DialogAction::OpenSettings => self.select_tab(Tab::Settings, cx),
             DialogAction::DeleteLibraryAlbum { paths } => self.library_delete_album(paths, cx),
             DialogAction::Close => {}
         }

@@ -69,7 +69,7 @@ use reprise_runtime::sources::search::{self, SearchHit, SearchOptions, SourceRes
 #[cfg(windows)]
 use reprise_runtime::player::{OutputMode, SampleKind, SourceFormat};
 
-/// 左侧导航叶子页面。侧栏按 `NAV` 分组渲染（下载/设置为可展开父项，参考 gpui-kit Sidebar）。
+/// 左侧导航叶子页面。侧栏按 `NAV` 分组渲染（下载为可展开父项，参考 gpui-kit Sidebar）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Library,
@@ -77,11 +77,7 @@ pub enum Tab {
     DownloadTasks,
     DownloadSources,
     Logs,
-    SettingsGeneral,
-    SettingsPlayback,
-    SettingsDownload,
-    SettingsSearch,
-    SettingsLoudness,
+    Settings,
 }
 
 impl Tab {
@@ -93,11 +89,7 @@ impl Tab {
             Tab::DownloadTasks => "tab_download_tasks",
             Tab::DownloadSources => "tab_download_sources",
             Tab::Logs => "tab_logs",
-            Tab::SettingsGeneral => "settings_cat_general",
-            Tab::SettingsPlayback => "settings_cat_playback",
-            Tab::SettingsDownload => "settings_cat_download",
-            Tab::SettingsSearch => "settings_cat_search",
-            Tab::SettingsLoudness => "settings_cat_loudness",
+            Tab::Settings => "tab_settings",
         }
     }
 }
@@ -127,19 +119,10 @@ pub const NAV: &[NavNode] = &[
         tab: Tab::Logs,
         icon: "document-text",
     },
-    NavNode::Parent {
+    NavNode::Leaf {
+        tab: Tab::Settings,
         icon: "cog-6-tooth",
-        children: &SETTINGS_SECTIONS,
     },
-];
-
-/// 设置页分类（侧栏子项 = 页内锚点，单页瀑布滚动 + scrollspy）。
-pub const SETTINGS_SECTIONS: [Tab; 5] = [
-    Tab::SettingsGeneral,
-    Tab::SettingsPlayback,
-    Tab::SettingsDownload,
-    Tab::SettingsSearch,
-    Tab::SettingsLoudness,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -414,13 +397,8 @@ pub enum UiEvent {
 /// 全局状态（阶段 7）。
 pub struct RepriseApp {
     pub tab: Tab,
-    /// 侧栏可展开父组状态（下载/设置），会话态。
+    /// 侧栏可展开父组状态（下载），会话态。
     pub nav_download_open: bool,
-    pub nav_settings_open: bool,
-    /// 设置页单页滚动：滚动句柄 + 各分类锚点/容器的边界捕获（canvas 逐帧写入）。
-    pub settings_scroll: gpui::ScrollHandle,
-    pub settings_container: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
-    pub settings_anchors: Vec<(Tab, std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>)>,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
     dropdown_focus: gpui::FocusHandle,
@@ -513,18 +491,6 @@ impl RepriseApp {
         let mut app = Self {
             tab: Tab::Library,
             nav_download_open: true,
-            nav_settings_open: false,
-            settings_scroll: gpui::ScrollHandle::new(),
-            settings_container: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
-            settings_anchors: SETTINGS_SECTIONS
-                .iter()
-                .map(|&tab| {
-                    (
-                        tab,
-                        std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
-                    )
-                })
-                .collect(),
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
@@ -683,74 +649,22 @@ impl RepriseApp {
     pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.open_drop = None;
-        // 导航落到子页时自动展开所属父组（对话框跳转等场景）。
+        // 导航落到子页时自动展开所属父组；父项点击默认进入其第一个子页。
         match tab {
             Tab::DownloadSearch | Tab::DownloadTasks | Tab::DownloadSources => {
                 self.nav_download_open = true;
             }
-            Tab::SettingsGeneral
-            | Tab::SettingsPlayback
-            | Tab::SettingsDownload
-            | Tab::SettingsSearch
-            | Tab::SettingsLoudness => {
-                self.nav_settings_open = true;
-                self.ensure_apple_devices_loaded(cx);
-                #[cfg(windows)]
-                self.scan_player_endpoints();
-            }
             _ => {}
+        }
+        if tab == Tab::Settings {
+            self.ensure_apple_devices_loaded(cx);
+            #[cfg(windows)]
+            self.scan_player_endpoints();
         }
         if tab == Tab::Library {
             self.library_reload(cx);
             self.library_sync_watcher(cx);
         }
-    }
-
-    /// 滚动设置页到指定分类锚点（侧栏子项点击）。
-    fn scroll_settings_to(&mut self, section: Tab) {
-        let container = self.settings_container.get();
-        if container.size.width <= px(0.0) {
-            return; // 首帧尚未捕获边界，忽略（子项高亮仍会更新）。
-        }
-        let Some((_, cell)) = self
-            .settings_anchors
-            .iter()
-            .find(|(tab, _)| *tab == section)
-        else {
-            return;
-        };
-        let bounds = cell.get();
-        if bounds.size.height <= px(0.0) {
-            return;
-        }
-        let off = self.settings_scroll.offset().y;
-        // 锚点在内容坐标中的位置 = 绝对 y − 容器顶部 y + 当前滚动量。
-        let target: gpui::Pixels = bounds.origin.y - container.origin.y + off;
-        let max = self.settings_scroll.max_offset().y;
-        self.settings_scroll
-            .set_offset(gpui::point(px(0.0), target.clamp(px(0.0), max)));
-    }
-
-    /// scrollspy：按滚动位置推断当前应高亮的设置分类。
-    fn settings_active_section(&self) -> Tab {
-        let container = self.settings_container.get();
-        if container.size.width <= px(0.0) {
-            return SETTINGS_SECTIONS[0];
-        }
-        let off = self.settings_scroll.offset().y;
-        let mut active = SETTINGS_SECTIONS[0];
-        for (tab, cell) in &self.settings_anchors {
-            let bounds = cell.get();
-            if bounds.size.height <= px(0.0) {
-                continue;
-            }
-            let rel: gpui::Pixels = bounds.origin.y - container.origin.y + off;
-            // 顶部越过视口上沿一段距离后视为已进入该分类。
-            if rel <= px(80.0) {
-                active = *tab;
-            }
-        }
-        active
     }
 
     pub fn has_activity(&self) -> bool {
@@ -2336,10 +2250,6 @@ impl Render for RepriseApp {
                     this.library_close_album();
                 }
                 this.select_tab(tab, cx);
-                // 设置分类子项 = 页内锚点：滚动到对应卡片（scrollspy 反向高亮）。
-                if SETTINGS_SECTIONS.contains(&tab) {
-                    this.scroll_settings_to(tab);
-                }
             }))
         };
         for (node_index, node) in NAV.iter().enumerate() {
@@ -2348,16 +2258,12 @@ impl Render for RepriseApp {
                     tab_bar = render_nav_leaf(tab_bar, *tab, icon, false, self, cx);
                 }
                 NavNode::Parent { icon, children } => {
-                    let download = children.contains(&Tab::DownloadSearch);
-                    let open = if download {
-                        self.nav_download_open
-                    } else {
-                        self.nav_settings_open
-                    };
+                    // 目前仅「下载」是可展开父项。
+                    let open = self.nav_download_open;
                     let active = children.contains(&self.tab);
                     // 选中态同子项：灰白底、常规字重。
                     let fg = pal.fg;
-                    let parent_label = if download { "tab_download" } else { "tab_settings" };
+                    let parent_label = "tab_download";
                     let parent = div()
                         .id(("nav-parent", node_index as u64))
                         .flex()
@@ -2385,19 +2291,31 @@ impl Render for RepriseApp {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(self.t(parent_label)),
                         )
-                        // 父项展开指示：右→下，随展开状态旋转（无动画，参考 Select 的干脆感）。
-                        .child(widgets::reveal_chevron_right(
-                            if open { 1.0 } else { 0.0 },
-                            fg,
-                            15.0,
+                        // 父项展开指示：右→下。箭头单独负责收展；点击行默认进入第一个子页。
+                        .child(widgets::click(
+                            div()
+                                .id(("nav-parent-chevron", node_index as u64))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(24.0))
+                                .rounded_md()
+                                .hover(move |s| s.bg(rgb(pal.card_hover)))
+                                .child(widgets::reveal_chevron_right(
+                                    if open { 1.0 } else { 0.0 },
+                                    fg,
+                                    15.0,
+                                )),
+                            cx,
+                            move |this, _, cx| {
+                                this.nav_download_open = !this.nav_download_open;
+                                cx.notify();
+                            },
                         ));
                     tab_bar = tab_bar.child(widgets::click(parent, cx, move |this, _, cx| {
-                        if download {
-                            this.nav_download_open = !this.nav_download_open;
-                        } else {
-                            this.nav_settings_open = !this.nav_settings_open;
-                        }
-                        cx.notify();
+                        // 默认行为：进入第一个子页（同时展开父组）。
+                        this.nav_download_open = true;
+                        this.select_tab(children[0], cx);
                     }));
                     if open {
                         // 子项包在带左竖线的缩进容器内（参考 gpui-kit Sidebar 演示的层级线）。
@@ -2447,11 +2365,7 @@ impl Render for RepriseApp {
             Tab::DownloadTasks => self.view_queue(window, cx),
             Tab::DownloadSources => self.view_account(window, cx),
             Tab::Logs => self.view_logs(cx),
-            Tab::SettingsGeneral
-            | Tab::SettingsPlayback
-            | Tab::SettingsDownload
-            | Tab::SettingsSearch
-            | Tab::SettingsLoudness => self.view_settings(cx),
+            Tab::Settings => self.view_settings(cx),
         };
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。
