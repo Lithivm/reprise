@@ -981,6 +981,7 @@ pub struct Reveal {
 #[derive(Clone, Copy, Default)]
 struct RevealState {
     height: Option<Pixels>,
+    width: Option<Pixels>,
 }
 
 impl gpui::Element for Reveal {
@@ -1027,10 +1028,25 @@ impl gpui::Element for Reveal {
         if self.progress == 0.0 {
             return;
         }
+        // 高度/宽度缓存：动画期间面板高度恒定，只有首帧或宽度变化才重新做
+        // min-content 测量（两遍布局）；其余帧用缓存高度单遍布局，避免每帧测量开销。
+        let cached = window.with_element_state(
+            global_id.expect("Reveal must have an id"),
+            |state: Option<RevealState>, _| {
+                let state = state.unwrap_or_default();
+                let width_unchanged = state.width == Some(bounds.size.width);
+                let space = state
+                    .height
+                    .filter(|_| width_unchanged)
+                    .map_or(gpui::AvailableSpace::MinContent, gpui::AvailableSpace::Definite);
+                (space, state)
+            },
+        );
+        let space = cached;
         let measured = self.content.layout_as_root(
             size(
                 gpui::AvailableSpace::Definite(bounds.size.width),
-                gpui::AvailableSpace::MinContent,
+                space,
             ),
             window,
             cx,
@@ -1039,8 +1055,10 @@ impl gpui::Element for Reveal {
             global_id.expect("Reveal must have an id"),
             |state: Option<RevealState>, _| {
                 let mut state = state.unwrap_or_default();
-                let changed = state.height != Some(measured.height);
+                let changed = state.height != Some(measured.height)
+                    || state.width != Some(bounds.size.width);
                 state.height = Some(measured.height);
+                state.width = Some(bounds.size.width);
                 (changed, state)
             },
         );

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, Image, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, anchored, div, img, prelude::*, px, relative, rgb, rgba,
+    ObjectFit, Pixels, Point, Window, anchored, div, img, prelude::*, px, relative, rgb, rgba,
 };
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
@@ -2206,13 +2206,14 @@ impl RepriseApp {
         viewport_width: f32,
         viewport_height: f32,
         maximized: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
         // 专辑详情占满整个内容区（从「资料库」标题所在高度到最下），右上角 X 返回。
         if self.library.selected_album.is_some() {
             if let Some(detail) = self.library.detail.clone() {
-                return self.render_album_detail(&detail, viewport_height, cx);
+                return self.render_album_detail(&detail, viewport_height, window, cx);
             }
         }
         let mut page = widgets::page().child(widgets::page_header(
@@ -2798,6 +2799,7 @@ impl RepriseApp {
         &mut self,
         detail: &AlbumDetail,
         viewport_height: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
@@ -3127,6 +3129,13 @@ impl RepriseApp {
                 .unwrap_or_else(|| "—".to_owned());
             let expanded = self.library.expanded_track == Some(track.id);
             let track_id = track.id;
+            // 行箭头与展开面板共用同一进度：动画期间（含收起）面板仍需构建。
+            let reveal = widgets::reveal_progress(
+                ("lib-track-reveal", track_id as u64),
+                expanded,
+                window,
+                cx,
+            );
             let selected = self.library.selected_tracks.contains(&track_id);
             let check = self.library.batch_selecting.then(|| {
                 widgets::checkbox(
@@ -3153,15 +3162,7 @@ impl RepriseApp {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(pal.card_hover)))
-                    .child(crate::icons::icon(
-                        if expanded {
-                            "chevron-down"
-                        } else {
-                            "chevron-left"
-                        },
-                        pal.muted,
-                        14.0,
-                    )),
+                    .child(widgets::reveal_chevron(reveal, pal.muted, 14.0)),
                 cx,
                 move |this, _, cx| this.toggle_track_expand(track_id, cx),
             );
@@ -3232,8 +3233,13 @@ impl RepriseApp {
                 }),
             );
             rows = rows.child(row);
-            if expanded {
-                rows = rows.child(self.render_track_expand(track, album.cover_path.as_deref(), cx));
+            if reveal > 0.0 {
+                let panel = self.render_track_expand(track, album.cover_path.as_deref(), cx);
+                rows = rows.child(widgets::reveal(
+                    ("lib-track-reveal-panel", track_id as u64),
+                    reveal,
+                    panel,
+                ));
             }
         }
 
@@ -3368,7 +3374,7 @@ impl RepriseApp {
                     .items_start()
                     .gap_2()
                     .w(px(220.0))
-                    .min_w_0()
+                    .flex_shrink_0()
                     .text_sm()
                     .child(
                         div()
@@ -3442,6 +3448,7 @@ impl RepriseApp {
             move |this, _, cx| this.open_track_edit(&track_edit, cx),
         );
         div()
+            .w_full()
             .flex()
             .items_start()
             .gap_4()
