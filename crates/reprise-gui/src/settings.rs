@@ -43,6 +43,10 @@ pub struct Settings {
     pub search_sources: [bool; 3],
     /// 搜索类型筛选：all | track | album。
     pub search_filter: String,
+    /// 单曲视图排序（"title_asc"/"title_desc"），持久化独立于专辑排序。
+    pub track_sort: String,
+    /// 日志时间排序倒序（新在上），持久化独立。
+    pub log_sort_desc: bool,
     /// 网易云取流源：auto（未登录走 GD Studio，已登录走官方）| official | gd。
     pub netease_source: String,
     /// 响度扫描参考目标（LUFS，默认 ReplayGain 2.0 的 -18）。
@@ -93,6 +97,8 @@ impl Default for Settings {
             chain_qobuz: vec!["best".into()],
             search_sources: [true; 3],
             search_filter: "all".into(),
+            track_sort: "title_asc".into(),
+            log_sort_desc: false,
             netease_source: "auto".into(),
             replaygain_target_lufs: -18.0,
             replaygain_true_peak_oversample: 4,
@@ -236,6 +242,8 @@ impl Settings {
             s.replaygain_write_r128 =
                 bool_val(gui, "replaygain_write_r128", s.replaygain_write_r128);
             s.downmix_multichannel = bool_val(gui, "downmix_multichannel", s.downmix_multichannel);
+            s.track_sort = str_val(gui, "track_sort", &s.track_sort);
+            s.log_sort_desc = bool_val(gui, "log_sort_desc", s.log_sort_desc);
             s.playback_endpoint_id = str_val(gui, "playback_endpoint_id", "");
             s.playback_endpoint_name = str_val(gui, "playback_endpoint_name", "");
             s.playback_output = match gui.get("playback_output").and_then(toml::Value::as_str) {
@@ -442,6 +450,14 @@ impl Settings {
         gui.insert(
             "lyrics_offset_ms".into(),
             toml::Value::Integer(self.lyrics_offset_ms),
+        );
+        gui.insert(
+            "track_sort".into(),
+            toml::Value::String(self.track_sort.clone()),
+        );
+        gui.insert(
+            "log_sort_desc".into(),
+            toml::Value::Boolean(self.log_sort_desc),
         );
         gui.insert(
             "fetch_lyrics".into(),

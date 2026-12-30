@@ -151,11 +151,58 @@ impl RepriseApp {
                 }),
             ));
         } else {
-            if near_bottom {
+            // 降序时不自动滚底（新日志在顶部）。
+            if !self.settings.log_sort_desc && near_bottom {
                 self.log_scroll.scroll_to_bottom();
             }
+            // 表头：时间/级别/模块/消息；时间列点击切换升/降序（持久化 log_sort_desc）。
+            let sort_desc = self.settings.log_sort_desc;
+            let header = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px(px(4.0))
+                .h(px(28.0))
+                .text_xs()
+                .text_color(rgb(pal.muted))
+                .border_b_1()
+                .border_color(rgb(pal.border))
+                .child(widgets::click(
+                    div()
+                        .w(px(64.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(rgb(if sort_desc { pal.fg } else { pal.muted }))
+                        .child(self.t("log_col_time"))
+                        .child(widgets::reveal_chevron_right(
+                            if sort_desc { 1.0 } else { 0.0 },
+                            pal.muted,
+                            11.0,
+                        )),
+                    cx,
+                    |this, _, cx| {
+                        this.settings.log_sort_desc = !this.settings.log_sort_desc;
+                        if let Err(error) = this
+                            .settings
+                            .save(std::path::Path::new(crate::settings::CONFIG_PATH))
+                        {
+                            this.toast_error(this.t("save_failed"), error.to_string());
+                        }
+                        cx.notify();
+                    },
+                ))
+                .child(div().w(px(46.0)).flex_shrink_0().child(self.t("log_level")))
+                .child(div().w(px(150.0)).flex_shrink_0().child(self.t("log_col_module")))
+                .child(self.t("log_col_message"));
+            let mut records: Vec<&LogRecord> = self.visible_logs(&query).collect();
+            if sort_desc {
+                records.reverse();
+            }
             let lines = div().flex().flex_col().children(
-                self.visible_logs(&query)
+                records
+                    .into_iter()
                     .enumerate()
                     .map(|(index, record)| {
                         let (row_bg, color) = match record.level {
@@ -165,11 +212,6 @@ impl RepriseApp {
                             Level::Warning => (Some(pal.card_hover), pal.warn),
                             Level::Debug => (None, pal.muted),
                             Level::Info => (None, pal.fg),
-                        };
-                        let body = if record.module.is_empty() {
-                            record.message.clone()
-                        } else {
-                            format!("[{}] {}", record.module, record.message)
                         };
                         div()
                             .flex()
@@ -201,6 +243,15 @@ impl RepriseApp {
                             )
                             .child(
                                 div()
+                                    .w(px(150.0))
+                                    .flex_shrink_0()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(pal.muted))
+                                    .child(record.module.clone()),
+                            )
+                            .child(
+                                div()
                                     .flex_1()
                                     .min_w_0()
                                     .whitespace_normal()
@@ -209,10 +260,11 @@ impl RepriseApp {
                                         Level::Error | Level::Critical => pal.danger,
                                         _ => pal.fg,
                                     }))
-                                    .child(body),
+                                    .child(record.message.clone()),
                             )
                     }),
             );
+            page = page.child(header);
             page = page.child(
                 widgets::scroll("logs-scroll")
                     .track_scroll(&self.log_scroll)

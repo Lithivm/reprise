@@ -12,6 +12,7 @@ use gpui::{
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
     LibraryDb, LibraryStats, MbCandidate, ReplayGainTags, RootInfo, ScanError, ScanProgress,
+    TrackRow, TrackSort,
 };
 
 use crate::search_input::TextInput;
@@ -20,6 +21,15 @@ use crate::{RepriseApp, STATE_DIR, widgets};
 
 pub struct LibraryUiState {
     pub albums: Vec<AlbumSummary>,
+    /// 单曲视图：全库可见曲目（library_reload 时按 track_sort 拉取）。
+    pub mode: LibraryMode,
+    pub tracks: Vec<TrackRow>,
+    pub track_sort: TrackSort,
+    /// 单曲表格虚拟列表（变高：展开行撑高所在行）。
+    pub track_list_state: gpui::ListState,
+    /// 渲染快照：过滤后的行与播放队列（gpui::list 渲染项经 entity.update 回读）。
+    pub tracks_view: Arc<Vec<TrackRow>>,
+    pub tracks_playback: Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]>,
     pub roots: Vec<RootInfo>,
     pub stats: LibraryStats,
     pub sort: LibrarySort,
@@ -109,6 +119,13 @@ pub enum LibrarySort {
     TitleAsc,
     TitleDesc,
     Manual,
+}
+
+/// 资料库页内子视图：专辑墙 / 单曲表格。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LibraryMode {
+    Albums,
+    Tracks,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -202,6 +219,12 @@ impl LibraryUiState {
     pub fn new(cx: &mut Context<RepriseApp>) -> Self {
         Self {
             albums: Vec::new(),
+            mode: LibraryMode::Albums,
+            tracks: Vec::new(),
+            track_sort: TrackSort::TitleAsc,
+            track_list_state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.0)),
+            tracks_view: Arc::new(Vec::new()),
+            tracks_playback: Arc::from([]),
             roots: Vec::new(),
             stats: LibraryStats::default(),
             sort: LibrarySort::TitleAsc,
@@ -417,6 +440,9 @@ impl RepriseApp {
         };
         self.library.albums =
             library::list_albums(&db, AlbumSort::TitleAsc, None).unwrap_or_default();
+        // 单曲视图数据：按当前排序拉全库可见曲目（查询过滤在渲染时做，避免每次输入重查库）。
+        self.library.tracks =
+            library::list_tracks(&db, self.library.track_sort, None).unwrap_or_default();
         self.library.manual_order =
             LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).album_order;
         self.library.roots = library::list_roots(&db).unwrap_or_default();
@@ -669,15 +695,23 @@ impl RepriseApp {
     }
 
     fn open_batch_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(detail) = self.library.detail.as_ref() else {
-            return;
-        };
-        let paths: Vec<String> = detail
-            .tracks
+        let detail_paths: Option<Vec<String>> = self.library.detail.as_ref().map(|detail| {
+            detail
+                .tracks
+                .iter()
+                .filter(|t| self.library.selected_tracks.contains(&t.id))
+                .map(|t| t.path.clone())
+                .collect()
+        });
+        // 单曲视图：从快照行取选中路径。
+        let snapshot_paths: Vec<String> = self
+            .library
+            .tracks_view
             .iter()
             .filter(|t| self.library.selected_tracks.contains(&t.id))
             .map(|t| t.path.clone())
             .collect();
+        let paths = detail_paths.unwrap_or(snapshot_paths);
         if paths.is_empty() {
             return;
         }
@@ -2229,10 +2263,17 @@ impl RepriseApp {
 
         // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
-        let (sort_icon, sort_label) = match self.library.sort {
-            LibrarySort::TitleAsc => ("bars-arrow-up", self.t("lib_sort_asc")),
-            LibrarySort::TitleDesc => ("bars-arrow-down", self.t("lib_sort_desc")),
-            LibrarySort::Manual => ("arrows-up-down", self.t("lib_sort_manual")),
+        let (sort_icon, sort_label) = if self.library.mode == LibraryMode::Tracks {
+            match self.library.track_sort {
+                TrackSort::TitleAsc => ("bars-arrow-up", self.t("lib_sort_asc")),
+                TrackSort::TitleDesc => ("bars-arrow-down", self.t("lib_sort_desc")),
+            }
+        } else {
+            match self.library.sort {
+                LibrarySort::TitleAsc => ("bars-arrow-up", self.t("lib_sort_asc")),
+                LibrarySort::TitleDesc => ("bars-arrow-down", self.t("lib_sort_desc")),
+                LibrarySort::Manual => ("arrows-up-down", self.t("lib_sort_manual")),
+            }
         };
         let scan_text = if self.library.scanning {
             let progress = self.library.progress.clone().unwrap_or_default();
@@ -2277,12 +2318,21 @@ impl RepriseApp {
                 false,
                 cx,
                 |this, _, cx| {
-                    let next = match this.library.sort {
-                        LibrarySort::TitleAsc => LibrarySort::TitleDesc,
-                        LibrarySort::TitleDesc => LibrarySort::Manual,
-                        LibrarySort::Manual => LibrarySort::TitleAsc,
-                    };
-                    this.set_library_sort(next, cx);
+                    if this.library.mode == LibraryMode::Tracks {
+                        // 单曲视图：标题升/降序切换，独立持久化（track_sort）。
+                        let next = match this.library.track_sort {
+                            TrackSort::TitleAsc => TrackSort::TitleDesc,
+                            TrackSort::TitleDesc => TrackSort::TitleAsc,
+                        };
+                        this.set_track_sort(next, cx);
+                    } else {
+                        let next = match this.library.sort {
+                            LibrarySort::TitleAsc => LibrarySort::TitleDesc,
+                            LibrarySort::TitleDesc => LibrarySort::Manual,
+                            LibrarySort::Manual => LibrarySort::TitleAsc,
+                        };
+                        this.set_library_sort(next, cx);
+                    }
                 },
             ))
             .child(widgets::icon_button(
@@ -2305,6 +2355,41 @@ impl RepriseApp {
                 cx,
                 |this, _, cx| this.library_pick_root(cx),
             ));
+        // 视图分段切换：专辑 / 单曲（复用语言切换的 segmented 样式）。
+        let mut mode_switch = div()
+            .flex()
+            .rounded_full()
+            .bg(rgb(pal.card_hover))
+            .p(px(3.0));
+        for (id, label, mode) in [
+            (0u32, self.t("lib_view_albums"), LibraryMode::Albums),
+            (1u32, self.t("lib_view_tracks"), LibraryMode::Tracks),
+        ] {
+            let selected = self.library.mode == mode;
+            mode_switch = mode_switch.child(widgets::click(
+                div()
+                    .id(("lib-mode", id))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(64.0))
+                    .h(px(26.0))
+                    .rounded_full()
+                    .text_sm()
+                    .bg(rgb(if selected { pal.focus_accent() } else { pal.card_hover }))
+                    .text_color(rgb(if selected { pal.accent_fg } else { pal.fg }))
+                    .child(label),
+                cx,
+                move |this, _, cx| {
+                    if this.library.mode != mode {
+                        this.library.mode = mode;
+                        this.library.expanded_track = None;
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        toolbar = toolbar.child(mode_switch);
         page = page.child(toolbar);
 
         // 根目录列表（含离线标记与移除）。
@@ -2415,7 +2500,10 @@ impl RepriseApp {
             .unwrap_or_default();
 
         let card_width = Self::album_card_width(viewport_width, maximized);
-        let content = if needle.is_empty() {
+        let content = if self.library.mode == LibraryMode::Tracks {
+            // 单曲视图：内容由 render_track_table 的 uniform_list 自带虚拟滚动，此处不装配专辑墙。
+            div().into_any_element()
+        } else if needle.is_empty() {
             if albums.is_empty() {
                 widgets::empty(
                     pal,
@@ -2555,6 +2643,18 @@ impl RepriseApp {
             }
             results_stack.into_any_element()
         };
+        if self.library.mode == LibraryMode::Tracks {
+            // 单曲视图：表格自带 uniform_list 虚拟滚动，不经通用滚动容器。
+            return page
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_track_table(&query_text, cx)),
+                );
+        }
         // 统计行跟随专辑墙内容滚动：专辑多到一页放不下时需滚到底才可见。
         let stats = div()
             .flex()
@@ -2573,6 +2673,407 @@ impl RepriseApp {
             widgets::scroll("library-scroll")
                 .child(div().flex().flex_col().gap_4().child(content).child(stats)),
         )
+    }
+
+    /// 单曲视图排序切换（持久化 track_sort，独立于专辑排序）。
+    pub fn set_track_sort(&mut self, sort: TrackSort, cx: &mut Context<Self>) {
+        self.library.track_sort = sort;
+        self.settings.track_sort = match sort {
+            TrackSort::TitleAsc => "title_asc",
+            TrackSort::TitleDesc => "title_desc",
+        }
+        .into();
+        if let Err(error) = self
+            .settings
+            .save(std::path::Path::new(crate::settings::CONFIG_PATH))
+        {
+            self.toast_error(self.t("save_failed"), error.to_string());
+        }
+        self.library_reload(cx);
+        cx.notify();
+    }
+
+    /// 单曲视图：foobar2000 风行式表格——无背景 + 底部分割线，表头点击排序，
+    /// `gpui::list` 变高虚拟滚动（行高 32px，展开面板撑高所在行）。
+    fn render_track_table(&mut self, query: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let needle = query.trim().to_lowercase();
+        let rows: Vec<TrackRow> = self
+            .library
+            .tracks
+            .iter()
+            .filter(|track| {
+                needle.is_empty()
+                    || track.title.to_lowercase().contains(&needle)
+                    || track.artist.to_lowercase().contains(&needle)
+                    || track.album.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        let playback: std::sync::Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]> =
+            rows.iter()
+                .map(|track| {
+                    (
+                        reprise_runtime::player::QueueTrack {
+                            path: track.path.clone().into(),
+                            title: track.title.clone(),
+                        },
+                        crate::view_player::PlayerTrackInfo {
+                            subtitle: if track.artist.is_empty() {
+                                track.album.clone()
+                            } else {
+                                track.artist.clone()
+                            },
+                            cover: None,
+                            cover_path: track.cover_path.clone(),
+                        },
+                    )
+                })
+                .collect();
+        self.library.tracks_view = Arc::from(rows);
+        self.library.tracks_playback = playback;
+        let count = self.library.tracks_view.len();
+        if self.library.track_list_state.item_count() != count {
+            self.library.track_list_state.reset(count);
+        }
+
+        // 批量选择工具行（复用专辑详情的形态）。
+        let selected_count = self.library.selected_tracks.len();
+        let all_ids: Vec<i64> = self
+            .library
+            .tracks_view
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        let all_selected = count > 0
+            && all_ids.iter().all(|id| self.library.selected_tracks.contains(id));
+        let batch_toolbar = if self.library.batch_selecting {
+            let mut toolbar = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .child(widgets::checkbox(
+                    ("lib-track-select-all", 0u32),
+                    all_selected,
+                    pal,
+                    cx,
+                    move |this, _, cx| {
+                        if all_selected {
+                            for id in &all_ids {
+                                this.library.selected_tracks.remove(id);
+                            }
+                        } else {
+                            for id in &all_ids {
+                                this.library.selected_tracks.insert(*id);
+                            }
+                        }
+                        cx.notify();
+                    },
+                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(self.t("lib_select_all")),
+                )
+                .child(div().flex_1())
+                .child(widgets::text_button(
+                    ("lib-track-batch-cancel", 0u32),
+                    None,
+                    self.t("cancel"),
+                    pal,
+                    widgets::ButtonKind::Secondary,
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.library.batch_selecting = false;
+                        this.library.selected_tracks.clear();
+                        cx.notify();
+                    },
+                ));
+            if selected_count > 0 {
+                toolbar = toolbar.child(widgets::text_button(
+                    ("lib-track-batch-edit", 0u32),
+                    Some("pencil-square"),
+                    format!("{} ({selected_count})", self.t("lib_batch_edit")),
+                    pal,
+                    widgets::ButtonKind::Primary,
+                    false,
+                    cx,
+                    |this, _, cx| this.open_batch_edit(cx),
+                ));
+            }
+            Some(toolbar)
+        } else {
+            None
+        };
+
+        let header = |label: &'static str, width: Option<f32>, sort_key: bool| -> gpui::Div {
+            let mut cell = div()
+                .text_xs()
+                .text_color(rgb(if sort_key { pal.fg } else { pal.muted }))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(label);
+            if let Some(width) = width {
+                cell = cell.w(px(width)).flex_shrink_0();
+            } else {
+                cell = cell.flex_1().min_w_0();
+            }
+            cell
+        };
+        let header_row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px(px(8.0))
+            .h(px(30.0))
+            .border_b_1()
+            .border_color(rgb(pal.border))
+            .child(header(self.t("lib_col_no"), Some(40.0), false))
+            .child(widgets::click(
+                header(self.t("lib_meta_title"), None, true),
+                cx,
+                |this, _, cx| {
+                    let next = match this.library.track_sort {
+                        TrackSort::TitleAsc => TrackSort::TitleDesc,
+                        TrackSort::TitleDesc => TrackSort::TitleAsc,
+                    };
+                    this.set_track_sort(next, cx);
+                },
+            ))
+            .child(header(self.t("lib_meta_artist"), Some(160.0), false))
+            .child(header(self.t("lib_meta_album"), Some(200.0), false))
+            .child(header(self.t("lib_meta_format"), Some(56.0), false))
+            .child(header(self.t("lib_meta_duration"), Some(56.0), false))
+            .child(
+                div()
+                    .w(px(28.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(widgets::icon_button(
+                        ("lib-track-batch-toggle", 0u32),
+                        if self.library.batch_selecting {
+                            "x-mark"
+                        } else {
+                            "pencil-square"
+                        },
+                        self.t("lib_batch_edit"),
+                        pal,
+                        false,
+                        false,
+                        cx,
+                        |this, _, cx| {
+                            this.library.batch_selecting = !this.library.batch_selecting;
+                            if !this.library.batch_selecting {
+                                this.library.selected_tracks.clear();
+                            }
+                            cx.notify();
+                        },
+                    )),
+            );
+
+        let state = self.library.track_list_state.clone();
+        let entity = cx.entity();
+        let list = gpui::list(state, move |index: usize, window: &mut gpui::Window, cx: &mut gpui::App| {
+            entity.update(cx, |this, cx| this.render_track_row(index, window, cx))
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full();
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .children(batch_toolbar)
+            .child(header_row)
+            .when(count == 0, |el| {
+                el.child(widgets::empty(
+                    pal,
+                    "musical-note",
+                    self.t("lib_empty_title"),
+                    self.t("lib_empty_hint"),
+                ))
+            })
+            .when(count > 0, |el| el.child(list))
+    }
+
+    /// 单曲表格行 + 展开面板（gpui::list 渲染项，经 entity.update 回到视图上下文）。
+    fn render_track_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let pal = self.pal();
+        let Some(track) = self.library.tracks_view.get(index).cloned() else {
+            return div().h(px(32.0)).into_any_element();
+        };
+        let expanded = self.library.expanded_track == Some(track.id);
+        // 行箭头与展开面板共用同一进度；动画期间（含收起）面板仍需构建。
+        let reveal =
+            widgets::reveal_progress(("lib-track-reveal", track.id as u64), expanded, window, cx);
+        let track_id = track.id;
+        let selected = self.library.selected_tracks.contains(&track_id);
+        let batch_selecting = self.library.batch_selecting;
+        let check = batch_selecting.then(|| {
+            widgets::checkbox(
+                ("lib-track-check", track_id as u64),
+                selected,
+                pal,
+                cx,
+                move |this, _, cx| {
+                    if !this.library.selected_tracks.remove(&track_id) {
+                        this.library.selected_tracks.insert(track_id);
+                    }
+                    cx.notify();
+                },
+            )
+        });
+
+        let playback = std::sync::Arc::clone(&self.library.tracks_playback);
+        let menu_track = playback
+            .get(index)
+            .map(|(queue, _)| queue.clone())
+            .unwrap_or(reprise_runtime::player::QueueTrack {
+                path: track.path.clone().into(),
+                title: track.title.clone(),
+            });
+        let menu_info = playback
+            .get(index)
+            .map(|(_, info)| info.clone())
+            .unwrap_or(crate::view_player::PlayerTrackInfo {
+                subtitle: track.artist.clone(),
+                cover: None,
+                cover_path: track.cover_path.clone(),
+            });
+        let menu_path = track.path.clone();
+
+        let mut row = div()
+            .id(("lib-track-row", track_id as u64))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px(px(8.0))
+            .h(px(32.0))
+            .text_sm()
+            .border_b_1()
+            .border_color(rgb(pal.border))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(pal.card_hover)))
+            .when(batch_selecting && selected, |el| el.bg(rgb(pal.card)))
+            .when_some(check, |el, check| el.child(check))
+            .child(
+                div()
+                    .w(px(40.0))
+                    .flex_shrink_0()
+                    .text_color(rgb(pal.muted))
+                    .child(
+                        track
+                            .track_no
+                            .map(|n| format!("{n:02}"))
+                            .unwrap_or_else(|| "—".to_owned()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(track.title.clone()),
+            )
+            .child(
+                div()
+                    .w(px(160.0))
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(pal.muted))
+                    .child(track.artist.clone()),
+            )
+            .child(
+                div()
+                    .w(px(200.0))
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(pal.muted))
+                    .child(track.album.clone()),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(rgb(pal.muted))
+                    .child(track.format.to_uppercase()),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .flex_shrink_0()
+                    .text_color(rgb(pal.muted))
+                    .child(fmt_duration(track.duration_ms.unwrap_or(0))),
+            )
+            .child(widgets::click(
+                div()
+                    .id(("lib-track-toggle", track_id as u64))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .rounded_md()
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
+                    .child(widgets::reveal_chevron(reveal, pal.muted, 14.0)),
+                cx,
+                move |this, _, cx| this.toggle_track_expand(track_id, cx),
+            ));
+
+        // 批量模式单击 = 勾选；普通模式双击 = 播放（队列 = 过滤后全量曲目）。
+        if batch_selecting {
+            row = row.on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                if !this.library.selected_tracks.remove(&track_id) {
+                    this.library.selected_tracks.insert(track_id);
+                }
+                cx.notify();
+            }));
+        } else {
+            let queue = std::sync::Arc::clone(&self.library.tracks_playback);
+            row = row.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    this.play_library_track(&queue, index, cx);
+                }
+            }));
+        }
+        row = row.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                this.library.track_menu = Some(TrackContextMenu {
+                    position: event.position,
+                    path: menu_path.clone(),
+                    track: menu_track.clone(),
+                    info: menu_info.clone(),
+                });
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+
+        let mut item = div().flex().flex_col().child(row);
+        if reveal > 0.0 {
+            let panel =
+                self.render_track_expand(&track, track.cover_path.as_deref(), cx);
+            item = item.child(widgets::reveal(
+                ("lib-track-reveal-panel", track_id as u64),
+                reveal,
+                panel,
+            ));
+        }
+        item.into_any_element()
     }
 
     fn render_album_card(
