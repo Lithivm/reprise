@@ -14,7 +14,7 @@ mod branding;
 mod feedback;
 mod i18n;
 mod icons;
-mod kit;
+mod search_input;
 mod settings;
 mod theme;
 mod view_account;
@@ -48,8 +48,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use i18n::Lang;
-use gpui_component::{input::InputEvent, sidebar::{Sidebar, SidebarCollapsible}};
-use crate::kit::TextInput;
+use search_input::TextInput;
 use settings::{CONFIG_PATH, Settings};
 
 use reprise_net::{HttpAll, HttpGet, UreqClient};
@@ -364,6 +363,7 @@ pub struct RepriseApp {
     pub tab: Tab,
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
+    dropdown_focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
     pub toasts: feedback::ToastCenter,
     pub dialog: Option<feedback::DialogState>,
@@ -408,10 +408,8 @@ pub struct RepriseApp {
     /// QR 初始化/轮询代号（重进账户页或重新生成时自增，丢弃旧线程事件）。
     pub qr_gen: u64,
     pub qr_polling: bool,
-    /// gpui-kit Select 状态按 id 缓存，供动态选项同步。
-    pub kit_selects: HashMap<&'static str, Entity<kit::KitSelect>>,
-    /// gpui-kit Slider 状态按 id 缓存，供播放进度同步。
-    pub kit_sliders: HashMap<&'static str, Entity<kit::KitSlider>>,
+    /// 打开的下拉（模态并发/设置下拉共用一个槽）。
+    pub open_drop: Option<widgets::Dropdown>,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
     #[cfg(windows)]
@@ -456,11 +454,12 @@ impl RepriseApp {
             tab: Tab::Library,
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
+            dropdown_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             toasts: feedback::ToastCenter::default(),
             dialog: None,
             dialog_copied: false,
-            input: cx.new(|cx| TextInput::new(window, cx)),
+            input: cx.new(|cx| TextInput::new(cx)),
             sources: settings.search_sources,
             filter: match settings.search_filter.as_str() {
                 "track" => SearchFilter::Tracks,
@@ -480,19 +479,19 @@ impl RepriseApp {
             copied_error: None,
             picking_dir: false,
             edit_out: cx.new(|cx| {
-                let mut t = TextInput::new(window, cx);
+                let mut t = TextInput::new(cx);
                 t.set_content(&settings.out_dir);
                 t
             }),
             edit_proxy: cx.new(|cx| {
-                let mut t = TextInput::new(window, cx);
+                let mut t = TextInput::new(cx);
                 t.set_content(&settings.proxy);
                 // 占位提示代理 URL 格式；留空则跟随系统代理（见“网络”卡片说明）。
                 t.set_placeholder("http://127.0.0.1:7890");
                 t
             }),
             logs: Vec::new(),
-            log_query: cx.new(|cx| TextInput::new(window, cx)),
+            log_query: cx.new(TextInput::new),
             log_filter: view_logs::LogFilter::All,
             log_scroll: gpui::ScrollHandle::new(),
             modal: None,
@@ -503,16 +502,16 @@ impl RepriseApp {
             cover_failed: HashSet::new(),
             acct: AccountState {
                 expanded: [false, false, false],
-                apple_email: cx.new(|cx| TextInput::new(window, cx)),
-                apple_pwd: cx.new(|cx| TextInput::new(window, cx)),
-                apple_2fa: cx.new(|cx| TextInput::new(window, cx)),
+                apple_email: cx.new(|cx| TextInput::new(cx)),
+                apple_pwd: cx.new(|cx| TextInput::new(cx)),
+                apple_2fa: cx.new(|cx| TextInput::new(cx)),
                 otp_slot: Arc::new(Mutex::new(None)),
                 otp_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 apple_otp_open: false,
                 apple_otp_error: false,
                 apple_otp_focus: false,
-                qobuz_email: cx.new(|cx| TextInput::new(window, cx)),
-                qobuz_pwd: cx.new(|cx| TextInput::new(window, cx)),
+                qobuz_email: cx.new(|cx| TextInput::new(cx)),
+                qobuz_pwd: cx.new(|cx| TextInput::new(cx)),
                 qr: None,
                 status: [None, None, None],
                 busy: [false, false, false],
@@ -521,22 +520,13 @@ impl RepriseApp {
             qr_polling: false,
             devices: view_devices::DeviceAdminState::default(),
             update: view_update::UpdateState::default(),
-            kit_selects: HashMap::new(),
-            kit_sliders: HashMap::new(),
-            library: view_library::LibraryUiState::new(window, cx),
+            open_drop: None,
+            library: view_library::LibraryUiState::new(cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),
             library_watcher: None,
             library_watched_roots: Vec::new(),
         };
-        let search_state = app.input.read(cx).input_state().clone();
-        cx.subscribe(&search_state, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.start_search(cx);
-                cx.notify();
-            }
-        })
-        .detach();
         app.restore_playback_mode();
         app.refresh_input_styles(cx);
         let update_proxy = app.settings.proxy.clone();
@@ -555,7 +545,7 @@ impl RepriseApp {
         }
         for field in [&app.edit_out, &app.edit_proxy] {
             cx.observe(field, |this, field, cx| {
-                if field.read(cx).is_composing(cx) {
+                if field.read(cx).is_composing() {
                     return;
                 }
                 this.apply_settings(cx);
@@ -573,14 +563,12 @@ impl RepriseApp {
         app.library_reload(cx);
         app.library_sync_watcher(cx);
         app.library_start_scan(cx);
-        kit::sync_theme(cx, app.pal());
         app
     }
 
     /// 主题/语言变化后刷新全部输入框样式与占位文案（密码框掩码）。
     pub fn refresh_input_styles(&mut self, cx: &mut Context<Self>) {
         let pal = self.pal();
-        kit::sync_theme(cx, pal);
         let normal = pal.input_style(false);
         let masked = pal.input_style(true);
         let placeholder = self.t("search_ph").to_owned();
@@ -621,6 +609,7 @@ impl RepriseApp {
     /// 是否有后台活动（活动期间事件泵需逐帧轮询）。
     pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.open_drop = None;
         if tab == Tab::Settings {
             self.ensure_apple_devices_loaded(cx);
             #[cfg(windows)]
@@ -1954,7 +1943,7 @@ impl RepriseApp {
         )
     }
 
-    fn window_titlebar(&mut self, pal: Palette, maximized: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn window_titlebar(&self, pal: Palette, maximized: bool, cx: &mut Context<Self>) -> gpui::Div {
         let ctrl = |name: &'static str, color: u32, hover_bg: u32| {
             div()
                 .flex()
@@ -1967,7 +1956,7 @@ impl RepriseApp {
                 .child(crate::icons::icon(name, color, 15.0))
         };
         #[cfg(windows)]
-        let leading = self.view_player(window, cx);
+        let leading = self.view_player(cx);
         #[cfg(not(windows))]
         let leading = div()
             .window_control_area(WindowControlArea::Drag)
@@ -2131,63 +2120,98 @@ impl Render for RepriseApp {
         }
 
         let pal = self.pal();
-        let header = div()
+        let mut tab_bar = div()
             .flex()
-            .items_center()
-            .pl(px(12.0))
-            .gap_2()
-            .h(px(TITLEBAR_HEIGHT - 12.0))
-            .window_control_area(WindowControlArea::Drag)
-            .child(branding::reprise(38.0))
+            .flex_col()
+            .w(px(184.0))
+            .flex_shrink_0()
+            .h_full()
+            .px(px(14.0))
+            .pb(px(20.0))
+            .gap_1()
+            .bg(rgb(pal.sidebar))
+            .border_r_1()
+            .border_color(rgb(pal.border))
             .child(
                 div()
-                    .text_size(px(20.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child("Reprise"),
+                    .flex()
+                    .items_center()
+                    .px(px(10.0))
+                    .gap_2()
+                    .h(px(TITLEBAR_HEIGHT))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(branding::reprise(38.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Reprise"),
+                    ),
             );
         let active_jobs = self
             .queue
             .iter()
             .filter(|item| item.status == ItemStatus::Running)
             .count();
-        let entity = cx.entity();
-        let items: Vec<kit::NavSidebarItem> = TABS
-            .iter()
-            .map(|&(t, label, icon)| kit::NavSidebarItem {
-                app: entity.clone(),
-                pal,
-                tab: t,
-                label: self.t(label).into(),
-                icon,
-                active: t == self.tab,
-                badge: (t == Tab::Queue && active_jobs > 0).then(|| active_jobs.to_string()),
-            })
-            .collect();
-        let mut footer = div().flex_col().gap_1().pb(px(8.0)).px(px(2.0));
+        for (t, label, icon) in TABS {
+            let active = t == self.tab;
+            let fg = if active { pal.accent_text } else { pal.fg };
+            let item = div()
+                .id(("nav", t as usize))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px(px(10.0))
+                .h(px(42.0))
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(rgb(if active { pal.accent_soft } else { pal.sidebar }))
+                .text_color(rgb(fg))
+                .hover(move |s| {
+                    s.bg(rgb(if active {
+                        pal.accent_soft
+                    } else {
+                        pal.card_hover
+                    }))
+                })
+                .child(crate::icons::icon(icon, fg, 19.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(18.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(self.t(label)),
+                )
+                .when(t == Tab::Queue && active_jobs > 0, |el| {
+                    el.child(widgets::badge(
+                        pal.card,
+                        pal.accent_text,
+                        active_jobs.to_string(),
+                    ))
+                });
+            tab_bar = tab_bar.child(widgets::click(item, cx, move |this, _, cx| {
+                if t == Tab::Library && this.tab == Tab::Library {
+                    this.library_close_album();
+                }
+                this.select_tab(t, cx);
+            }));
+        }
+        tab_bar = tab_bar.child(div().flex_1());
         if let Some(row) = self.view_sidebar_update(pal, cx) {
-            footer = footer.child(row);
+            tab_bar = tab_bar.child(row);
         }
         if let Some(bar) = self.view_sidebar_progress(pal) {
-            footer = footer.child(bar);
+            tab_bar = tab_bar.child(bar);
         }
         #[cfg(windows)]
         {
-            footer = footer.child(div().pt(px(12.0)).child(self.view_sidebar_monitor(pal)));
+            tab_bar = tab_bar.child(div().pt(px(12.0)).child(self.view_sidebar_monitor(pal)));
         }
-        let tab_bar = Sidebar::new("reprise-sidebar")
-            .collapsible(SidebarCollapsible::None)
-            .w(px(184.0))
-            .bg(rgb(pal.sidebar))
-            .border_r_1()
-            .border_color(rgb(pal.border))
-            .header(header)
-            .children(items)
-            .footer(footer);
 
         let content = match self.tab {
             Tab::Library => {
                 self.view_library(
-                    window,
                     f32::from(window.viewport_size().width),
                     f32::from(window.viewport_size().height),
                     window.is_maximized(),
@@ -2197,10 +2221,10 @@ impl Render for RepriseApp {
             Tab::Download => {
                 self.view_download(f32::from(window.viewport_size().width) - 232.0, cx)
             }
-            Tab::Queue => self.view_queue(window, cx),
+            Tab::Queue => self.view_queue(cx),
             Tab::Account => self.view_account(cx),
             Tab::Logs => self.view_logs(cx),
-            Tab::Settings => self.view_settings(window, cx),
+            Tab::Settings => self.view_settings(cx),
         };
 
         // 内容列 = 自绘标题栏 + 页面主体（侧栏保持全高，Spotify 式布局）。
@@ -2210,7 +2234,7 @@ impl Render for RepriseApp {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.window_titlebar(pal, window.is_maximized(), window, cx));
+            .child(self.window_titlebar(pal, window.is_maximized(), cx));
         content_col = content_col.child(content);
         #[cfg(windows)]
         if let Some(panel) = self.view_player_panel(
@@ -2248,7 +2272,7 @@ impl Render for RepriseApp {
             root = root.child(fullscreen);
         }
         if self.modal.is_some() {
-            root = root.child(self.render_modal(window, cx));
+            root = root.child(self.render_modal(cx));
         }
         if let Some(modal) = self.render_library_edit_modal(cx) {
             root = root.child(modal);
@@ -2256,10 +2280,10 @@ impl Render for RepriseApp {
         if let Some(modal) = self.render_library_batch_edit_modal(cx) {
             root = root.child(modal);
         }
-        if let Some(modal) = self.render_mb_modal(window, cx) {
+        if let Some(modal) = self.render_mb_modal(cx) {
             root = root.child(modal);
         }
-        if let Some(modal) = self.render_loudness_modal(window, cx) {
+        if let Some(modal) = self.render_loudness_modal(cx) {
             root = root.child(modal);
         }
         if self.acct.apple_otp_open {
@@ -2267,6 +2291,9 @@ impl Render for RepriseApp {
         }
         if let Some(confirm) = self.render_device_confirm(cx) {
             root = root.child(confirm);
+        }
+        if let Some(menu) = self.dropdown_overlay(cx) {
+            root = root.child(menu);
         }
         if let Some(menu) = self.render_track_menu(cx) {
             root = root.child(menu);
@@ -2287,7 +2314,6 @@ const UI_FONT_FALLBACKS: &[&str] = &["Microsoft YaHei UI", "Microsoft YaHei"];
 
 fn main() {
     application().run(|cx: &mut App| {
-        kit::init(cx);
         let fonts = [
             include_bytes!("../../../assets/fonts/Inter-Regular.ttf").as_slice(),
             include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf").as_slice(),
@@ -2299,7 +2325,7 @@ fn main() {
         if let Err(error) = cx.text_system().add_fonts(fonts) {
             eprintln!("failed to register bundled fonts: {error}");
         }
-        // 搜索框 Enter 由 gpui-kit InputState 的 PressEnter 事件驱动，见 RepriseApp::new。
+        search_input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
         cx.open_window(
             WindowOptions {
@@ -2313,10 +2339,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
-                let app = cx.new(|cx| RepriseApp::new(window, cx));
-                cx.new(|cx| gpui_component::Root::new(gpui::AnyView::from(app), window, cx))
-            },
+            |window, cx| cx.new(|cx| RepriseApp::new(window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

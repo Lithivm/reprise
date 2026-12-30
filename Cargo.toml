@@ -16,8 +16,7 @@ license = "AGPL-3.0-only"
 
 [profile.release]
 strip = "symbols"
-# thin LTO + 多 codegen-units：gpui-component 引入 71 个传递 crate 后，
-# fat LTO + codegen-units=1 在 8 核弱 CPU 上链接一次要十几分钟。
+# thin LTO + 多 codegen-units：fat LTO + codegen-units=1 在 8 核弱 CPU 上链接一次要十几分钟。
 lto = "thin"
 codegen-units = 4
 

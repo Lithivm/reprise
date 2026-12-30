@@ -21,7 +21,7 @@
 
 ### 非 HiFi 增强（便捷向 EQ/DSP；独立设置页/卡片 + 统一开关，现有部分不动）
 
-- [ ] **独立「音效增强」设置页/卡片**：现有 bit-perfect 路径、设置页、播放栏与侧栏状态显示一律不动；把后续 EQ/DSP 等便捷向功能集中到新的独立页面/设置卡片，页内提供统一总开关（默认关闭、持久化）旁路全部增强阶段，各功能另有独立开关且仅在总开关打开时生效。引擎侧仅按 `docs/PLAYER_SPEC.md` SP-EXT-01 预留阶段接入可选增强链，不改动 SP-SIG-02 的 bit-perfect 推导与现有 UI；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。UI 控件按 `docs/GUI_KIT_PLAN.md` 局部引入 gpui-kit。
+- [ ] **独立「音效增强」设置页/卡片**：现有 bit-perfect 路径、设置页、播放栏与侧栏状态显示一律不动；把后续 EQ/DSP 等便捷向功能集中到新的独立页面/设置卡片，页内提供统一总开关（默认关闭、持久化）旁路全部增强阶段，各功能另有独立开关且仅在总开关打开时生效。引擎侧仅按 `docs/PLAYER_SPEC.md` SP-EXT-01 预留阶段接入可选增强链，不改动 SP-SIG-02 的 bit-perfect 推导与现有 UI；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。UI 控件沿用现有自绘体系（gpui-kit 已回退）。
 - [x] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio`、foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 DSP 页面组织与 bit-perfect / EQ 共存口径已补齐，见 `docs/DSP_EQ_RESEARCH.md`。
 - [ ] **候选功能（按低风险分批，默认全关）**：按 `docs/DSP_EQ_RESEARCH.md` 的选型实施——① 淡入淡出（`FadeApplied`，与 gapless 开关互斥；gapless 已在 P1 落地，补复验与缺口）；② 16 段参数 EQ（自研纯 Rust biquad，零新依赖；图形滑块与参数编辑双视图共存，默认平坦、防削波）；③ 耳机交叉馈送（BS2B）。**响度补偿搁置**；已落地的 ReplayGain 与多声道下混保持现状，不并入新页总开关。验收：新页总开关关闭或分项全关时，现有 bit-perfect 单测、设置项与真机 PCM/DoP/native DSD 结果完全不变；任一分项开启时仅增强链生效并可按 SP-EXT-01 报告 `Processing` 标志，切换开关不重建输出流、无爆音；平时不关心此功能的用户不会看到任何变化。
 
@@ -33,19 +33,9 @@
 - [ ] **DSD 多声道下混**：需 DSD→PCM 软解与 ΔΣ 重调制，与 SP-DSD「不做软解、纯直通」冲突，暂不实施。
 - [ ] **硬件数字回环验收（HW-07）**：用户已决定不做（数字输出按「肯定没问题」处理，且本机无数字输入捕捉设备）；P1 其余项（设备失效恢复、DAC DSD 指示灯、96 kHz/32 位指示、系统提示音与失焦行为）仍待补验。
 
-## GUI 美化与组件库（gpui-kit 1.2.0 局部引入）
+## GUI 美化与组件库（gpui-kit 1.2.0：已回退）
 
-> 选型与顺序见 `docs/GUI_KIT_PLAN.md`；仅引入选定组件，图标沿用 Heroicons，主题只保留我们自己的配色族（不加载 gpui-kit 内置 20+ 主题）。
-
-- [x] **步骤 1：Theme + 入口隔离验证**：隔离编译已验证通过（`/tmp/gpui-kit-probe` 17 MB、新增 71 个传递依赖，见 `docs/GUI_KIT_PLAN.md`）；主工程已接入 `kit::init(cx)` / `gpui_component::Root` 与 `Palette → cx.theme()` 映射，`cargo test -p reprise-gui` 27 passed、`cargo check --workspace` 0 警告。
-- [x] **步骤 2：基础控件设置页试点**：设置页 2 个图标按钮与 5 个 toggle 已切到 `kit::icon_button`（Button + Heroicons + tooltip）与 `kit::switch`，单测通过。
-- [ ] **步骤 3：新「音效增强」页控件**：Accordion / Switch / Slider / Tabs / Chart / GroupBox / Dialog 搭页面骨架与开关（默认全关、持久化）；与 DSP 引擎实施衔接。
-- [x] **2C 结构骨架**：`widgets::panel` 改为 `GroupBox`、设置页 `settings_group` 用 `GroupBox::fill().title().footer()`；`modal_*` 因声明式状态机与 gpui-kit 命令式 `Dialog` 不兼容而保留自绘，`page()`/`page_header()`/`Sidebar`/`Toolbar` 后置（见 `docs/GUI_KIT_PLAN.md`）。
-- [x] **2A 基础控件全量替换**：`widgets::text_button` / `icon_button` / `chip` / `checkbox` 与全屏及播放栏图标按钮全量切到 gpui-kit `Button` / `Checkbox` + Heroicons + `.tooltip()`，删除自绘 `TooltipView` / `attach_tooltip` 与 `metrics::SM`。
-- [x] **2B 输入与下拉替换**：自绘 `search_input.rs`（含 `bind_keys`）删除，统一为 `kit::TextInput`（gpui-kit `InputState` + `Input`，保留 IME/掩码/焦点 API，搜索框 Enter 改由 `InputEvent::PressEnter` 触发）；下拉后续全量迁移原版 `Select`（见「现有页面原版化」）。`OtpInput` 已评估：Apple 2FA 异步回调中需要在无 `Window` 时清空输入，且现有掩码 Input 已满足 6 位数字校验，暂不引入。
-- [x] **Sidebar / Toolbar 第二批**：左侧栏改为 gpui-kit `Sidebar` + `kit::NavSidebarItem`（保留 Heroicons 条目和左下播放监控/下载进度/更新提示），顶部播放栏传输区改为 `Toolbar`（零内边距保持原几何）。
-- [x] **现有页面原版化（批次 3，原版效果优先）**：复核清单一一落位——下拉全部换原版 `Select`（自绘 `Dropdown`/`open_drop`/锚定层删除）；账户卡片与下载分组换原版 `Accordion`；队列/资料库行内展开用同源 `spring + MotionReveal`；播放进度/音量/全屏进度换原版 `Slider`；日志等级、语言、响度倍频采样换原版 `TabBar`；设置代理行换原版 `Form`/`Field`。不引 `OtpInput`（异步无 `Window`）、不硬套声明式模态的 `Dialog`、无数值微调/图表需求故 `NumberInput`/`Chart` 留待新页。`cargo test -p reprise-gui` 28 passed、`cargo check --workspace` 0 警告。
-- [ ] **视觉总验收（用户执行）**：上述 1/2/2C/2A/2B/Sidebar/Toolbar/原版化替换均已通过 `cargo test -p reprise-gui` 28 passed 与 `cargo check --workspace` 0 警告（含开关两态单测），待用户一并目检主题族切换、覆盖已有文件开关两态、控件观感、下拉/tooltip 层级、模态焦点/ESC、播放栏与侧栏状态显示零变化。
+> 原计划见 `docs/GUI_KIT_PLAN.md`（保留作历史调研）。用户目检后决定回退：顶部播放栏样式改变、专辑内单曲展开换行、输出设备下拉重叠、选中行滥用强调色，且引发 render 期实体重入与 Button hover 断言崩溃。GUI 源码已恢复至 `1a8cded`（gpui-kit 引入前、保留此前视觉规范统一），移除 `gpui-component`/`gpui-base` 依赖与 `kit.rs`；后续 UI 沿用自绘控件，`docs/GUI_KIT_PLAN.md` 不再作为实施依据。
 
 ## 本地资料库
 

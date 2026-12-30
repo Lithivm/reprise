@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{
     ClipboardItem,
-    AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, Window, div, prelude::*, px, rgb,
+    AnyElement, Context, Div, FontWeight, KeyDownEvent, ObjectFit, div, prelude::*, px, rgb,
 };
 use reprise_net::http::HttpAll;
 use reprise_runtime::sources::netease::session::Session;
@@ -117,9 +117,14 @@ impl RepriseApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(self.input.clone())
-                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" && !this.input.read(cx).is_composing() {
+                            this.start_search(cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().flex_1().min_w_0().child(self.input.clone()))
                     .child(search),
             )
             .child(
@@ -312,8 +317,7 @@ impl RepriseApp {
         } else {
             "kind_track"
         });
-        let expandable = !is_album && !is_artist;
-        let expanded = expandable && self.expanded.as_ref() == Some(&key);
+        let expanded = !is_album && !is_artist && self.expanded.as_ref() == Some(&key);
         let providers = PROVIDERS
             .iter()
             .filter(|&&source| hits.iter().any(|hit| hit.source == source))
@@ -368,25 +372,36 @@ impl RepriseApp {
                 pal.muted,
                 format!("{providers} {}", self.t("source_count")),
             ))
-            .when(!expandable, |el| {
-                el.child(icon("chevron-right", pal.muted, 14.0))
-            });
+            .child(icon(
+                if expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                pal.muted,
+                14.0,
+            ));
+        let header_hits = hits.to_vec();
         let mut card = widgets::panel(pal)
             .border_color(rgb(if expanded {
                 pal.accent_text
             } else {
                 pal.border
-            }));
-        if !expandable {
-            let header_hits = hits.to_vec();
-            card = card.child(widgets::click(headline, cx, move |this, window, cx| {
+            }))
+            .child(widgets::click(headline, cx, move |this, window, cx| {
                 if is_artist {
                     this.open_artist_modal(header_hits.clone(), window, cx);
-                } else {
+                } else if is_album {
                     this.open_album_modal(header_hits.clone(), window, cx);
+                } else {
+                    this.expanded = if this.expanded.as_ref() == Some(&key) {
+                        None
+                    } else {
+                        Some(key.clone())
+                    };
                 }
             }));
-        } else {
+        if expanded {
             let rows = hits.iter().enumerate().map(|(row_index, hit)| {
                 let source = hit.source;
                 let row = div()
@@ -426,6 +441,7 @@ impl RepriseApp {
                         Source::Qobuz => &this.settings.chain_qobuz,
                         Source::Netease => &this.settings.chain_netease,
                     };
+                    this.open_drop = None;
                     this.modal = Some(ModalState {
                         hit: hit.clone(),
                         chain: chain.clone(),
@@ -442,39 +458,17 @@ impl RepriseApp {
                     this.modal_focus.focus(window, cx);
                 })
             });
-            let content = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .px(px(16.0))
-                .pb(px(12.0))
-                .children(rows);
-            let app = cx.entity().clone();
-            let group_key = key.clone();
             card = card.child(
-                gpui_component::accordion::Accordion::new(format!("result-group-{index}"))
-                    .bordered(false)
-                    .multiple(true)
-                    .on_toggle_click(move |open, _, cx| {
-                        let now_open = open.contains(&0);
-                        app.update(cx, |this, cx| {
-                            this.expanded = if now_open {
-                                Some(group_key.clone())
-                            } else {
-                                None
-                            };
-                            cx.notify();
-                        });
-                    })
-                    .item(|item| {
-                        item.open(expanded)
-                            .title(headline)
-                            .accessibility_label(first.title.clone())
-                            .child(content)
-                    }),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px(px(16.0))
+                    .pb(px(12.0))
+                    .children(rows),
             );
         }
-        div().child(card)
+        card
     }
 
     fn default_chain(&self, source: Source) -> Vec<String> {
@@ -495,6 +489,7 @@ impl RepriseApp {
             return;
         };
         let chain = self.default_chain(hit.source);
+        self.open_drop = None;
         self.album_gen += 1;
         let generation = self.album_gen;
         self.modal = Some(ModalState {
@@ -524,6 +519,7 @@ impl RepriseApp {
             return;
         };
         let chain = self.default_chain(hit.source);
+        self.open_drop = None;
         self.album_gen += 1;
         let generation = self.album_gen;
         self.modal = Some(ModalState {
@@ -646,15 +642,20 @@ impl RepriseApp {
     fn dismiss_modal(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.modal = None;
         self.album_gen += 1;
+        self.open_drop = None;
         window.blur(cx);
     }
 
-    fn modal_overlay(&mut self, panel: impl IntoElement, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn modal_overlay(&mut self, panel: Div, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let overlay = widgets::modal_base(pal, &self.modal_focus, panel)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.dismiss_modal(window, cx);
+                    if this.open_drop.is_some() {
+                        this.open_drop = None;
+                    } else {
+                        this.dismiss_modal(window, cx);
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -664,16 +665,16 @@ impl RepriseApp {
         })
     }
 
-    pub fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn render_modal(&mut self, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let Some(modal) = self.modal.clone() else {
             return div();
         };
         if modal.hit.kind.is_artist() {
-            return self.render_artist_modal(modal, window, cx);
+            return self.render_artist_modal(modal, cx);
         }
         if modal.hit.kind.is_album() {
-            return self.render_album_modal(modal, window, cx);
+            return self.render_album_modal(modal, cx);
         }
         let source = modal.hit.source;
         let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 96.0, cx);
@@ -733,6 +734,7 @@ impl RepriseApp {
             cx,
             |this, window, cx| {
                 if let Some(modal) = this.modal.take() {
+                    this.open_drop = None;
                     this.queue_hit(&modal.hit, &modal.chain, modal.concurrency);
                     this.tab = Tab::Queue;
                     window.blur(cx);
@@ -799,8 +801,6 @@ impl RepriseApp {
             .text_sm()
             .child(self.t("song_concurrency"))
             .child(widgets::dropdown(
-                &mut self.kit_selects,
-                window,
                 cx,
                 pal,
                 "modal-concurrency",
@@ -841,10 +841,10 @@ impl RepriseApp {
             .child(widgets::modal_header(pal, self.t("modal_title"), close))
             .child(body)
             .child(widgets::modal_footer(pal, None, [submit]));
-        self.modal_overlay(panel, window, cx)
+        self.modal_overlay(panel, cx)
     }
 
-    fn render_album_modal(&mut self, modal: ModalState, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_album_modal(&mut self, modal: ModalState, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let source = modal.hit.source;
         let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 120.0, cx);
@@ -1115,8 +1115,6 @@ impl RepriseApp {
             .text_sm()
             .child(self.t("song_concurrency"))
             .child(widgets::dropdown(
-                &mut self.kit_selects,
-                window,
                 cx,
                 pal,
                 "album-concurrency",
@@ -1141,6 +1139,7 @@ impl RepriseApp {
                 let Some(modal) = this.modal.take() else {
                     return;
                 };
+                this.open_drop = None;
                 this.album_gen += 1;
                 let tracks = modal.tracks.unwrap_or_default();
                 let all_selected = !tracks.is_empty()
@@ -1189,10 +1188,10 @@ impl RepriseApp {
             .child(widgets::modal_header(pal, self.t("modal_album_title"), close))
             .child(body)
             .child(widgets::modal_footer(pal, None, [submit]));
-        self.modal_overlay(panel, window, cx)
+        self.modal_overlay(panel, cx)
     }
 
-    fn render_artist_modal(&mut self, modal: ModalState, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_artist_modal(&mut self, modal: ModalState, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
         let source = modal.hit.source;
         let close = widgets::icon_button(
@@ -1395,7 +1394,7 @@ impl RepriseApp {
             .shadow_lg()
             .child(widgets::modal_header(pal, self.t("modal_artist_title"), close))
             .child(body);
-        self.modal_overlay(panel, window, cx)
+        self.modal_overlay(panel, cx)
     }
 }
 

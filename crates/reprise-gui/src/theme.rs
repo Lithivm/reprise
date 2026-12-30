@@ -3,6 +3,7 @@
 /// 4px 网格间距档位；圆角沿用 gpui 的 sm/md/lg/xl 分级（按元素尺寸选择）。
 pub mod metrics {
     pub const XS: f32 = 4.0;
+    pub const SM: f32 = 8.0;
     pub const MD: f32 = 12.0;
     pub const LG: f32 = 16.0;
     pub const XL: f32 = 20.0;
@@ -205,11 +206,6 @@ impl Palette {
                 overlay: 0x000000b8,
             }
         }
-    }
-
-    /// 明暗判定：供 gpui-kit 主题切换 `ThemeMode` 使用。
-    pub fn is_dark(&self) -> bool {
-        contrast_ratio(self.bg, 0xffffff) > contrast_ratio(self.bg, 0x000000)
     }
 
     /// 控件边界色：把装饰性的 `border` 调到对 card/bg/sidebar 均 ≥3:1（WCAG 1.4.11）。
@@ -500,7 +496,5 @@ mod tests {
             Palette::preset("ayu", "mirage", WindowAppearance::Dark).bg,
             Palette::preset("ayu", "dark", WindowAppearance::Dark).bg
         );
-        assert!(Palette::for_theme("dark").is_dark());
-        assert!(!Palette::for_theme("light").is_dark());
     }
 }

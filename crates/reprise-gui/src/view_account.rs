@@ -19,7 +19,7 @@ use reprise_runtime::sources::netease::ResolveSource;
 
 use crate::icons::icon;
 use crate::settings::CONFIG_PATH;
-use crate::kit::TextInput;
+use crate::search_input::TextInput;
 use crate::view_download::PROVIDERS;
 use crate::widgets;
 use crate::{AcctMsg, AcctMsgKind, QrStatus, RepriseApp, STATE_DIR};
@@ -105,13 +105,16 @@ impl RepriseApp {
 
         let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(16.0));
 
-        // 卡头：名字 + 登录徽标，展开/收起与箭头、弹性高度全部交给 gpui-kit Accordion 原版。
+        // 卡头：名字 + 登录徽标 + 展开/收起。
         let head = div()
+            .id(("account-provider", idx))
             .flex()
             .items_center()
             .gap_3()
-            .flex_1()
-            .min_w_0()
+            .p(px(8.0))
+            .rounded_lg()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(pal.card_hover)))
             .child(crate::branding::provider(source, 44.0))
             .child(
                 div()
@@ -132,7 +135,28 @@ impl RepriseApp {
                             .child(self.t(account_note)),
                     ),
             )
-            .child(widgets::badge(pal.card_hover, badge_fg, badge_text));
+            .child(widgets::badge(pal.card_hover, badge_fg, badge_text))
+            .child(icon(
+                if expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                pal.muted,
+                15.0,
+            ));
+        card = card.child(widgets::click(head, cx, move |this, _, _| {
+            this.acct.expanded[idx] = !this.acct.expanded[idx];
+            if idx == 2
+                && this.acct.expanded[idx]
+                && this.netease_effective_source() == ResolveSource::Official
+                && !this.account_logged_in(idx)
+                && this.acct.qr.is_none()
+                && this.acct.status[2].is_none()
+            {
+                this.start_netease_qr();
+            }
+        }));
 
         if let Some(msg) = status {
             let (color, bg) = match msg.kind {
@@ -181,97 +205,72 @@ impl RepriseApp {
             card = card.child(row);
         }
 
-        let form = match idx {
-            0 => self.apple_form(cx),
-            1 => self.qobuz_form(cx),
-            _ => self.netease_form(cx),
-        };
-        // 测试连接（三源共用）。
-        let test = widgets::icon_button(
-            ("acct-test", idx),
-            "signal",
-            self.t("test_conn"),
-            pal,
-            false,
-            busy,
-            cx,
-            move |this, _, _| {
-                this.acct.busy[idx] = true;
-                let tx = this.events_tx.clone();
-                let url = TEST_URLS[idx];
-                let proxy = this.settings.proxy.clone();
-                std::thread::spawn(move || {
-                    let http = crate::build_http_client(&proxy);
-                    let ok = http
-                        .get(url, &std::collections::BTreeMap::new(), None)
-                        .is_ok();
-                    let _ = tx.send(crate::UiEvent::AcctMsg {
-                        idx,
-                        kind: if ok {
-                            AcctMsgKind::TestOk
-                        } else {
-                            AcctMsgKind::TestFail
-                        },
-                        detail: None,
+        if expanded {
+            let form = match idx {
+                0 => self.apple_form(cx),
+                1 => self.qobuz_form(cx),
+                _ => self.netease_form(cx),
+            };
+            // 测试连接（三源共用）。
+            let test = widgets::icon_button(
+                ("acct-test", idx),
+                "signal",
+                self.t("test_conn"),
+                pal,
+                false,
+                busy,
+                cx,
+                move |this, _, _| {
+                    this.acct.busy[idx] = true;
+                    let tx = this.events_tx.clone();
+                    let url = TEST_URLS[idx];
+                    let proxy = this.settings.proxy.clone();
+                    std::thread::spawn(move || {
+                        let http = crate::build_http_client(&proxy);
+                        let ok = http
+                            .get(url, &std::collections::BTreeMap::new(), None)
+                            .is_ok();
+                        let _ = tx.send(crate::UiEvent::AcctMsg {
+                            idx,
+                            kind: if ok {
+                                AcctMsgKind::TestOk
+                            } else {
+                                AcctMsgKind::TestFail
+                            },
+                            detail: None,
+                        });
                     });
-                });
-            },
-        );
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p(px(12.0))
-            .rounded_lg()
-            .bg(rgb(pal.bg))
-            .child(form)
-            .child(
+                },
+            );
+            card = card.child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(rgb(pal.border))
+                    .flex_col()
+                    .gap_3()
+                    .p(px(12.0))
+                    .rounded_lg()
+                    .bg(rgb(pal.bg))
+                    .child(form)
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t("test_conn")),
-                    )
-                    .child(test),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .pt(px(12.0))
+                            .border_t_1()
+                            .border_color(rgb(pal.border))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(pal.muted))
+                                    .child(self.t("test_conn")),
+                            )
+                            .child(test),
+                    ),
             );
-        let app = cx.entity().clone();
-        card = card.child(
-            gpui_component::accordion::Accordion::new(("account-provider", idx))
-                .bordered(false)
-                .multiple(true)
-                .p(px(4.0))
-                .on_toggle_click(move |open, _, cx| {
-                    let now_open = open.contains(&0);
-                    app.update(cx, |this, cx| {
-                        this.acct.expanded[idx] = now_open;
-                        if idx == 2
-                            && now_open
-                            && this.netease_effective_source() == ResolveSource::Official
-                            && !this.account_logged_in(idx)
-                            && this.acct.qr.is_none()
-                            && this.acct.status[2].is_none()
-                        {
-                            this.start_netease_qr();
-                        }
-                        cx.notify();
-                    });
-                })
-                .item(|item| {
-                    item.open(expanded)
-                        .title(head)
-                        .accessibility_label(widgets::source_name(self, source))
-                        .child(content)
-                }),
-        );
-        div().child(card)
+        }
+        card
     }
 
     fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {

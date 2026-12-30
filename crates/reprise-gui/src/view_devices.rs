@@ -249,7 +249,7 @@ impl RepriseApp {
             cx,
             |this, _, cx| this.start_device_login_and_load(cx),
         );
-        let field = |label: &'static str, entity: gpui::Entity<crate::kit::TextInput>| {
+        let field = |label: &'static str, entity: gpui::Entity<crate::search_input::TextInput>| {
             div()
                 .flex()
                 .flex_1()

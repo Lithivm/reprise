@@ -147,9 +147,8 @@ pub fn github_brand(color: u32, size: f32) -> gpui::Svg {
         .text_color(rgb(color & 0xffffff))
 }
 
-/// 图标 SVG 文档：`color` 为 0xRRGGBB，`size` 为像素边长。
-/// gpui-kit 组件通过 `Icon::empty().data(icon_doc(name).as_bytes())` 复用同一套 Heroicons。
-pub fn icon_doc(name: &str) -> String {
+/// 图标元素：`color` 为 0xRRGGBB，`size` 为像素边长。
+pub fn icon(name: &str, color: u32, size: f32) -> gpui::Svg {
     let body: String = ICONS
         .iter()
         .filter(|(n, _)| *n == name)
@@ -160,13 +159,9 @@ pub fn icon_doc(name: &str) -> String {
         _ => "none",
     };
     let stroke = if name == "player-pause" { 3.0 } else { 1.5 };
-    format!(
+    let doc = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" fill="{fill}" viewBox="0 0 24 24" stroke-width="{stroke}" stroke="currentColor">{body}</svg>"##
-    )
-}
-
-pub fn icon(name: &str, color: u32, size: f32) -> gpui::Svg {
-    let doc = icon_doc(name);
+    );
     // gpui Svg 仅当 text_color 存在才绘制（见 svg.rs paint）；currentColor 由该色接管。
     svg()
         .data(doc.as_bytes())
