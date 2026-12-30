@@ -45,6 +45,11 @@ pub fn dropdown(
     )
 }
 
+/// 下拉浮层展开动效的元素 ID（触发器箭头与浮层面板共用同一弹簧）。
+fn drop_reveal_id(id: &str) -> gpui::ElementId {
+    gpui::ElementId::Name(gpui::SharedString::from(format!("drop-reveal-{id}")))
+}
+
 pub fn dropdown_owned(
     cx: &mut Context<RepriseApp>,
     pal: Palette,
@@ -77,7 +82,12 @@ pub fn dropdown_owned(
         .hover(move |style| style.border_color(rgb(pal.focus_accent())))
         .cursor_pointer()
         .child(display)
-        .child(icon("chevron-down", pal.muted, 12.0))
+        // 箭头随下拉浮层的弹簧进度旋转（进度由浮层那侧驱动，这里只读）。
+        .child(reveal_chevron(
+            reveal_progress_peek(drop_reveal_id(id), cx),
+            pal.muted,
+            12.0,
+        ))
         .child(
             gpui::canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
                 .absolute()
@@ -91,30 +101,59 @@ pub fn dropdown_owned(
             current: current.clone(),
             select,
         });
+        this.drop_closing = false;
         this.dropdown_focus.focus(window, cx);
     })
 }
 
 impl RepriseApp {
+    /// 关闭下拉浮层：立即停止交互，浮层随弹簧收起动画归零后再卸载。
+    /// 收起期间 `open_drop` 保留（面板内容仍需构建），由 `drop_closing` 标记。
     fn close_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_drop = None;
-        if self.modal.is_some() {
-            self.modal_focus.focus(window, cx);
-        } else {
-            window.blur(cx);
+        if self.open_drop.is_some() && !self.drop_closing {
+            self.drop_closing = true;
+            cx.notify();
+        } else if self.open_drop.is_none() {
+            if self.modal.is_some() {
+                self.modal_focus.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
         }
     }
 
-    pub fn dropdown_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let menu = self.open_drop.as_ref()?;
+    pub fn dropdown_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let pal = self.pal();
-        let (id, select) = (menu.id, menu.select);
-        let rows = menu
-            .options
+        let closing = self.drop_closing;
+        // 先拷出菜单数据，避免可变借用（下方收起完成时的状态清理）冲突。
+        let (id, select, bounds, options, current) = {
+            let menu = self.open_drop.as_ref()?;
+            (
+                menu.id,
+                menu.select,
+                menu.bounds,
+                menu.options.clone(),
+                menu.current.clone(),
+            )
+        };
+        // 浮层面板驱动弹簧；收起弹簧卸载（含过冲归位）后关闭浮层并恢复焦点。
+        let drop_progress = reveal_progress(drop_reveal_id(id), !closing, window, cx);
+        if closing && !reveal_entry_exists(drop_reveal_id(id), cx) {
+            self.open_drop = None;
+            self.drop_closing = false;
+            if self.modal.is_some() {
+                self.modal_focus.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
+            cx.notify();
+            return None;
+        }
+        let rows = options
             .iter()
             .enumerate()
             .map(|(index, (key, label))| {
-                let selected = key == &menu.current;
+                let selected = key == &current;
                 let key = key.clone();
                 let row = div()
                     .id((id, index))
@@ -138,15 +177,19 @@ impl RepriseApp {
                 })
             });
         let panel = panel(pal)
-            .min_w(menu.bounds.size.width)
+            .min_w(bounds.size.width)
             .p(px(metrics::XS))
             .flex()
             .flex_col()
             .text_sm()
             .shadow_lg()
-            .child(scroll(id).max_h(px(220.0)).children(rows));
+            .child(reveal(
+                drop_reveal_id(id),
+                drop_progress,
+                scroll(id).max_h(px(220.0)).children(rows),
+            ));
         let anchored = gpui::anchored()
-            .attach(menu.bounds, gpui::Anchor::BottomLeft)
+            .attach(bounds, gpui::Anchor::BottomLeft)
             .offset(gpui::point(px(0.0), px(metrics::XS)))
             .child(swallow(panel));
         let layer = div()
@@ -894,6 +937,29 @@ pub fn reveal_chevron_right(progress: f32, color: u32, size: f32) -> gpui::Svg {
     icon("chevron-right", color, size).with_transformation(gpui::Transformation::rotate(
         gpui::radians(progress.clamp(0.0, 1.08) * std::f32::consts::FRAC_PI_2),
     ))
+}
+
+/// 只读读取某条目的展开进度（不推进、不创建弹簧、不请求动画帧）。
+///
+/// 供触发器箭头等非驱动方使用：动画由浮层/面板那侧的 `reveal_progress` 驱动，
+/// 这里只读当前进度（同帧早于驱动的调用会显示上一帧值，视觉无差别）。
+pub fn reveal_progress_peek(id: impl Into<ElementId>, cx: &mut gpui::App) -> f32 {
+    let key = format!("{:?}", id.into());
+    cx.try_global::<RevealRegistry>().map_or(0.0, |registry| {
+        registry
+            .springs
+            .get(&key)
+            .map_or(0.0, |(spring, _)| spring.position())
+    })
+}
+
+/// 某条目的弹簧是否仍存在（未收敛卸载）。供「收起动画是否结束」判定：
+/// 弹簧收起带少量过冲，不能拿进度 <= 0 判完成。
+pub fn reveal_entry_exists(id: impl Into<ElementId>, cx: &mut gpui::App) -> bool {
+    let key = format!("{:?}", id.into());
+    cx.try_global::<RevealRegistry>().is_some_and(|registry| {
+        registry.springs.contains_key(&key)
+    })
 }
 
 /// 展开容器：按 `progress` 裁剪内容高度（内容高度取自上一帧测量，首次展开先量后放）。
