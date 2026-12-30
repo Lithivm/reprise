@@ -21,6 +21,11 @@ pub struct Dropdown {
     bounds: gpui::Bounds<Pixels>,
     options: Vec<(String, String)>,
     current: String,
+    /// 键盘导航当前高亮的选项下标（打开时定位到当前选中项）。
+    highlighted: usize,
+    /// 字母 type-ahead 前缀与上次输入时间（gpui-kit Select 规范：<1s 连续输入组成前缀）。
+    typeahead: String,
+    typeahead_at: std::time::Instant,
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
 }
 
@@ -84,11 +89,19 @@ pub fn dropdown_owned(
                 .inset_0(),
         );
     click(trigger, cx, move |this, window, cx| {
+        // 打开时键盘高亮定位到当前选中项（Select 规范：Enter 直接确认当前项）。
+        let highlighted = options
+            .iter()
+            .position(|(key, _)| key == &current)
+            .unwrap_or(0);
         this.open_drop = Some(Dropdown {
             id,
             bounds: measured.get(),
             options: options.clone(),
             current: current.clone(),
+            highlighted,
+            typeahead: String::new(),
+            typeahead_at: std::time::Instant::now(),
             select,
         });
         this.dropdown_focus.focus(window, cx);
@@ -108,7 +121,7 @@ impl RepriseApp {
     pub fn dropdown_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.open_drop.as_ref()?;
         let pal = self.pal();
-        let (id, select) = (menu.id, menu.select);
+        let (id, select, highlighted) = (menu.id, menu.select, menu.highlighted);
         let rows = menu
             .options
             .iter()
@@ -126,7 +139,14 @@ impl RepriseApp {
                     .px(px(9.0))
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgb(if selected { pal.accent_soft } else { pal.card }))
+                    // 选中项 accent 背景；键盘高亮项次级背景（Select 规范）。
+                    .bg(rgb(if selected {
+                        pal.accent_soft
+                    } else if index == highlighted {
+                        pal.card_hover
+                    } else {
+                        pal.card
+                    }))
                     .hover(move |style| style.bg(rgb(pal.card_hover)))
                     .child(label.clone())
                     .when(selected, |el| {
@@ -154,13 +174,98 @@ impl RepriseApp {
             .inset_0()
             .occlude()
             .track_focus(&self.dropdown_focus)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_dropdown(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
+            .on_key_down(cx.listener(
+                |this, event: &gpui::KeyDownEvent, window, cx| {
+                    // Select 规范的菜单内键盘导航：Up/Down 移动、Enter/Space 确认、
+                    // ESC 关闭、字母 type-ahead 高亮下一匹配项。
+                    let Some(menu) = this.open_drop.as_mut() else {
+                        return;
+                    };
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            this.close_dropdown(window, cx);
+                        }
+                        "up" => {
+                            if menu.highlighted > 0 {
+                                menu.highlighted -= 1;
+                            }
+                            cx.notify();
+                        }
+                        "down" => {
+                            if menu.highlighted + 1 < menu.options.len() {
+                                menu.highlighted += 1;
+                            }
+                            cx.notify();
+                        }
+                        "enter" | "space" => {
+                            let index = menu.highlighted.min(menu.options.len().saturating_sub(1));
+                            let (id, key, select) = (
+                                menu.id,
+                                menu.options[index].0.clone(),
+                                menu.select,
+                            );
+                            select(this, cx, id, &key);
+                            this.close_dropdown(window, cx);
+                        }
+                        key
+                            if key.len() == 1
+                                && key.chars().next().is_some_and(char::is_alphanumeric) =>
+                        {
+                            let ch = key.chars().next().unwrap();
+                            let now = std::time::Instant::now();
+                            if now.duration_since(menu.typeahead_at)
+                                > std::time::Duration::from_secs(1)
+                            {
+                                menu.typeahead.clear();
+                            }
+                            menu.typeahead.push(ch);
+                            menu.typeahead_at = now;
+                            // 先试 <1s 连续输入组成的前缀；无匹配且为重复同一字母时，
+                            // 按单字母推进到下一个匹配项（Select 规范）。
+                            let find = |menu: &Dropdown, prefix: &str, skip_current: bool| {
+                                let n = menu.options.len();
+                                for step in 0..n {
+                                    let i = if skip_current {
+                                        (menu.highlighted + 1 + step) % n
+                                    } else {
+                                        step
+                                    };
+                                    if menu.options[i]
+                                        .1
+                                        .to_lowercase()
+                                        .starts_with(&prefix.to_lowercase())
+                                    {
+                                        return Some(i);
+                                    }
+                                }
+                                None
+                            };
+                            let matched = find(menu, &menu.typeahead.clone(), false)
+                                .or_else(|| {
+                                    let chars: Vec<char> = menu.typeahead.chars().collect();
+                                    if chars.len() > 1
+                                        && chars.iter().all(|&c| c == chars[0])
+                                    {
+                                        find(menu, &chars[0].to_string(), true)
+                                    } else {
+                                        None
+                                    }
+                                });
+                            if let Some(index) = matched {
+                                menu.highlighted = index;
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                    if matches!(
+                        event.keystroke.key.as_str(),
+                        "escape" | "up" | "down" | "enter" | "space"
+                    ) || event.keystroke.key.len() == 1 {
+                        cx.stop_propagation();
+                    }
+                },
+            ))
             .child(anchored);
         Some(click(layer, cx, |this, window, cx| {
             this.close_dropdown(window, cx)
