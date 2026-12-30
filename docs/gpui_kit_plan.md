@@ -1,8 +1,26 @@
-# GUI 组件库局部引入计划（gpui-kit）
+# GUI 组件库引入计划（gpui-kit）
 
 > 目的：局部引入 `gpui-kit` 1.2.0（Apache-2.0）提升 GUI 视觉与交互质量，并为「非 HiFi 增强」提供现成控件；**不全量替换现有 UI**。
-> 状态：现有页面已尽可能替换为 gpui-kit 原版效果（见 §5「现有页面原版化替换」）；新「音效增强」页与 DSP 引擎待实施。与 `../TODO.md`、`DSP_EQ_RESEARCH.md` 配套。
+> 状态：**自绘等价实现阶段**。全量替换已回退一次（教训见 §7）；当前以「一次一种、自绘对齐 gpui-kit 规范」节奏推进。与 `../TODO.md`、`DSP_EQ_RESEARCH.md` 配套。
 > 基线：`target/release/reprise-gui.exe` 24 MB、`reprise-gui` 依赖树 458 crate、GUI 18,435 行；`gpui =0.3.0` 与本工程**完全一致**。
+
+## 0. 实施策略（2026-12-30 定稿）：一次一种
+
+全量引入 gpui-kit 已尝试并回退（§7）：一次性替换面太大，结果不可控。目检表明**一次移植/自绘一种组件**结果可控、效果也好，后续固定按此节奏操作：
+
+1. **单组件立项**：每次只选一个组件（如 Accordion、Select、Sidebar），拉取其官方文档页的交互规范与键盘行为，不动其它组件。
+2. **优先自绘等价，不引依赖**：默认自绘实现（弹簧动效、Reveal 裁剪、键盘导航等原语沉淀在 `widgets.rs`），除非结构性不兼容才讨论引包。已沉淀原语：`RevealSpring`/`RevealRegistry`/`reveal`（Accordion）、`reveal_progress_peek`/锚点 scrollspy（Select/Sidebar）。
+3. **行为对齐规范，视觉对齐我们**：交互细节（键盘导航、type-ahead、即时弹出 vs 动效）照官方文档；颜色/字重/选中态用我们的 `Palette`，不套 gpui-kit 主题 token。
+4. **一批一 commit，可目检可回退**：每完成一种组件单独 commit；用户目检通过才收下一项。
+5. **选型查附录 A**：需要新控件时先查附录 A 全量组件表，确认 gpui-kit 有无现成规范可参考，再立项。
+
+已完成的「一次一种」记录：
+
+| 组件 | 方式 | 状态 |
+| --- | --- | --- |
+| Accordion（行内展开） | 自绘等价（弹簧 + Reveal 裁剪 + chevron 旋转），推广至专辑曲目/账户卡/下载分组/队列/MB 候选 | ✅ |
+| Select（下拉选择） | 自绘对齐规范：撤弹簧改即时弹出，补键盘导航/type-ahead | ✅ |
+| Sidebar（两级导航） | 自绘对齐规范：分组/可展开父项/缩进子项；设置页锚点 + scrollspy | ✅ |
 
 ## 1. 组件清单（最终）
 
@@ -111,3 +129,89 @@ gpui-kit `themes/` 内置 20+ 主题（Ayu、Tokyo Night、Catppuccin、Nord、G
 - `Select` / `Tooltip` / `Dialog` / `Popover` 的浮层依赖 `Root` 包装与 `init(cx)` 初始化，需先确认与现有 `main.rs` 入口的兼容。
 - 组件库主题颜色来自 `cx.theme()`；映射不完整会导致个别组件配色与我们的页面不一致，需在亮/暗与全部 `theme_family` 下目检。
 - 图标尺寸档位（xsmall 12 / small 14 / medium 16 / large 24 px）与现有 Heroicons 尺寸对齐；组件 `Icon::data` 会复制 SVG 字节，注意传入的是静态内联数据。
+
+---
+
+## 附录 A：gpui-kit 1.2.0 全量组件清单（选型索引）
+
+> 来源：`gpui-component 1.2.0` 源码 `src/` 实际清单（75+ 组件/原语）。选型时先在此表确认有无现成规范，再按 §0「一次一种」立项；官方文档：`https://gpui-kit.com/zh-CN/component/<name>/`。
+
+### 基础控件
+
+| 组件 | 用途 |
+| --- | --- |
+| `button` | 按钮（primary/ghost/尺寸变体、自带 tooltip） |
+| `checkbox` | 复选框 |
+| `radio` | 单选框 |
+| `switch` | 开关（启用/旁路语义） |
+| `slider` | 滑杆 |
+| `stepper` | 步进器（分步流程/数值步进） |
+| `input` | 文本输入族：单行/`textarea` 多行/`number_input` 数值/`search` 搜索/`otp_input` 验证码/内容类型与语法高亮 |
+| `select` | 下拉选择（键盘导航、type-ahead、搜索、分组） |
+| `combobox` | 可输入的下拉组合框 |
+| `color_picker` | 颜色选择器 |
+| `time` | 日历 / 日期选择器 / 时间输入 |
+| `rating` | 评分 |
+| `kbd` | 键盘快捷键徽标 |
+| `clipboard` | 剪贴板按钮/指示 |
+| `icon` / `label` / `tag` / `badge` / `avatar` | 图标、标签、标记、徽标、头像（avatar_group 头像组） |
+
+### 容器与布局
+
+| 组件 | 用途 |
+| --- | --- |
+| `sidebar` | 侧边栏（header/group/menu/footer、嵌套可展开子项、键盘导航） |
+| `tab` | 标签页与 TabBar |
+| `group_box` / `form` | 分组卡片 / 表单（字段布局） |
+| `setting` | 设置页框架（page/group/item/fields/reveal） |
+| `separator` / `sizing` / `grid_layout` | 分隔线、尺寸原语、网格布局 |
+| `resizable` | 可拖拽调整面板尺寸 |
+| `scroll` | 滚动容器原语（scrollable） |
+| `title_bar` / `window_border` / `beyond_window` | 标题栏、窗口边框与出界区 |
+| `toolbar` / `status_bar` | 工具栏 / 状态栏 |
+| `carousel` | 轮播 |
+| `empty` / `skeleton` / `shimmer` / `spinner` / `marker` | 空态、骨架屏、微光、加载圈、标记 |
+| `progress` | 进度条与环形进度 |
+| `hover_card` / `popover` / `tooltip` | 悬浮卡 / 弹层 / 工具提示 |
+| `dialog` | 模态对话框族（alert_dialog、header/footer/title） |
+| `sheet` / `notification` / `message` / `alert` / `bubble` / `questionnaire` | 侧滑面板、通知、消息、警告、气泡、问卷 |
+| `collapsible` / `accordion` | 折叠面板 / 手风琴（弹性展开） |
+| `pagination` | 分页 |
+
+### 数据展示
+
+| 组件 | 用途 |
+| --- | --- |
+| `table` / `data_table` | 数据表（虚拟滚动、列固定/宽调整、排序、单元格选择） |
+| `list` / `virtual_list` / `searchable_list` / `tree` | 列表（delegate）、虚拟列表、可搜索列表、树 |
+| `chart` | 图表族：line/area/bar/pie/candlestick/scatter/radar/sankey/radial_bar |
+| `plot` | 轻量绘图（带 tooltip） |
+| `description_list` / `diff` / `history` / `index_path` | 描述列表、文本 diff、历史记录、索引路径 |
+| `text` | 富文本（样式/frontmatter/窗口级选择） |
+| `highlighter` | 语法高亮（Tree-sitter） |
+| `attachment` | 附件展示 |
+
+### 菜单与命令
+
+| 组件 | 用途 |
+| --- | --- |
+| `menu` | 菜单族：popup_menu、context_menu、dropdown_menu、app_menu_bar、window_menu |
+| `command` | 命令面板/命令注册 |
+| `native_menu` | 原生系统菜单 |
+
+### 框架级 / 专项
+
+| 组件 | 用途 |
+| --- | --- |
+| `theme` | 主题系统（Theme/ThemeColor/ActiveTheme 语义 token） |
+| `dock` | 停靠面板布局（DockArea/TabPanel，可序列化） |
+| `root` | 应用根（浮层/通知/对话框挂载层） |
+| `inspector` / `global_state` / `component_traits` / `element_ext` / `styled` / `sizing` / `window_ext` / `live_region` | 检查器、全局状态、组件 trait、元素扩展、样式原语、无障碍 live region |
+| `speech` | 语音（麦克风电平/识别/波形） |
+| `touch_selection` | 触屏文本选择（编辑菜单/手柄） |
+| `gpui_kit::test` | UI 集成测试（headless 窗口驱动鼠标键盘，验证 Focus/布局/无障碍） |
+
+### 与本工程的适配注记
+
+- **不会引入**（「轻」约束或语义不符）：`speech`（语音）、`questionnaire`、`chart` 的金融图表族（candlestick/sankey 等非音频场景）、`dock`（无停靠需求）、`native_menu`、`window_border/beyond_window`（自绘标题栏已就绪）。
+- **候选参考**（自绘时查规范）：`setting`（若设置页继续细化）、`table`/`virtual_list`（资料库单曲视图的长列表方案）、`command`（若做命令面板）、`input::number_input`（响度/EQ 数值项）。

@@ -35,7 +35,7 @@
 
 ## GUI 美化与组件库（gpui-kit 1.2.0：已回退）
 
-> 原计划见 `docs/GUI_KIT_PLAN.md`（保留作历史调研）。用户目检后决定回退：顶部播放栏样式改变、专辑内单曲展开换行、输出设备下拉重叠、选中行滥用强调色，且引发 render 期实体重入与 Button hover 断言崩溃。GUI 源码已恢复至 `1a8cded`（gpui-kit 引入前、保留此前视觉规范统一），移除 `gpui-component`/`gpui-base` 依赖与 `kit.rs`；后续 UI 沿用自绘控件，`docs/GUI_KIT_PLAN.md` 不再作为实施依据。
+> 原计划见 `docs/gpui_kit_plan.md`（保留作历史调研）。用户目检后决定回退：顶部播放栏样式改变、专辑内单曲展开换行、输出设备下拉重叠、选中行滥用强调色，且引发 render 期实体重入与 Button hover 断言崩溃。GUI 源码已恢复至 `1a8cded`（gpui-kit 引入前、保留此前视觉规范统一），移除 `gpui-component`/`gpui-base` 依赖与 `kit.rs`；后续 UI 沿用自绘控件，`docs/gpui_kit_plan.md` 不再作为实施依据。
 
 ## 本地资料库
 
