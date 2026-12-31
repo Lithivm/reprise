@@ -2699,7 +2699,7 @@ impl RepriseApp {
             toolbar = toolbar.child(div().text_sm().text_color(rgb(color)).child(scan_text));
         }
         toolbar = toolbar
-            .pb(px(12.0))
+            .pb(px(metrics::XXL))
             .border_b_1()
             .border_color(rgb(pal.border))
             .child(div().flex_1())
