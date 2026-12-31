@@ -945,6 +945,25 @@ impl RepriseApp {
                                 "preamp",
                                 (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
                                 &preamp_current,
+                            ))
+                            .child(widgets::ghost_icon_button(
+                                "eq-restore",
+                                "arrow-path",
+                                self.t("eq_restore"),
+                                pal,
+                                cx,
+                                |this, _, cx| {
+                                    let defaults = crate::settings::Settings::default();
+                                    this.settings.eq_enabled = defaults.eq_enabled;
+                                    this.settings.eq_preamp_db = defaults.eq_preamp_db;
+                                    this.settings.eq_band_enabled = defaults.eq_band_enabled;
+                                    this.settings.eq_band_freq = defaults.eq_band_freq;
+                                    this.settings.eq_band_kind = defaults.eq_band_kind;
+                                    this.settings.eq_band_gain_db = defaults.eq_band_gain_db;
+                                    this.settings.eq_band_q = defaults.eq_band_q;
+                                    this.eq_selected = 0;
+                                    this.apply_settings(cx);
+                                },
                             )),
                     ),
             )
