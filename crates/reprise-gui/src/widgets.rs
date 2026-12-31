@@ -440,11 +440,17 @@ pub fn empty(pal: Palette, symbol: &'static str, title: &'static str, hint: &'st
         .items_center()
         .justify_center()
         .text_center()
-        .gap_2()
+        .gap_3()
         .p(px(28.0))
-        .min_h(px(168.0))
-        .child(cover(pal, symbol, 46.0))
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        // 大空态：占满剩余高度至少 320px，图标 64px，更像 gpui kit 的 empty state。
+        .min_h(px(320.0))
+        .child(cover(pal, symbol, 64.0))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
         .child(div().text_sm().text_color(rgb(pal.muted)).child(hint))
 }
 
@@ -457,11 +463,15 @@ pub fn empty_loading(pal: Palette, title: &'static str, hint: &'static str) -> D
         .items_center()
         .justify_center()
         .text_center()
-        .gap_2()
+        .gap_3()
         .p(px(28.0))
-        .min_h(px(168.0))
-        .child(spinner(pal.muted, 22.0))
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .min_h(px(320.0))
+        .child(spinner(pal.muted, 32.0))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),)
         .child(div().text_sm().text_color(rgb(pal.muted)).child(hint))
 }
 
