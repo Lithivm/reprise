@@ -2264,7 +2264,7 @@ impl RepriseApp {
                         self.t("dsd_mode_dop"),
                         palette,
                         if self.settings.dsd_mode == "dop" {
-                            widgets::ButtonKind::Primary
+                            widgets::ButtonKind::Selected
                         } else {
                             widgets::ButtonKind::Secondary
                         },
@@ -2281,7 +2281,7 @@ impl RepriseApp {
                         self.t("dsd_mode_native"),
                         palette,
                         if self.settings.dsd_mode == "native" {
-                            widgets::ButtonKind::Primary
+                            widgets::ButtonKind::Selected
                         } else {
                             widgets::ButtonKind::Secondary
                         },

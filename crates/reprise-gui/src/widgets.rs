@@ -613,6 +613,8 @@ pub enum ButtonKind {
     Primary,
     Secondary,
     Danger,
+    /// 分段/模式切换的选中态：中性反白（fg 底 bg 字），不用 accent 蓝。
+    Selected,
 }
 
 /// gpui-kit switch 规范的药丸开关（36×20 轨道 + 16px 滑块，label 左置）。
@@ -677,13 +679,15 @@ pub fn switch(
 }
 
 /// 开关滑块：position 0=左（关），1=右（开）。
+/// 注意：绝对定位相对内边距盒（扣掉轨道 1px 边框），偏移按 34x18 内容盒计算，
+/// 否则圆会偏下/偏右（外沿上下间隙 3px/1px）。
 fn switch_thumb(position: f32, color: u32) -> Div {
     const TRACK_W: f32 = 36.0;
     const KNOB: f32 = 16.0;
     div()
         .absolute()
-        .left(px(2.0 + (TRACK_W - KNOB - 4.0) * position))
-        .top(px(2.0))
+        .left(px(1.0 + (TRACK_W - KNOB - 6.0) * position))
+        .top(px(1.0))
         .size(px(KNOB))
         .rounded_full()
         .bg(rgb(color))
@@ -781,6 +785,7 @@ pub fn text_button(
             ButtonKind::Primary => (pal.focus_accent(), pal.accent_fg, pal.focus_accent()),
             ButtonKind::Secondary => (pal.card_hover, pal.fg, pal.control_border()),
             ButtonKind::Danger => (pal.danger_bg, pal.danger, pal.danger),
+            ButtonKind::Selected => (pal.fg, pal.bg, pal.fg),
         }
     };
     let mut btn = div()
@@ -813,6 +818,7 @@ pub fn text_button(
                     ButtonKind::Primary => (pal.focus_accent(), pal.focus_accent()),
                     ButtonKind::Secondary => (pal.border, pal.focus_accent()),
                     ButtonKind::Danger => (pal.border, pal.danger),
+                    ButtonKind::Selected => (pal.fg, pal.fg),
                 };
                 s.bg(rgb(hover_bg)).border_color(rgb(hover_border))
             })
