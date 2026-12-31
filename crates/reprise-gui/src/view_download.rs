@@ -132,6 +132,26 @@ impl RepriseApp {
                         }
                     }))
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .when(
+                        !self.input.read(cx).content().is_empty(),
+                        |el| {
+                            el.child(widgets::ghost_icon_button(
+                                "search-clear",
+                                "x-mark",
+                                self.t("search_clear"),
+                                pal,
+                                cx,
+                                |this, _, cx| {
+                                    this.input.update(cx, |input, cx| {
+                                        input.set_content("");
+                                        cx.notify();
+                                    });
+                                    this.persist_search_state();
+                                    cx.notify();
+                                },
+                            ))
+                        },
+                    )
                     .child(search),
             )
             .child(

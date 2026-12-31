@@ -329,6 +329,14 @@ impl RepriseApp {
                     this.close_dialog(window, cx);
                     cx.stop_propagation();
                     cx.notify();
+                } else if event.keystroke.key == "enter" {
+                    // gpui-kit alert-dialog 规范：Enter 触发主按钮。
+                    let Some(action) = this.dialog.as_ref().map(|d| d.action.clone()) else {
+                        return;
+                    };
+                    this.run_dialog_action(action, window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }));
         Some(overlay)
