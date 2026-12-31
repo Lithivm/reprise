@@ -521,29 +521,37 @@ impl PcmDecoder {
     }
 
     pub fn seek_frame(&mut self, target: u64) -> Result<u64> {
-        if matches!(
+        // 压缩编码优先走 reader 原地 seek：重开文件后从头前滚解码到目标位置，
+        // 中段 seek 会先解码几十秒音频，表现为明显卡顿。但仅限经位精确验证的
+        // 编码（FLAC/ALAC/MP3：帧对齐无解码器 priming 差异，测试比对全量解码样本）。
+        // AAC/Vorbis 有 priming 状态，seek 后样本与全量解码有微差，保持重开前滚。
+        let fast_seek = matches!(
             self.source.codec,
-            CODEC_TYPE_PCM_S16LE
-                | CODEC_TYPE_PCM_S24LE
-                | CODEC_TYPE_PCM_S32LE
-                | CODEC_TYPE_PCM_F32LE
-        ) {
+            CODEC_TYPE_FLAC | CODEC_TYPE_ALAC | CODEC_TYPE_MP3 | CODEC_TYPE_PCM_S16LE
+                | CODEC_TYPE_PCM_S24LE | CODEC_TYPE_PCM_S32LE | CODEC_TYPE_PCM_F32LE
+        );
+        if fast_seek {
             let target = self.frame_count.map_or(target, |count| target.min(count));
             let seek_target = self
                 .frame_count
                 .map_or(target, |count| target.min(count.saturating_sub(1)));
-            let landed = self.reader.seek(
+            match self.reader.seek(
                 SeekMode::Accurate,
                 SeekTo::TimeStamp {
                     ts: seek_target,
                     track_id: self.track,
                 },
-            )?;
-            self.decoder.reset();
-            self.pending = None;
-            self.ready = None;
-            self.next_frame = landed.actual_ts;
-            return self.advance_to(target);
+            ) {
+                Ok(landed) => {
+                    self.decoder.reset();
+                    self.pending = None;
+                    self.ready = None;
+                    self.next_frame = landed.actual_ts;
+                    return self.advance_to(target);
+                }
+                // reader seek 失败（无 seek 表且扫描失败等）：回退到重开文件前滚。
+                Err(_) => {}
+            }
         }
         let path = self
             .path
