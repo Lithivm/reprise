@@ -543,9 +543,24 @@ pub enum ButtonKind {
     Danger,
 }
 
-/// 文字按钮（可带图标 / 禁用态），用于登录、弹窗确认等主要操作。
 /// gpui-kit switch 规范的药丸开关（36×20 轨道 + 16px 滑块，label 左置）。
-/// 已知偏差：无 150ms 平滑动画（直接跳变）、Tab 多停靠点未做（共享焦点）。
+/// 已知偏差：Tab 多停靠点未做（共享焦点）。
+/// 开关切换动画注册表：记录每个开关上次 checked 与动画版本号，
+/// checked 翻转时用递增 version 的动态 id 重播 150ms 滑块位移（with_animation）。
+struct SwitchRegistry {
+    entries: HashMap<String, (bool, u64)>,
+}
+
+impl Default for SwitchRegistry {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl gpui::Global for SwitchRegistry {}
+
 pub fn switch(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -555,11 +570,12 @@ pub fn switch(
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
 ) -> Stateful<Div> {
-    let (track_w, track_h, knob) = (36.0, 20.0, 16.0);
     let label: SharedString = label.into();
     let handler = std::rc::Rc::new(handler);
     let key_handler = handler.clone();
     let key_focus = focus.clone();
+    let id: ElementId = id.into();
+    let track_id = format!("switch-track-{:?}", id);
     click(
         div()
             .id(id)
@@ -579,44 +595,79 @@ pub fn switch(
                     cx.notify();
                 }
             }))
-            .child(
-                div()
-                    .relative()
-                    .flex_shrink_0()
-                    .w(px(track_w))
-                    .h(px(track_h))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(if checked {
-                        pal.accent
-                    } else {
-                        pal.control_border()
-                    }))
-                    .bg(rgb(if checked { pal.accent } else { pal.card }))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(if checked {
-                                track_w - knob - 2.0
-                            } else {
-                                2.0
-                            }))
-                            .top(px(2.0))
-                            .size(px(knob))
-                            .rounded_full()
-                            .bg(rgb(if checked {
-                                pal.accent_fg
-                            } else {
-                                pal.muted
-                            })),
-                    ),
-            ),
+            .child(switch_track(cx, track_id, checked, pal)),
         cx,
         move |this, window, cx| {
             focus.focus(window, cx);
             handler(this, window, cx);
         },
     )
+}
+
+/// 开关滑块：position 0=左（关），1=右（开）。
+fn switch_thumb(position: f32, color: u32) -> Div {
+    const TRACK_W: f32 = 36.0;
+    const KNOB: f32 = 16.0;
+    div()
+        .absolute()
+        .left(px(2.0 + (TRACK_W - KNOB - 4.0) * position))
+        .top(px(2.0))
+        .size(px(KNOB))
+        .rounded_full()
+        .bg(rgb(color))
+}
+
+/// 开关轨道 + 滑块：灰白配色（开态 fg 轨道/bg 滑块，关态 card_hover 底/muted 滑块），
+/// checked 翻转时用递增版本号的动态 id 重播 150ms 滑块位移动画。
+fn switch_track(cx: &mut Context<RepriseApp>, key: String, checked: bool, pal: Palette) -> gpui::AnyElement {
+    const TRACK_W: f32 = 36.0;
+    const TRACK_H: f32 = 20.0;
+    // 开/关态均用中性色，不再用 accent 蓝。
+    let (track, knob_color, border) = if checked {
+        (pal.fg, pal.bg, pal.fg)
+    } else {
+        (pal.card_hover, pal.muted, pal.control_border())
+    };
+    let target = if checked { 1.0 } else { 0.0 };
+    let (from, version) = cx
+        .update_default_global(
+            |registry: &mut SwitchRegistry, _| {
+                let entry = registry.entries.entry(key).or_insert((checked, 0));
+                if entry.0 == checked {
+                    // 无变化：静止，直接渲染目标位置。
+                    (target, 0u64)
+                } else {
+                    // 翻转：记录旧值并递增版本号，动画由 with_animation 自驱。
+                    let from = if entry.0 { 1.0 } else { 0.0 };
+                    entry.0 = checked;
+                    entry.1 += 1;
+                    (from, entry.1)
+                }
+            },
+        );
+    let track_div = div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(TRACK_W))
+        .h(px(TRACK_H))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(track));
+    if version == 0 {
+        track_div.child(switch_thumb(target, knob_color)).into_any_element()
+    } else {
+        // 递增 version 的动态 id 使每次翻转都重播 150ms 位移动画。
+        track_div
+            .with_animation(
+                ("switch-anim", version),
+                Animation::new(std::time::Duration::from_millis(150)),
+                move |el, delta| {
+                    el.children([switch_thumb(from + (target - from) * delta, knob_color)])
+                },
+            )
+            .into_any_element()
+    }
 }
 
 pub fn text_button(
