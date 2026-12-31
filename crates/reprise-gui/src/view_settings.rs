@@ -296,7 +296,10 @@ impl RepriseApp {
                             .child(self.t("search_sources_hint")),
                     ),
             )
-            .child(div().flex().items_center().gap_4());
+            .child(
+                // 三个源开关横向并排。
+                div().flex().flex_wrap().items_center().gap_6(),
+            );
         for (which, source) in [
             (5usize, Source::Apple),
             (6, Source::Qobuz),
