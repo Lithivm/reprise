@@ -685,6 +685,15 @@ impl RepriseApp {
             }
             _ => {}
         }
+        // 下载源页平铺展示登录表单：切到该页时若网易云官方源未登录且无二维码，自动拉起。
+        if tab == Tab::DownloadSources
+            && self.netease_effective_source() == ResolveSource::Official
+            && !self.account_logged_in(2)
+            && self.acct.qr.is_none()
+            && self.acct.status[2].is_none()
+        {
+            self.start_netease_qr();
+        }
         if tab == Tab::Settings {
             self.ensure_apple_devices_loaded(cx);
             #[cfg(windows)]

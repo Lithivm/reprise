@@ -30,19 +30,19 @@ const TEST_URLS: [&str; 3] = [
 ];
 
 impl RepriseApp {
-    pub fn view_account(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn view_account(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         let cards = div()
             .flex()
             .flex_col()
             .gap_3()
             .pb(px(8.0))
-            .child(self.account_card(0, window, cx))
-            .child(self.account_card(1, window, cx))
-            .child(self.account_card(2, window, cx));
+            .child(self.account_card(0, cx))
+            .child(self.account_card(1, cx))
+            .child(self.account_card(2, cx));
         widgets::page().child(widgets::scroll("account-scroll").child(cards))
     }
 
-    fn account_logged_in(&self, idx: usize) -> bool {
+    pub(crate) fn account_logged_in(&self, idx: usize) -> bool {
         match idx {
             0 => {
                 let state = Path::new(STATE_DIR);
@@ -71,14 +71,10 @@ impl RepriseApp {
     fn account_card(
         &mut self,
         idx: usize,
-        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let pal = self.pal();
         let source = PROVIDERS[idx];
-        let expanded = self.acct.expanded[idx];
-        // 箭头与展开面板共用同一进度：动画期间（含收起）面板仍需构建。
-        let reveal = widgets::reveal_progress(("acct-reveal", idx as u64), expanded, window, cx);
         let status = self.acct.status[idx].clone();
         let busy = self.acct.busy[idx];
         let logged_in = self.account_logged_in(idx);
@@ -105,7 +101,7 @@ impl RepriseApp {
 
         let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(16.0));
 
-        // 卡头：名字 + 登录徽标 + 展开/收起。
+        // 卡头：名字 + 登录徽标（平铺，不可点击展开）。
         let head = div()
             .id(("account-provider", idx))
             .flex()
@@ -113,8 +109,6 @@ impl RepriseApp {
             .gap_3()
             .p(px(8.0))
             .rounded_lg()
-            .cursor_pointer()
-            .hover(move |style| style.bg(rgb(pal.card_hover)))
             .child(crate::branding::provider(source, 44.0))
             .child(
                 div()
@@ -135,20 +129,8 @@ impl RepriseApp {
                             .child(self.t(account_note)),
                     ),
             )
-            .child(widgets::badge(pal.card_hover, badge_fg, badge_text))
-            .child(widgets::reveal_chevron_right(reveal, pal.muted, 15.0));
-        card = card.child(widgets::click(head, cx, move |this, _, _| {
-            this.acct.expanded[idx] = !this.acct.expanded[idx];
-            if idx == 2
-                && this.acct.expanded[idx]
-                && this.netease_effective_source() == ResolveSource::Official
-                && !this.account_logged_in(idx)
-                && this.acct.qr.is_none()
-                && this.acct.status[2].is_none()
-            {
-                this.start_netease_qr();
-            }
-        }));
+            .child(widgets::badge(pal.card_hover, badge_fg, badge_text));
+        card = card.child(head);
 
         if let Some(msg) = status {
             let (color, bg) = match msg.kind {
@@ -197,12 +179,12 @@ impl RepriseApp {
             card = card.child(row);
         }
 
-        if reveal > 0.0 {
-            let form = match idx {
-                0 => self.apple_form(cx),
-                1 => self.qobuz_form(cx),
-                _ => self.netease_form(cx),
-            };
+        // 登录表单直接平铺（无折叠）。
+        let form = match idx {
+            0 => self.apple_form(cx),
+            1 => self.qobuz_form(cx),
+            _ => self.netease_form(cx),
+        };
             // 测试连接（三源共用）。
             let test = widgets::icon_button(
                 ("acct-test", idx),
@@ -234,36 +216,33 @@ impl RepriseApp {
                     });
                 },
             );
-            card = card.child(widgets::reveal(
-                ("acct-reveal-panel", idx),
-                reveal,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p(px(12.0))
-                    .rounded_lg()
-                    .bg(rgb(pal.bg))
-                    .child(form)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .pt(px(12.0))
-                            .border_t_1()
-                            .border_color(rgb(pal.border))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(pal.muted))
-                                    .child(self.t("test_conn")),
-                            )
-                            .child(test),
-                    ),
-            ));
-        }
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p(px(12.0))
+                .rounded_lg()
+                .bg(rgb(pal.bg))
+                .child(form)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .pt(px(12.0))
+                        .border_t_1()
+                        .border_color(rgb(pal.border))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(pal.muted))
+                                .child(self.t("test_conn")),
+                        )
+                        .child(test),
+                ),
+        );
         card
     }
 
@@ -452,7 +431,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    fn netease_effective_source(&self) -> ResolveSource {
+    pub(crate) fn netease_effective_source(&self) -> ResolveSource {
         ResolveSource::from_setting(&self.settings.netease_source, crate::netease_logged_in())
     }
 
@@ -789,7 +768,7 @@ impl RepriseApp {
     }
 
     /// 网易云 QR：取 key + 编模块矩阵，回 UI 后由 QrInit 启动轮询。
-    fn start_netease_qr(&mut self) {
+    pub(crate) fn start_netease_qr(&mut self) {
         if self.acct.busy[2] {
             return;
         }
