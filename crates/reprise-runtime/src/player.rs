@@ -1,7 +1,10 @@
 //! Streaming PCM decoding for local playback.
 
 mod downmix;
+mod eq;
 mod mp4_edit;
+
+pub use eq::{EqBand, EqBandKind, EqConfig};
 
 #[cfg(windows)]
 mod output;
