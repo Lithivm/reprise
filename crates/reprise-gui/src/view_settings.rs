@@ -296,22 +296,25 @@ impl RepriseApp {
                             .child(self.t("search_sources_hint")),
                     ),
             )
+            // 三个源开关横向并排（窄窗口可换行）。
             .child(
-                // 三个源开关横向并排。
-                div().flex().flex_wrap().items_center().gap_6(),
+                {
+                    let mut row = div().flex().flex_wrap().items_center().gap_6();
+                    for (which, source) in [
+                        (5usize, Source::Apple),
+                        (6, Source::Qobuz),
+                        (7, Source::Netease),
+                    ] {
+                        row = row.child(self.toggle(
+                            cx,
+                            which,
+                            widgets::source_name(self, source),
+                            self.sources[which - 5],
+                        ));
+                    }
+                    row
+                },
             );
-        for (which, source) in [
-            (5usize, Source::Apple),
-            (6, Source::Qobuz),
-            (7, Source::Netease),
-        ] {
-            search_sources = search_sources.child(self.toggle(
-                cx,
-                which,
-                widgets::source_name(self, source),
-                self.sources[which - 5],
-            ));
-        }
 
         #[cfg(windows)]
         let playback = Some(self.view_playback_settings(cx));
