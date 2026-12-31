@@ -1061,7 +1061,17 @@ impl RepriseApp {
         if let Some(image) = self.library.cover_cache.get(path) {
             return Some(image.clone());
         }
-        // 未命中一律异步加载：同步解码几十张封面会整帧卡死 UI。
+        // 磁盘缩放缓存命中：小 JPEG 同步解码仅几毫秒，当帧上屏避免占位符闪烁。
+        let scaled = scaled_cover_path(path);
+        if scaled.is_file() {
+            if let Some(image) = std::fs::read(&scaled).ok().and_then(decode_cover) {
+                self.library
+                    .cover_cache
+                    .insert(path.to_owned(), image.clone());
+                return Some(image);
+            }
+        }
+        // 原图解码耗时大：一律异步加载，避免主线程卡顿。
         self.cover_request(path.to_owned());
         None
     }
