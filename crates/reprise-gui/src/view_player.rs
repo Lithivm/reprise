@@ -1460,7 +1460,8 @@ impl RepriseApp {
         )
         .absolute()
         .bottom_0()
-        .left_0()
+        // 顶栏进度条横跨除封面外的整行（右侧时间信息列下方也覆盖）。
+        .left(px(f32::from(crate::TITLEBAR_HEIGHT)))
         .right_0();
 
         let cover = div()
@@ -1524,6 +1525,7 @@ impl RepriseApp {
             "0m00s/0m00s".to_owned()
         };
         let now_playing = div()
+            .relative()
             .flex()
             .items_center()
             .flex_1()
@@ -1560,9 +1562,8 @@ impl RepriseApp {
                                 .child(subtitle.clone()),
                         )
                     })
-                    .child(track_bar),
             )
-            ;
+            .child(track_bar);
         let now_playing = now_playing.when(has_playback, |el| {
             el.child(
                 div()
