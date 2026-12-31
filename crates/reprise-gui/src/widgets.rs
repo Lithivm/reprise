@@ -377,6 +377,18 @@ pub fn scroll(id: &'static str) -> Stateful<Div> {
     div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll()
 }
 
+/// 旋转加载图标（gpui-kit spinner 规范：0.8s ease-in-out 循环 360°，默认 16px）。
+/// 图标为 feather loader（MIT，8 根辐条，线形风格与 Heroicons 一致）。
+pub fn spinner(color: u32, size: f32) -> gpui::AnyElement {
+    crate::icons::icon("loader", color, size)
+        .with_animation(
+            "spinner",
+            Animation::new(std::time::Duration::from_millis(800)).repeat_synced(),
+            |el, delta| el.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
+        )
+        .into_any_element()
+}
+
 pub fn empty(pal: Palette, symbol: &'static str, title: &'static str, hint: &'static str) -> Div {
     div()
         .flex()
@@ -389,6 +401,23 @@ pub fn empty(pal: Palette, symbol: &'static str, title: &'static str, hint: &'st
         .p(px(28.0))
         .min_h(px(168.0))
         .child(cover(pal, symbol, 46.0))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .child(div().text_sm().text_color(rgb(pal.muted)).child(hint))
+}
+
+/// 加载中空态：spinner 替代静态图标，其余布局与 empty 一致。
+pub fn empty_loading(pal: Palette, title: &'static str, hint: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .gap_2()
+        .p(px(28.0))
+        .min_h(px(168.0))
+        .child(spinner(pal.muted, 22.0))
         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
         .child(div().text_sm().text_color(rgb(pal.muted)).child(hint))
 }

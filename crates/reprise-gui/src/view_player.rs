@@ -95,7 +95,8 @@ pub struct PlayerUi {
     /// seek 期间播放线程会重建输出，保留上次有效输出快照避免监控数据闪空。
     last_output: Option<OutputPath>,
     fullscreen: bool,
-    fs_lyrics_hidden: bool,
+    /// 全屏侧栏（歌词/空态/队列）的显隐意图：None=跟随默认（有歌词展开、无歌词收起）。
+    fs_side_want: Option<bool>,
     fs_opened: Option<Instant>,
     fs_track: Option<PathBuf>,
     fs_lyrics: Option<Lyrics>,
@@ -662,9 +663,11 @@ impl RepriseApp {
             .player
             .fs_lyrics
             .clone()
-            .filter(|_| lyrics_available && !self.player.fs_lyrics_hidden && !self.player.queue_open);
-        let has_lyrics = lyrics_opt.is_some();
-        let has_side_content = has_lyrics || self.player.queue_open;
+            .filter(|_| lyrics_available);
+        // 侧栏显隐：用户意图优先，默认有歌词展开、无歌词收起；队列打开时侧栏永远显示队列。
+        let side_shown = !self.player.queue_open
+            && self.player.fs_side_want.unwrap_or(lyrics_available);
+        let has_side_content = side_shown || self.player.queue_open;
         let compact = has_side_content && (viewport_width < 900.0 || viewport_width < viewport_height);
         let inset = if compact || !has_side_content { 24.0 * ui } else { 48.0 * ui };
         let top_inset = if compact || !has_side_content { 56.0 } else { inset };
@@ -760,13 +763,19 @@ impl RepriseApp {
             .child(
                 player_icon_button(
                     "fullscreen-lyrics-toggle", "document-text", self.t("player_lyrics"),
-                    16.0 * ui, has_lyrics, !lyrics_available, control_palette, cx,
+                    16.0 * ui, side_shown, false, control_palette, cx,
                     |this, _, cx| {
                         if this.player.queue_open {
                             this.player.queue_open = false;
-                            this.player.fs_lyrics_hidden = false;
+                            this.player.fs_side_want = Some(true);
                         } else {
-                            this.player.fs_lyrics_hidden = !this.player.fs_lyrics_hidden;
+                            let shown = this.player.fs_side_want.unwrap_or_else(|| {
+                                this.player
+                                    .fs_lyrics
+                                    .as_ref()
+                                    .is_some_and(|lyrics| !lyrics.lines.is_empty())
+                            });
+                            this.player.fs_side_want = Some(!shown);
                         }
                         cx.notify();
                     },
@@ -1141,6 +1150,7 @@ impl RepriseApp {
                     ui,
                 ))
         } else {
+            // 无歌词的简约空态：低调图标 + 一行提示（全屏暗色版式）。
             div()
                 .id("fullscreen-lyrics-none")
                 .relative()
@@ -1148,10 +1158,20 @@ impl RepriseApp {
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_color(rgba(0xffffff88))
-                .child(self.t("player_lyrics_none"))
+                .gap(px(12.0 * ui))
+                .child(crate::icons::icon(
+                    "musical-note",
+                    0xffffff44,
+                    40.0 * ui,
+                ))
+                .child(
+                    div()
+                        .text_color(rgba(0xffffff88))
+                        .child(self.t("player_lyrics_none")),
+                )
         };
         let side_content = if self.player.queue_open {
             self.view_playback_queue(cx)
@@ -2131,12 +2151,27 @@ impl RepriseApp {
                     .child(self.t("player_devices")),
             );
         if self.player.endpoints.is_empty() {
-            let status = self.t(if self.player.scanning.is_some() {
+            let scanning = self.player.scanning.is_some();
+            let status = self.t(if scanning {
                 "player_scanning_outputs"
             } else {
                 "player_device_missing"
             });
-            panel = panel.child(div().text_sm().text_color(rgb(palette.muted)).child(status));
+            if scanning {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(widgets::spinner(palette.muted, 14.0))
+                        .child(status),
+                );
+            } else {
+                panel = panel
+                    .child(div().text_sm().text_color(rgb(palette.muted)).child(status));
+            }
         }
         panel = panel.child(widgets::dropdown_owned(
                 cx,

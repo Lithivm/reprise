@@ -154,9 +154,8 @@ impl RepriseApp {
             });
         let page = widgets::page().child(controls);
         if self.searching {
-            return page.child(widgets::empty(
+            return page.child(widgets::empty_loading(
                 pal,
-                "arrow-path",
                 self.t("searching"),
                 self.t("searching_hint"),
             ));
