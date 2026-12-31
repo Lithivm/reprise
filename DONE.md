@@ -104,6 +104,31 @@
 - 测试：`cargo test -p reprise-runtime` 249 passed（新增 `fade_envelope_attenuates_track_head_and_marks_status`：包络首帧为 0 + fade_active 标记 + fade 与 gapless 互斥不推第二轨）；`cargo test -p reprise-gui` 27 passed。
 - 待真机验收：淡入淡出听感与轨间衔接（本机仅双声道 WASAPI；ASIO 通道偏移 SP-EXT-02 遇到多声道设备再处理）。
 
+## 播放与资料库修复、界面全面中性化与专辑墙虚拟化（v0.3.1）
+
+上游同步 5bd2301 之后的 40 个提交，分三块：
+
+### 播放修复
+
+- **seek 三连修**（`a9900dc`/`238f392`/`d133c21`/`53ef96d`）：单曲视图顶栏封面显示修复；seek 原地续流扩展到 WASAPI（复用 ASIO SeekControl 握手 + 设备时钟基线校准 GetPosition 跨 stop/start 连续）；`TrackDecoder::seek_frame` 对 FLAC/ALAC/MP3/PCM 走 reader 原地精确 seek（不再重开文件前滚解码，AAC/Vorbis 因 priming 保持原路径）；松手进度条闪烁修复（seek_applied 计数 + seek_hold 保持显示目标帧）。顶栏进度条横跨整行消除右侧空隙（`a5d6bc3`）。
+- **封面加载回退**（`c9c9441`）：预载/预缩放/持久缓存/异步管道全套尝试后回退到 gpui 原生异步解码（弱 CPU 上问题连环，根因是专辑墙非虚拟化）；保留 dev opt-level=1。
+- **设备释放延迟**：50ms 分片尝试引发播放问题已回退，归档到 `TODO.md` 待重新设计（`2bf5ee4`/`65f661b`）。
+
+### 界面全面中性化（gpui kit 风格，三波推进 `1cdf0c5`/`af8353d`/`590b6bd`/`349c8bc`）
+
+- 选中态全系统去蓝：排序箭头、批量勾选行、下拉活动项、元数据候选行、语言胶囊、输入框聚焦/光标/选区、目录下拉勾号、复选框（fg 底 bg 勾）、Primary/图标主按钮（fg 反白）、设备/下载徽章、播放队列当前项、更新胶囊、进度条填充、日志筛选、队列 Running、GD 徽章、Info 通知；新增 `ButtonKind::Selected`（DSD 模式切换）；accent 蓝仅留在 Palette 定义。
+- 开关滑块居中修复（绝对定位相对内边距盒，`656640e`）；空态加大（图标 64px/最小高 320px/text_lg，`78cbdfe`）；侧栏英文 Search & Download→Search（`b31668a`）。
+
+### 专辑墙虚拟化与设置卡重排
+
+- **专辑墙虚拟化**（`d07d11c`/`daa0a60`）：全库卡片从 flex_wrap 全量渲染改为 `gpui::list` 按行走行渲染（列数与 flex_wrap 换行行为对齐），只构建可视行；统计行改为列表最后一项跟内容滚动（原设计），容器 overflow_hidden 防溢出重叠。封面加载开销从 O(全库) 降到 O(可视行)——此前封面系列问题的总根源，问题不再出现。
+- **信号处理卡重排**（`d71627d`）：总开关/播放行为区/均衡器区三段分明，总开关关时下方区城整体灰化（opacity 0.45）；EQ 关时曲线+参数区灰化；Band 参数两行对齐（导航+启用+Preamp 一行、频点/类型/增益/Q 均分一行），重置移到 EQ 标题行；曲线圆点中性配色。无缝衔接开关独立于 DSP 总开关（`eca9b43`）。
+- **EQ 曲线交互**（`905310b`/`8193d43`/`f4d6215`）：点选圆点=选中+启用、右键=选中+禁用（同步勾选框与引擎）、命中半径 20px、拖拽 4px 阈值防误动。
+- **下载源页**（`c962180`/`e4b105b`/`3d8067a`）：网易云改为两个独立折叠段（默认全折叠、可同时展开，点标题选源+切换展开），行顶部对齐左栏不随右栏高度重居中；Apple/Qobuz 右栏 self_stretch+justify_center 真居中；卡片顶距补齐。
+- **设置页**：搜索源包卡片壳且三开关真横排（原 row 容器为空导致竖排，`5d63309`/`172e91f`）。
+- **发版**：README 中/英截图更新（2.5MB PNG→312KB webp，quality 72）；v0.3.1 打包发布（SHA-256 `eb2f2a5b1e9c8b0d47bd89d55a696196f455b4d05c6fac94db74eabe2105ac90`），桌面快捷方式指向刷新后的 `dist\Reprise.exe`。
+- 测试：`cargo test --workspace --lib` 317 passed；`cargo test -p reprise-gui` 27 passed；release 构建 1m37s 通过。
+
 ## 最新全量验收快照
 
-- `cargo test --workspace --lib` 255 passed / 1 ignored；`cargo test -p reprise-gui` 25 passed；`dsd_container` 9、`dsd_dop` 3、`player_wasapi` 2 passed / 8 ignored；`player_p0::asio_gui_playback_smoke` 两驱动通过；`cargo build -p reprise-gui` 通过、GUI 启动无 panic；真机 DSD 双驱动 Native/DoP 复核 `underruns=0`。
+- `cargo test --workspace --lib` 317 passed / 1 ignored；`cargo test -p reprise-gui` 27 passed；`dsd_container` 9、`dsd_dop` 3、`player_wasapi` 2 passed / 8 ignored；`player_p0::asio_gui_playback_smoke` 两驱动通过；`cargo build -p reprise-gui` 通过、GUI 启动无 panic；真机 DSD 双驱动 Native/DoP 复核 `underruns=0`。v0.3.1 已发版（release 构建 1m37s，包 SHA-256 见上方条目）。

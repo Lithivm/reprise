@@ -26,11 +26,13 @@
 - [x] **独立「信号处理」设置卡片**：现有 bit-perfect 路径、设置页、播放栏与侧栏状态显示一律不动；后续 EQ/DSP 等便捷向功能集中到这张卡片，卡内提供统一总开关（默认关闭、持久化）旁路全部增强阶段，各功能另有独立开关且仅在总开关打开时生效。引擎侧按 `docs/PLAYER_SPEC.md` SP-EXT-01 预留阶段接入可选增强链，不改动 SP-SIG-02 的 bit-perfect 推导与现有 UI；沿用「轻」约束：纯 Rust 最小实现、不引重型音频依赖，不做上采样与可视化。UI 控件沿用现有自绘体系（gpui-kit 已回退）。
 - [x] **播放器对照调研（开工前补齐）**：JRiver `DSP Studio`、foobar2000 `DSP Manager`（foo_dsp_eq）、Roon `DSP Engine`、Audirvana / Volumio / moOde 的 DSP 页面组织与 bit-perfect / EQ 共存口径已补齐，见 `docs/DSP_EQ_RESEARCH.md`。
 - [x] **① 淡入淡出（已落地）**：引擎层轨头/轨尾线性包络（仅 PCM，DoP/DSD 位流直通不应用），fade>0 或 gapless 关闭时轨间走重协商路径（与 gapless 互斥）；`OutputReason::FadeApplied` 纳入非 bit-perfect 推导；设置卡含总开关/无缝衔接开关/时长下拉（关/50/100/250/500 ms）。与 gapless 的互斥与衔接路径已有对照测试。
-- [ ] **② 16 段参数 EQ（待实施）**：自研纯 Rust biquad 链（零新依赖），仅 PCM 路径（位流直通不应用）；设计要点见 `docs/DSP_EQ_RESEARCH.md` 与本批 fade 的接入点（decode 线程逐帧包络处同位置替换为滤波器链），报告 `OutputReason::EqApplied`（SP-SIG-03 已预留）；图形滑块与参数编辑双视图共存，默认平坦、防削波。验收同下条。
+- [x] **② 16 段参数 EQ（已落地，随上游合入并打磨）**：自研纯 Rust biquad 链（零新依赖），仅 PCM 路径（位流直通不应用）；设置卡内响应曲线编辑器（点击选中/启用段、右键禁用、拖拽改频点增益带 4px 阈值防误拖、Preamp、重置）+ 参数行（频点/类型/增益/Q 均分四列），详见 `DONE.md` 最新条目。
 - [ ] **③ 耳机交叉馈送（BS2B，远期）**。
 - [ ] **响度补偿搁置**；已落地的 ReplayGain 与多声道下混保持现状，不并入新卡总开关。验收：信号处理总开关关闭或分项全关时，现有 bit-perfect 单测、设置项与真机 PCM/DoP/native DSD 结果完全不变；任一分项开启时仅增强链生效并可按 SP-EXT-01 报告 `Processing` 标志，切换开关不重建输出流、无爆音；平时不关心此功能的用户不会看到任何变化。
 
 ### 暂不做（已记录，待后续排期）
+
+- [ ] **设备释放「暂停/退出即释放」复审**：架构上已满足（pause/stop → cancel → render 循环 `stream.stop()` + drop 释放 WASAPI/ASIO；`Player::drop` shutdown 750ms）。render 循环主等待 `stream.wait(500)` 使 cancel 感知延迟 ≤500ms，曾改为 50ms×10 分片（`2bf5ee4`）但引发播放问题已回退（`65f661b`）；如需进一步降低延迟须重新设计唤醒机制（如 cancel 事件注入等待），不可简单分片。
 
 - [ ] **SP-SIG-05 标签口径待定**：`docs/PLAYER_SPEC.md` 的 SP-SIG-02(5) / SP-SIG-05(2) 要求「整数源容器比特宽度必须等于有效位深」，即 16-bit 源装进 24/32-bit ASIO 容器一律标 `BitDepthConverted`、不算 bit-perfect；但物理上左对齐零扩展数值无损。当前 `OutputPath::bit_perfect()` 未按容器位宽判定（不做 bit-perfect UI 显示）；ASIO 侧已补齐 `output_valid_bits` / `bound_channels` / `device_channels` 与 `ReplayGainApplied` 原因（真正丢精度仍报 `BitDepthConverted`，而 `pcm_type_supported` 已在开流时拒绝源位深 > 驱动有效位）。待定口径：A 严格按规格 / B 按物理零改动放宽并修订 SPEC / C 双层口径（bit-perfect 严格 + 独立「数值无损」指示）。
 - [ ] **输出起始通道偏移 UI**（SP-EXT-02）：部分 ASIO 驱动按通道块输出（如仅 1/2 声道设备起始通道为 2/3 / 3/4），需要可配置起始通道；当前按驱动报告的前 N 个通道绑定。
