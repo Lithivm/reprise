@@ -25,7 +25,11 @@
 | 进度条（progress） | 自绘对齐规范：value 0–1 超出裁剪、卡住 30s 转不确定进度动画（`with_animation` 滑动填充）并忽略 value（队列页总进度+单曲进度两处，`widgets::progress_bar`） | ✅ |
 | Tooltip | 自绘对齐规范：500ms 显示延迟、popover 背景+边框+约 6px 圆角+中等投影、长文本 max_w(320) 换行；已知偏差：离开后宽限期需 Root 级管理，gpui 原生 tooltip 机制不支持 | ✅ |
 | 表格（DataTable） | 自绘对齐规范：排序三态循环（默认→降序→升序→默认，取消后无箭头）、表头方向指示箭头（12px，单曲标题列/日志时间列）；已知偏差：列宽拖拽/虚拟表格焦点/键盘行导航未做（自绘行式表格形态保留） | ✅ |
-| Switch | 自绘对齐规范：药丸开关（36×20 轨道 + 16px 滑块 + label 左置，开态 accent 底/accent_fg 滑块），替换二元开关类 chip 共 12 处（设置页 8 + 搜索源 3 + 响度 R128 1）；筛选/单选/动作类 chip 保留原形态；Space/Enter 键盘切换；已知偏差：无 150ms 平滑动画、多停靠点 Tab 遍历未做 | ✅ |
+| Switch | 自绘对齐规范：药丸开关（36×20 轨道 + 16px 滑块 + label 左置，开态 accent 底/accent_fg 滑块），替换二元开关类 chip 共 12 处（设置页 8 + 搜索源 3 + 响度 R128 1）；筛选/单选/动作类 chip 保留原形态；Space/Enter 键盘切换；150ms 滑块位移动画（SwitchRegistry 版本号重播 with_animation）；配色改灰白中性色（去 accent 蓝）；已知偏差：多停靠点 Tab 遍历未做 | ✅ |
+| Spinner | 自绘对齐规范：0.8s 循环 360° 旋转（repeat_synced + Transformation::rotate），feather loader 图标（8 栖条，MIT）；接入搜索中空态（empty_loading）与设备扫描提示 | ✅ |
+| Empty | 核对已有自绘 widgets::empty（图标块 + 标题 + muted 描述，居中列布局）——结构已对齐规范（媒体/标题/描述/操作插槽中前三项齐备，无操作按钮场景）；已接入搜索/资料库/日志/队列共 7 处；搜索中态用 empty_loading（spinner 替代静态图标）；无新增改动 | ✅ 核对 |
+| Toast | 核对对齐 gpui-kit base toast 规范：分级 TTL（Info/Success 4s、Warn 8s、Error 12s）、栈上限 4 条挤最旧、手动关闭按钮、错误详情对话框兑底（重要消息不只靠自动消失）；本批补齐：悬停暂停自动消失（on_hover + 全局 ToastHoverRegistry）、250ms 进场动画（淡入+上移，每条独立 id 重播）；计时改为逐帧推进 remaining（>1s 间隔按 1s clamp）；已知偏差：无出场动画（移除为瞬时） | ✅ 核对 |
+| 全屏歌词行为 | 无歌词也可点歌词按钮进入左右分屏：新增 fs_side_want 意图态（None=默认有歌词展开/无歌词收起），右侧简约空态（低调音符图标 + 提示文案）；按钮始终可点，active 态 = 侧栏展开 | ✅ |
 | Slider | 已实施后按用户目检回退（效果一般），原语与键盘行为代码在历史 commit（1bc65ca）可复用；后续若重做先出原型目检 | ↩️ |
 
 ## 1. 组件清单（最终）
