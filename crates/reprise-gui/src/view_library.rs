@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, Image, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, Window, anchored, div, img, prelude::*, px, relative, rgb, rgba,
+    MouseMoveEvent, ObjectFit, Pixels, Point, Window, anchored, div, img, prelude::*, px, relative,
+    rgb, rgba,
 };
 use reprise_runtime::library::{
     self, AlbumDetail, AlbumLoudness, AlbumSort, AlbumSummary, EditableTags, LibraryConfig,
@@ -388,16 +389,33 @@ fn meta_cell(
         .child(div().child(value))
 }
 
-fn album_menu_item(
-    id: (&'static str, u32),
+/// gpui-kit menu 规范的菜单项：图标 + 文案，危险项红字置分隔线后；动作统一在
+/// 点击/Enter 后由面板关闭菜单。
+type MenuAction = std::rc::Rc<dyn Fn(&mut RepriseApp, &mut gpui::Window, &mut Context<RepriseApp>)>;
+
+struct MenuEntry {
+    id: &'static str,
     icon_name: &'static str,
     label: &'static str,
+    danger: bool,
+    sep_before: bool,
+    action: MenuAction,
+}
+
+fn menu_item_row(
+    item: &MenuEntry,
+    index: usize,
+    highlighted: bool,
     pal: crate::theme::Palette,
     cx: &mut Context<RepriseApp>,
-    handler: impl Fn(&mut RepriseApp, &mut gpui::Window, &mut Context<RepriseApp>) + 'static,
 ) -> gpui::Stateful<Div> {
+    let (fg, hover_bg, icon_color) = if item.danger {
+        (pal.danger, pal.danger_bg, pal.danger)
+    } else {
+        (pal.fg, pal.card_hover, pal.muted)
+    };
     let row = div()
-        .id(id)
+        .id((item.id, index as u32))
         .flex()
         .items_center()
         .gap_2()
@@ -406,10 +424,24 @@ fn album_menu_item(
         .rounded_md()
         .cursor_pointer()
         .text_sm()
-        .hover(move |style| style.bg(rgb(pal.card_hover)))
-        .child(crate::icons::icon(icon_name, pal.muted, 14.0))
-        .child(label);
-    widgets::click(row, cx, handler)
+        .text_color(rgb(fg))
+        // 键盘高亮与悬停共用同一底色（gpui-kit menu 规范）。
+        .bg(rgb(if highlighted { hover_bg } else { pal.card }))
+        .hover(move |style| style.bg(rgb(hover_bg)))
+        .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+            // 悬停同步键盘高亮：指针所在行即 Enter 将激活的行。
+            if this.menu_highlight != index {
+                this.menu_highlight = index;
+                cx.notify();
+            }
+        }))
+        .child(crate::icons::icon(item.icon_name, icon_color, 14.0))
+        .child(item.label);
+    let action = item.action.clone();
+    widgets::click(row, cx, move |this, window, cx| {
+        action(this, window, cx);
+        this.close_app_menu(window, cx);
+    })
 }
 
 impl RepriseApp {
@@ -3371,86 +3403,103 @@ impl RepriseApp {
             false,
             false,
             cx,
-            |this, _, cx| {
-                this.library.album_menu_open = !this.library.album_menu_open;
-                cx.notify();
+            |this, window, cx| {
+                if this.library.album_menu_open {
+                    this.close_app_menu(window, cx);
+                } else {
+                    // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+                    this.library.album_menu_open = true;
+                    this.menu_highlight = 0;
+                    this.menu_focus.focus(window, cx);
+                    cx.notify();
+                }
             },
         );
         let actions = div().flex().items_center().gap_2().child(more).child(close);
         let menu = if self.library.album_menu_open {
-            let delete_detail = detail.clone();
             let location_path = detail.tracks.first().map(|t| t.path.clone());
             let mb_detail = detail.clone();
-            let mb_item = album_menu_item(
-                ("lib-menu-mb", 0u32),
-                "magnifying-glass",
-                self.t("mb_search"),
-                pal,
-                cx,
-                move |this, _, cx| this.open_mb_for_album(&mb_detail, cx),
-            );
             let loudness_detail = detail.clone();
-            let loudness_item = album_menu_item(
-                ("lib-menu-loudness", 0u32),
-                "signal",
-                self.t("loudness_scan"),
-                pal,
-                cx,
-                move |this, _, cx| this.open_loudness_scan(&loudness_detail, cx),
-            );
-            let batch_item = album_menu_item(
-                ("lib-menu-batch", 0u32),
-                "pencil-square",
-                self.t("lib_batch_edit"),
-                pal,
-                cx,
-                move |this, _, cx| {
-                    this.library.album_menu_open = false;
-                    this.library.batch_selecting = true;
-                    this.library.selected_tracks.clear();
-                    cx.notify();
+            let delete_detail = detail.clone();
+            // gpui-kit menu 最佳实践：最常用的操作靠前；危险项（删除）红字并置于分隔线之后。
+            let entries = vec![
+                MenuEntry {
+                    id: "lib-menu-open",
+                    icon_name: "folder-open",
+                    label: self.t("lib_open_location"),
+                    danger: false,
+                    sep_before: false,
+                    action: std::rc::Rc::new(move |_this, _, cx| {
+                        if let Some(path) = &location_path {
+                            Self::open_location(path);
+                        }
+                        cx.notify();
+                    }),
                 },
-            );
-            let delete_item = album_menu_item(
-                ("lib-menu-delete", 0u32),
-                "trash",
-                self.t("lib_delete"),
-                pal,
-                cx,
-                move |this, window, cx| this.show_delete_album_dialog(&delete_detail, window, cx),
-            );
-            let open_item = album_menu_item(
-                ("lib-menu-open", 0u32),
-                "folder-open",
-                self.t("lib_open_location"),
-                pal,
-                cx,
-                move |this, _, cx| {
-                    this.library.album_menu_open = false;
-                    if let Some(path) = &location_path {
-                        Self::open_location(path);
-                    }
-                    cx.notify();
+                MenuEntry {
+                    id: "lib-menu-mb",
+                    icon_name: "magnifying-glass",
+                    label: self.t("mb_search"),
+                    danger: false,
+                    sep_before: false,
+                    action: std::rc::Rc::new(move |this, _, cx| {
+                        this.open_mb_for_album(&mb_detail, cx);
+                    }),
                 },
-            );
+                MenuEntry {
+                    id: "lib-menu-loudness",
+                    icon_name: "signal",
+                    label: self.t("loudness_scan"),
+                    danger: false,
+                    sep_before: false,
+                    action: std::rc::Rc::new(move |this, _, cx| {
+                        this.open_loudness_scan(&loudness_detail, cx);
+                    }),
+                },
+                MenuEntry {
+                    id: "lib-menu-batch",
+                    icon_name: "pencil-square",
+                    label: self.t("lib_batch_edit"),
+                    danger: false,
+                    sep_before: false,
+                    action: std::rc::Rc::new(move |this, _, cx| {
+                        this.library.batch_selecting = true;
+                        this.library.selected_tracks.clear();
+                        cx.notify();
+                    }),
+                },
+                MenuEntry {
+                    id: "lib-menu-delete",
+                    icon_name: "trash",
+                    label: self.t("lib_delete"),
+                    danger: true,
+                    sep_before: true,
+                    action: std::rc::Rc::new(move |this, window, cx| {
+                        this.show_delete_album_dialog(&delete_detail, window, cx);
+                    }),
+                },
+            ];
+            let panel = self.render_menu_panel(entries, pal, cx);
+            // 菜单打开时全屏遮罩：点击任意按钮关闭（gpui-kit menu 点击外部关闭语义）。
             Some(
                 div()
                     .absolute()
-                    .top(px(68.0))
-                    .right(px(24.0))
+                    .inset_0()
                     .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                    )
                     .child(
-                        widgets::panel(pal)
-                            .flex()
-                            .flex_col()
-                            .p(px(4.0))
-                            .gap_1()
-                            .min_w(px(190.0))
-                            .child(mb_item)
-                            .child(loudness_item)
-                            .child(batch_item)
-                            .child(delete_item)
-                            .child(open_item),
+                        div()
+                            .absolute()
+                            .top(px(68.0))
+                            .right(px(24.0))
+                            .child(widgets::swallow(panel)),
                     ),
             )
         } else {
@@ -3678,7 +3727,7 @@ impl RepriseApp {
             let menu_path = track.path.clone();
             row = row.on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.library.album_menu_open = false;
                     this.library.track_menu = Some(TrackContextMenu {
                         position: event.position,
@@ -3686,6 +3735,9 @@ impl RepriseApp {
                         track: menu_track.clone(),
                         info: menu_info.clone(),
                     });
+                    // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+                    this.menu_highlight = 0;
+                    this.menu_focus.focus(window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -3719,73 +3771,149 @@ impl RepriseApp {
             .when_some(menu, |el, menu| el.child(menu))
     }
 
+    /// 关闭任一弹出菜单并归还焦点。
+    fn close_app_menu(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.library.album_menu_open = false;
+        self.library.track_menu = None;
+        if self.modal.is_some() {
+            self.modal_focus.focus(window, cx);
+        } else {
+            window.blur(cx);
+        }
+        cx.notify();
+    }
+
+    /// gpui-kit menu 规范的弹出面板：Up/Down/Home/End 移动键盘高亮，Enter/Space
+    /// 激活，Esc/Tab 关闭；悬停与键盘高亮同行；危险项红字置于分隔线之后。
+    fn render_menu_panel(
+        &self,
+        items: Vec<MenuEntry>,
+        pal: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let count = items.len();
+        let highlight = self.menu_highlight.min(count.saturating_sub(1));
+        let items = std::rc::Rc::new(items);
+        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            if item.sep_before {
+                children.push(
+                    div()
+                        .h(px(1.0))
+                        .mx(px(5.0))
+                        .my(px(3.0))
+                        .bg(rgb(pal.border))
+                        .into_any_element(),
+                );
+            }
+            children.push(
+                menu_item_row(item, index, index == highlight, pal, cx).into_any_element(),
+            );
+        }
+        let key_items = items.clone();
+        widgets::panel(pal)
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .min_w(px(190.0))
+            .track_focus(&self.menu_focus)
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let count = key_items.len();
+                match event.keystroke.key.as_str() {
+                    "escape" | "tab" => this.close_app_menu(window, cx),
+                    "up" => {
+                        if this.menu_highlight > 0 {
+                            this.menu_highlight -= 1;
+                            cx.notify();
+                        }
+                    }
+                    "down" => {
+                        if this.menu_highlight + 1 < count {
+                            this.menu_highlight += 1;
+                            cx.notify();
+                        }
+                    }
+                    "home" => {
+                        this.menu_highlight = 0;
+                        cx.notify();
+                    }
+                    "end" => {
+                        this.menu_highlight = count - 1;
+                        cx.notify();
+                    }
+                    "enter" | "space" => {
+                        let action =
+                            key_items[this.menu_highlight.min(count - 1)].action.clone();
+                        action(this, window, cx);
+                        this.close_app_menu(window, cx);
+                    }
+                    _ => {}
+                }
+                if matches!(
+                    event.keystroke.key.as_str(),
+                    "escape" | "tab" | "up" | "down" | "home" | "end" | "enter" | "space"
+                ) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(children)
+    }
+
     pub fn render_track_menu(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.library.track_menu.clone()?;
         let pal = self.pal();
         let next_track = menu.track.clone();
         let next_info = menu.info.clone();
-        let play_next = album_menu_item(
-            ("lib-track-menu-next", 0u32),
-            "player-next",
-            self.t("player_play_next"),
-            pal,
-            cx,
-            move |this, _, cx| {
-                this.library.track_menu = None;
-                this.play_next_library_track(next_track.clone(), next_info.clone(), cx);
-            },
-        );
         let last_track = menu.track;
         let last_info = menu.info;
-        let play_last = album_menu_item(
-            ("lib-track-menu-last", 0u32),
-            "queue-list",
-            self.t("player_play_last"),
-            pal,
-            cx,
-            move |this, _, cx| {
-                this.library.track_menu = None;
-                this.enqueue_library_track(last_track.clone(), last_info.clone(), cx);
-            },
-        );
         let path = menu.path;
-        let open_location = album_menu_item(
-            ("lib-track-menu-open", 0u32),
-            "folder-open",
-            self.t("lib_open_location"),
-            pal,
-            cx,
-            move |this, _, cx| {
-                this.library.track_menu = None;
-                Self::open_location(&path);
-                cx.notify();
+        let entries = vec![
+            MenuEntry {
+                id: "lib-track-menu-next",
+                icon_name: "player-next",
+                label: self.t("player_play_next"),
+                danger: false,
+                sep_before: false,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.play_next_library_track(next_track.clone(), next_info.clone(), cx);
+                }),
             },
-        );
-        let close_menu = |this: &mut RepriseApp,
-                          _: &MouseDownEvent,
-                          _: &mut gpui::Window,
-                          cx: &mut Context<RepriseApp>| {
-            if this.library.track_menu.take().is_some() {
-                cx.notify();
-            }
-        };
-        let panel = widgets::panel(pal)
-            .flex()
-            .flex_col()
-            .p(px(4.0))
-            .gap_1()
-            .min_w(px(180.0))
-            .shadow_lg()
-            .child(play_next)
-            .child(play_last)
-            .child(open_location);
+            MenuEntry {
+                id: "lib-track-menu-last",
+                icon_name: "queue-list",
+                label: self.t("player_play_last"),
+                danger: false,
+                sep_before: false,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.enqueue_library_track(last_track.clone(), last_info.clone(), cx);
+                }),
+            },
+            MenuEntry {
+                id: "lib-track-menu-open",
+                icon_name: "folder-open",
+                label: self.t("lib_open_location"),
+                danger: false,
+                sep_before: false,
+                action: std::rc::Rc::new(move |_this, _, cx| {
+                    Self::open_location(&path);
+                    cx.notify();
+                }),
+            },
+        ];
+        let panel = self.render_menu_panel(entries, pal, cx);
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(close_menu))
-                .on_mouse_down(MouseButton::Right, cx.listener(close_menu))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
                 .child(
                     anchored()
                         .position(menu.position)

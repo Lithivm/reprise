@@ -405,6 +405,9 @@ pub struct RepriseApp {
     appearance: gpui::WindowAppearance,
     modal_focus: gpui::FocusHandle,
     dropdown_focus: gpui::FocusHandle,
+    /// 弹出菜单（专辑「更多」/单曲右键）的键盘导航焦点与高亮行（gpui-kit menu 规范）。
+    menu_focus: gpui::FocusHandle,
+    menu_highlight: usize,
     dialog_focus: gpui::FocusHandle,
     pub toasts: feedback::ToastCenter,
     pub dialog: Option<feedback::DialogState>,
@@ -498,6 +501,8 @@ impl RepriseApp {
             appearance: window.appearance(),
             modal_focus: cx.focus_handle(),
             dropdown_focus: cx.focus_handle(),
+            menu_focus: cx.focus_handle(),
+            menu_highlight: 0,
             dialog_focus: cx.focus_handle(),
             toasts: feedback::ToastCenter::default(),
             dialog: None,
