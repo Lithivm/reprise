@@ -272,13 +272,7 @@ impl RepriseApp {
             .child(devices)
             .child(search_sources)
             .child(update);
-        widgets::page()
-            .child(widgets::page_header(
-                pal,
-                self.t("tab_settings"),
-                self.t("settings_subtitle"),
-            ))
-            .child(widgets::scroll("settings-scroll").child(content))
+        widgets::page().child(widgets::scroll("settings-scroll").child(content))
     }
 
     fn settings_group(&self, label: &str, hint: &str) -> gpui::Div {

@@ -198,11 +198,6 @@ impl RepriseApp {
             },
         );
         let mut page = widgets::page()
-            .child(widgets::page_header(
-                pal,
-                self.t("tab_logs"),
-                self.t("logs_subtitle"),
-            ))
             .child(
                 div()
                     .flex()
