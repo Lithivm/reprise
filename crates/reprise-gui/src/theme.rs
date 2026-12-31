@@ -235,9 +235,10 @@ impl Palette {
             fg: self.fg,
             placeholder: self.muted,
             border: self.control_border(),
-            border_focus: self.focus_accent(),
-            cursor: self.focus_accent(),
-            selection: (self.accent << 8) | 0x55,
+            // 聚焦描边/光标/选区用中性 fg，不用 accent 蓝（gpui kit 风格）。
+            border_focus: self.fg,
+            cursor: self.fg,
+            selection: (self.fg << 8) | 0x40,
             masked,
         }
     }

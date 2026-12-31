@@ -57,8 +57,8 @@ impl RepriseApp {
                     .h(px(26.0))
                     .rounded_full()
                     .text_sm()
-                    .bg(rgb(if selected { pal.focus_accent() } else { pal.card_hover }))
-                    .text_color(rgb(if selected { pal.accent_fg } else { pal.fg }))
+                    .bg(rgb(if selected { pal.fg } else { pal.card_hover }))
+                    .text_color(rgb(if selected { pal.bg } else { pal.fg }))
                     .child(label),
                 cx,
                 move |this, _, cx| {

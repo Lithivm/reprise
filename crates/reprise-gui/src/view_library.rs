@@ -467,7 +467,7 @@ pub(crate) fn menu_item_row(
         }))
         // 勾选态：行首 check 占位对齐（目录多选下拉）。
         .child(div().w(px(14.0)).flex_shrink_0().when(item.checked, |el| {
-            el.child(crate::icons::icon("check", pal.accent, 13.0))
+            el.child(crate::icons::icon("check", pal.fg, 13.0))
         }))
         .child(crate::icons::icon(item.icon_name, icon_color, 14.0))
         .child(div().flex_1().min_w_0().truncate().child(item.label.clone()));

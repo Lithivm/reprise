@@ -82,7 +82,7 @@ pub fn dropdown_owned(
         .border_1()
         .border_color(rgb(pal.control_border()))
         .bg(rgb(pal.card_hover))
-        .hover(move |style| style.border_color(rgb(pal.focus_accent())))
+        .hover(move |style| style.border_color(rgb(pal.muted)))
         .cursor_pointer()
         .child(display)
         .child(icon("chevron-down", pal.muted, 12.0))
@@ -143,9 +143,9 @@ impl RepriseApp {
                     .px(px(9.0))
                     .rounded_md()
                     .cursor_pointer()
-                    // 选中项 accent 背景；键盘高亮项次级背景（Select 规范）。
+                    // 选中项中性亮底 + fg 勾号；键盘高亮同色（勾号已足够区分）。
                     .bg(rgb(if selected {
-                        pal.accent_soft
+                        pal.card_hover
                     } else if index == highlighted {
                         pal.card_hover
                     } else {
@@ -154,7 +154,7 @@ impl RepriseApp {
                     .hover(move |style| style.bg(rgb(pal.card_hover)))
                     .child(label.clone())
                     .when(selected, |el| {
-                        el.child(icon("check", pal.accent_text, 13.0))
+                        el.child(icon("check", pal.fg, 13.0))
                     });
                 click(row, cx, move |this, window, cx| {
                     select(this, cx, id.as_ref(), &key);
