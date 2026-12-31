@@ -194,52 +194,41 @@ impl RepriseApp {
             right = right.child(row);
         }
 
-        // 登录表单直接平铺（无折叠）。
-        let form = match idx {
-            0 => self.apple_form(cx),
-            1 => self.qobuz_form(cx),
-            _ => self.netease_form(cx),
-        };
-            // 测试连接（三源共用）。
-            let test = widgets::icon_button(
-                ("acct-test", idx),
-                "signal",
-                self.t("test_conn"),
-                pal,
-                false,
-                busy,
-                cx,
-                move |this, _, _| {
-                    this.acct.busy[idx] = true;
-                    let tx = this.events_tx.clone();
-                    let url = TEST_URLS[idx];
-                    let proxy = this.settings.proxy.clone();
-                    std::thread::spawn(move || {
-                        let http = crate::build_http_client(&proxy);
-                        let ok = http
-                            .get(url, &std::collections::BTreeMap::new(), None)
-                            .is_ok();
-                        let _ = tx.send(crate::UiEvent::AcctMsg {
-                            idx,
-                            kind: if ok {
-                                AcctMsgKind::TestOk
-                            } else {
-                                AcctMsgKind::TestFail
-                            },
-                            detail: None,
-                        });
+        // 登录表单直接平铺（无折叠）；测试连接作为幽灵按钮传入表单，与登录按钮同行。
+        let test = widgets::ghost_icon_button(
+            ("acct-test", idx),
+            "signal",
+            self.t("test_conn"),
+            pal,
+            cx,
+            move |this, _, _| {
+                this.acct.busy[idx] = true;
+                let tx = this.events_tx.clone();
+                let url = TEST_URLS[idx];
+                let proxy = this.settings.proxy.clone();
+                std::thread::spawn(move || {
+                    let http = crate::build_http_client(&proxy);
+                    let ok = http
+                        .get(url, &std::collections::BTreeMap::new(), None)
+                        .is_ok();
+                    let _ = tx.send(crate::UiEvent::AcctMsg {
+                        idx,
+                        kind: if ok {
+                            AcctMsgKind::TestOk
+                        } else {
+                            AcctMsgKind::TestFail
+                        },
+                        detail: None,
                     });
-                },
-            );
-        right = right
-            .child(form)
-            .child(
-                // 测试连接：不再单独占一行，只留一个小按钮右对齐。
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(test),
-            );
+                });
+            },
+        );
+        let form = match idx {
+            0 => self.apple_form(test.into_any_element(), cx),
+            1 => self.qobuz_form(test.into_any_element(), cx),
+            _ => self.netease_form(test.into_any_element(), cx),
+        };
+        right = right.child(form);
         // 左右两栏垂直居中。
         div()
             .flex()
@@ -249,7 +238,11 @@ impl RepriseApp {
             .child(right)
     }
 
-    fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn apple_form(
+        &mut self,
+        test: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let pal = self.pal();
         let login = widgets::text_button(
             "apple-login",
@@ -271,14 +264,21 @@ impl RepriseApp {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .justify_end()
+                    .gap_2()
                     .w_full()
                     .max_w(px(520.0))
+                    .child(test)
                     .child(login),
             )
     }
 
-    fn qobuz_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn qobuz_form(
+        &mut self,
+        test: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let pal = self.pal();
         let login = widgets::text_button(
             "qobuz-login",
@@ -300,9 +300,12 @@ impl RepriseApp {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .justify_end()
+                    .gap_2()
                     .w_full()
                     .max_w(px(520.0))
+                    .child(test)
                     .child(login),
             )
     }
@@ -439,7 +442,11 @@ impl RepriseApp {
     }
 
     /// 网易云取流源：互斥打勾复选框（扫码登录 / GD Studio API）+ 对应内容区。
-    fn netease_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn netease_form(
+        &mut self,
+        test: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let pal = self.pal();
         let effective = self.netease_effective_source();
         let official =
@@ -474,9 +481,16 @@ impl RepriseApp {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("netease_source_group")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("netease_source_group")),
+                    )
+                    .child(test),
             )
             .child(official)
             .child(gd)

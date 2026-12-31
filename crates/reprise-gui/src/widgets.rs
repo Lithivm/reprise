@@ -709,6 +709,28 @@ fn switch_track(cx: &mut Context<RepriseApp>, key: String, checked: bool, pal: P
     }
 }
 
+/// 纯图标按钮（无边框无底色，32px，悬停浅底 + tooltip）——工具类动作用。
+pub fn ghost_icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    tooltip: impl Into<SharedString>,
+    pal: Palette,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
+) -> Stateful<Div> {
+    let btn = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(32.0))
+        .rounded_md()
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(pal.card_hover)))
+        .child(icon(icon_name, pal.muted, 16.0));
+    click(attach_tooltip(btn, tooltip, pal), cx, handler)
+}
+
 pub fn text_button(
     id: impl Into<ElementId>,
     icon_name: Option<&'static str>,
