@@ -4588,3 +4588,29 @@ mod tests {
         assert_eq!(cols(wide, 3840.0), 8);
     }
 }
+
+#[cfg(test)]
+mod cover_decode_tests {
+    use super::*;
+
+    #[test]
+    fn decode_cover_produces_render_image() {
+        let img = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_fn(64, 64, |x, y| {
+            image::Rgba([x as u8, y as u8, 128, 255])
+        }));
+        let mut png = Vec::new();
+        image::DynamicImage::write_to(&img, &mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let decoded = decode_cover(png).expect("decode_cover 失败");
+        assert_eq!(decoded.size(0).width, 64.into());
+        assert_eq!(decoded.size(0).height, 64.into());
+        // 超大图缩到 COVER_MAX_EDGE
+        let big = image::DynamicImage::new_rgb8(2000, 1000);
+        let mut png = Vec::new();
+        image::DynamicImage::write_to(&big, &mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let decoded = decode_cover(png).expect("decode_cover(大图) 失败");
+        assert_eq!(decoded.size(0).width, COVER_MAX_EDGE.into());
+        assert_eq!(decoded.size(0).height, (COVER_MAX_EDGE / 2).into());
+    }
+}
