@@ -75,7 +75,8 @@ impl RepriseApp {
                 widgets::source_name(self, source),
                 self.sources[index],
                 pal,
-                cx,
+                self.switch_focus.clone(),
+                                cx,
                 move |this, _, cx| {
                     this.sources[index] = !this.sources[index];
                     this.persist_search_state();

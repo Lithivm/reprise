@@ -551,12 +551,12 @@ pub fn switch(
     label: impl Into<SharedString>,
     checked: bool,
     pal: Palette,
+    focus: gpui::FocusHandle,
     cx: &mut Context<RepriseApp>,
     handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
 ) -> Stateful<Div> {
     let (track_w, track_h, knob) = (36.0, 20.0, 16.0);
     let label: SharedString = label.into();
-    let focus = cx.entity().read(cx).switch_focus.clone();
     let handler = std::rc::Rc::new(handler);
     let key_handler = handler.clone();
     let key_focus = focus.clone();

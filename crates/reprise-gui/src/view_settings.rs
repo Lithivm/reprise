@@ -494,7 +494,8 @@ impl RepriseApp {
             label.to_owned(),
             on,
             pal,
-            cx,
+            self.switch_focus.clone(),
+                        cx,
             move |this, _, cx| {
                 match which {
                     0 => this.settings.embed_cover = !this.settings.embed_cover,

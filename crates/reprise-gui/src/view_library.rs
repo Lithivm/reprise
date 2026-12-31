@@ -1623,7 +1623,8 @@ impl RepriseApp {
                             self.t("loudness_write_r128"),
                             self.settings.replaygain_write_r128,
                             pal,
-                            cx,
+                            self.switch_focus.clone(),
+                                                        cx,
                             |this, _, cx| {
                                 this.settings.replaygain_write_r128 =
                                     !this.settings.replaygain_write_r128;
