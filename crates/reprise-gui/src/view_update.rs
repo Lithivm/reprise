@@ -154,11 +154,9 @@ impl RepriseApp {
                 .py(px(3.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .bg(rgb(pal.accent_soft))
-                .text_color(rgb(pal.accent_text))
-                .hover(move |s| {
-                    s.bg(rgb(pal.accent_text)).text_color(rgb(pal.accent_fg))
-                })
+                .bg(rgb(pal.fg))
+                .text_color(rgb(pal.bg))
+                .hover(move |s| s.bg(rgb(pal.border)))
                 .cursor_pointer()
                 .child(self.t("update_now")),
             cx,
@@ -281,7 +279,7 @@ impl RepriseApp {
                 .gap(px(8.0))
                 .cursor_pointer()
                 .text_color(rgb(pal.fg))
-                .hover(|style| style.text_color(rgb(pal.accent_text)))
+                .hover(|style| style.text_color(rgb(pal.muted)))
                 .child(crate::icons::github_brand(pal.fg, 18.0))
                 .child(
                     div()
@@ -315,7 +313,7 @@ impl RepriseApp {
                     .child(current),
             );
         let status = if self.update.applying {
-            (self.t("update_applying").to_owned(), pal.accent_text)
+            (self.t("update_applying").to_owned(), pal.fg)
         } else if self.update.checking {
             (self.t("update_checking").to_owned(), pal.muted)
         } else if let Some(error) = &self.update.error {

@@ -26,7 +26,7 @@ pub enum Tone {
 impl Tone {
     pub fn color(self, pal: crate::theme::Palette) -> u32 {
         match self {
-            Tone::Info => pal.accent_text,
+            Tone::Info => pal.fg,
             Tone::Success => pal.ok,
             Tone::Warning => pal.warn,
             Tone::Error => pal.danger,

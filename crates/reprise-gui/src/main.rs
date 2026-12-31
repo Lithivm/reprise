@@ -2025,7 +2025,7 @@ impl RepriseApp {
                                 .h_full()
                                 .w(relative(fraction.unwrap_or(0.0)))
                                 .rounded_full()
-                                .bg(rgb(pal.accent_text)),
+                                .bg(rgb(pal.fg)),
                         ),
                 ),
         )
@@ -2283,7 +2283,7 @@ impl Render for RepriseApp {
             if tab == Tab::DownloadTasks && active_jobs > 0 {
                 item = item.child(widgets::badge(
                     pal.card,
-                    pal.accent_text,
+                    pal.fg,
                     active_jobs.to_string(),
                 ));
             }

@@ -1753,7 +1753,7 @@ impl RepriseApp {
                                 .h_full()
                                 .w(relative(fraction))
                                 .rounded_full()
-                                .bg(rgb(pal.accent_text)),
+                                .bg(rgb(pal.fg)),
                         ),
                 );
                 footer_buttons.push(widgets::text_button(

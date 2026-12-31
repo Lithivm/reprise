@@ -128,7 +128,7 @@ impl RepriseApp {
         let filter_icon_color = if self.log_filter == LogFilter::All {
             pal.muted
         } else {
-            pal.accent
+            pal.fg
         };
         let filter_bounds =
             std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));

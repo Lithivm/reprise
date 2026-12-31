@@ -27,7 +27,7 @@ impl RepriseApp {
             .border_color(rgb(pal.border))
             .flex_shrink_0();
         for (status, label, color) in [
-            (ItemStatus::Running, "running", pal.accent_text),
+            (ItemStatus::Running, "running", pal.fg),
             (ItemStatus::Done, "done", pal.ok),
             (ItemStatus::Failed, "failed", pal.danger),
         ] {

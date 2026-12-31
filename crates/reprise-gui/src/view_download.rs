@@ -329,7 +329,7 @@ impl RepriseApp {
             self.cover_tile(cover_url, 88.0, cx)
         };
         let kind_colors = if is_album || is_artist {
-            (pal.accent_soft, pal.accent_text)
+            (pal.fg, pal.bg)
         } else {
             (pal.card_hover, pal.muted)
         };
@@ -692,7 +692,7 @@ impl RepriseApp {
         let source = modal.hit.source;
         let cover_tile = self.cover_tile(modal.hit.cover_url.as_deref(), 96.0, cx);
         let (kind_bg, kind_fg) = if modal.hit.kind.is_album() {
-            (pal.accent_soft, pal.accent_text)
+            (pal.fg, pal.bg)
         } else {
             (pal.card_hover, pal.muted)
         };
@@ -898,8 +898,8 @@ impl RepriseApp {
                     .items_center()
                     .gap_1()
                     .child(widgets::badge(
-                        pal.accent_soft,
-                        pal.accent_text,
+                        pal.fg,
+                        pal.bg,
                         self.t("kind_album"),
                     ))
                     .child(widgets::badge(
@@ -1253,8 +1253,8 @@ impl RepriseApp {
                             .items_center()
                             .gap_1()
                             .child(widgets::badge(
-                                pal.accent_soft,
-                                pal.accent_text,
+                                pal.fg,
+                                pal.bg,
                                 self.t("kind_artist"),
                             ))
                             .child(widgets::badge(

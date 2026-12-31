@@ -84,7 +84,7 @@ impl RepriseApp {
         let gd_selected =
             idx == 2 && self.netease_effective_source() == ResolveSource::GdStudio;
         let (badge_fg, badge_text) = if gd_selected && !busy {
-            (pal.accent_text, self.t("netease_source_badge_gd"))
+            (pal.fg, self.t("netease_source_badge_gd"))
         } else {
             let fg = if logged_in { pal.ok } else { pal.muted };
             let text = self.t(if busy {

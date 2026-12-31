@@ -323,8 +323,8 @@ impl RepriseApp {
         if let Some(report) = self.devices.report.clone() {
             summary = summary
                 .child(widgets::badge(
-                    pal.accent_soft,
-                    pal.accent_text,
+                    pal.card_hover,
+                    pal.fg,
                     format!("{}/{}", report.total, report.limit),
                 ))
                 .child(
@@ -414,8 +414,8 @@ impl RepriseApp {
             let mut badges = div().flex().items_center().flex_wrap().gap_1();
             if slot.is_current_device {
                 badges = badges.child(widgets::badge(
-                    pal.accent_soft,
-                    pal.accent_text,
+                    pal.card_hover,
+                    pal.fg,
                     self.t("devices_current"),
                 ));
             }

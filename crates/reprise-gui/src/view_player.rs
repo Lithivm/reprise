@@ -1963,7 +1963,7 @@ impl RepriseApp {
                 .px(px(8.0))
                 .rounded_md()
                 .cursor_pointer()
-                .when(current, |el| el.bg(rgb(palette.accent_soft)))
+                .when(current, |el| el.bg(rgb(palette.card_hover)))
                 .hover(move |style| style.bg(rgb(palette.card_hover)))
                 .child(
                     div().relative().child(cover).when(current, |el| {
@@ -2710,7 +2710,7 @@ fn player_icon_button(
     handler: fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>),
 ) -> Stateful<Div> {
     let color = if active {
-        palette.focus_accent()
+        palette.fg
     } else if disabled {
         palette.muted
     } else {

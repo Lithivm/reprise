@@ -782,7 +782,8 @@ pub fn text_button(
         (pal.card_hover, pal.muted, pal.control_border())
     } else {
         match kind {
-            ButtonKind::Primary => (pal.focus_accent(), pal.accent_fg, pal.focus_accent()),
+            // 全面去蓝：Primary 动作钮也用中性反白（与 Selected 同风格）。
+            ButtonKind::Primary => (pal.fg, pal.bg, pal.fg),
             ButtonKind::Secondary => (pal.card_hover, pal.fg, pal.control_border()),
             ButtonKind::Danger => (pal.danger_bg, pal.danger, pal.danger),
             ButtonKind::Selected => (pal.fg, pal.bg, pal.fg),
@@ -815,10 +816,9 @@ pub fn text_button(
         click(
             btn.hover(move |s| {
                 let (hover_bg, hover_border) = match kind {
-                    ButtonKind::Primary => (pal.focus_accent(), pal.focus_accent()),
-                    ButtonKind::Secondary => (pal.border, pal.focus_accent()),
+                    ButtonKind::Primary | ButtonKind::Selected => (pal.fg, pal.fg),
+                    ButtonKind::Secondary => (pal.border, pal.muted),
                     ButtonKind::Danger => (pal.border, pal.danger),
-                    ButtonKind::Selected => (pal.fg, pal.fg),
                 };
                 s.bg(rgb(hover_bg)).border_color(rgb(hover_border))
             })
@@ -843,7 +843,7 @@ pub fn icon_button(
     let (bg, fg) = if disabled {
         (pal.card_hover, pal.muted)
     } else if primary {
-        (pal.focus_accent(), pal.accent_fg)
+        (pal.fg, pal.bg)
     } else {
         (pal.card_hover, pal.fg)
     };
@@ -857,7 +857,7 @@ pub fn icon_button(
         .rounded_lg()
         .border_1()
         .border_color(rgb(if primary && !disabled {
-            pal.focus_accent()
+            pal.fg
         } else {
             pal.control_border()
         }))
@@ -869,12 +869,8 @@ pub fn icon_button(
     } else {
         click(
             btn.hover(move |s| {
-                s.bg(rgb(if primary {
-                    pal.focus_accent()
-                } else {
-                    pal.border
-                }))
-                .border_color(rgb(pal.focus_accent()))
+                s.bg(rgb(if primary { pal.fg } else { pal.border }))
+                    .border_color(rgb(pal.muted))
             })
             .cursor_pointer(),
             cx,
@@ -930,22 +926,18 @@ pub fn checkbox(
         .rounded_sm()
         .border_1()
         .border_color(rgb(if checked {
-            pal.focus_accent()
+            pal.fg
         } else {
             pal.control_border()
         }))
-        .bg(rgb(if checked {
-            pal.focus_accent()
-        } else {
-            pal.card
-        }));
+        .bg(rgb(if checked { pal.fg } else { pal.card }));
     if checked {
-        box_el = box_el.child(icon("check", pal.accent_fg, 12.0));
+        box_el = box_el.child(icon("check", pal.bg, 12.0));
     }
     click(
         box_el
             .cursor_pointer()
-            .hover(move |s| s.border_color(rgb(pal.focus_accent()))),
+            .hover(move |s| s.border_color(rgb(pal.muted))),
         cx,
         handler,
     )
