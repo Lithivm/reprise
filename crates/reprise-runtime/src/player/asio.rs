@@ -919,6 +919,7 @@ impl AsioStream {
             device_channels: Some(outputs as u16),
             replaygain_applied: false,
             fade_applied: false,
+            eq_applied: false,
             fallback: None,
         };
 

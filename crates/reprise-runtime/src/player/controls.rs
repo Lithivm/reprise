@@ -8,7 +8,9 @@ use std::{
 
 use crate::library::replaygain::ReplayGainSettings;
 
-use super::{DsdMode, OutputPreference, Playback, PlaybackSnapshot};
+use super::{
+    eq::EqConfig, DsdMode, OutputPreference, Playback, PlaybackSnapshot
+};
 
 #[derive(Clone)]
 pub struct QueueTrack {
@@ -93,6 +95,8 @@ pub struct Player {
     gapless: bool,
     /// 淡入淡出时长毫秒（0=禁用）。
     fade_ms: u32,
+    /// 参数 EQ 配置（实时更新，不重建流）。
+    eq: EqConfig,
 }
 
 impl Default for Player {
@@ -114,6 +118,7 @@ impl Default for Player {
             downmix: true,
             gapless: true,
             fade_ms: 0,
+            eq: EqConfig::default(),
         }
     }
 }
@@ -417,6 +422,19 @@ impl Player {
         if let Some(worker) = &self.worker {
             worker.set_fade_ms(ms);
         }
+    }
+
+    /// 参数 EQ 配置；worker 在场时实时下发（含交叉淡变）。
+    pub fn set_eq(&mut self, config: EqConfig) {
+        self.eq = config.clone();
+        if let Some(worker) = &self.worker {
+            worker.set_eq(config);
+        }
+    }
+
+    /// 当前 EQ 配置（worker 不在场时也保留，供下次启动携带）。
+    pub fn eq(&self) -> &EqConfig {
+        &self.eq
     }
 
     pub fn update(&mut self, endpoint: &str, shared: bool, volume: u8) {

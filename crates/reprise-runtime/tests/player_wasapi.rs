@@ -39,6 +39,7 @@ fn signal_path_reports_shared_conversions_and_digital_volume() {
         device_channels: None,
         replaygain_applied: false,
         fade_applied: false,
+            eq_applied: false,
         fallback: None,
     };
     assert!(exclusive.bit_perfect(100));

@@ -197,6 +197,8 @@ impl Biquad {
         }
     }
 
+    /// 仅测试/检查用：返回当前系数。运行时路径不读取。
+    #[allow(dead_code)]
     pub fn coeffs(&self) -> &BiquadCoeffs {
         &self.coeffs
     }
@@ -262,6 +264,74 @@ impl EqChain {
     pub fn reset(&mut self) {
         for filter in &mut self.filters {
             filter.reset();
+        }
+    }
+}
+
+/// EQ 运行时（decode 线程）：当前链 + 配置切换时的双链交叉淡变。
+///
+/// 系数切换直接换链会在状态不连续处产生咔哒声，故用 ~30ms 等功率交叉
+/// 淡变：旧链增益 cos(θ)、新链增益 sin(θ)，θ 从 0 → π/2。
+pub struct EqRuntime {
+    chain: EqChain,
+    /// (新链，已混合帧数)；Some 即处于交叉淡变中。
+    pending: Option<(EqChain, u32)>,
+    crossfade_len: u32,
+}
+
+impl EqRuntime {
+    pub fn new(config: &EqConfig, sample_rate: u32, crossfade_ms: u32) -> Self {
+        Self {
+            chain: EqChain::build(config, sample_rate),
+            pending: None,
+            crossfade_len: (u64::from(crossfade_ms) * u64::from(sample_rate) / 1000) as u32,
+        }
+    }
+
+    /// 配置变更时调用：构建新链并进入交叉淡变（双方均旁路则直接替换）。
+    pub fn begin_transition(&mut self, config: &EqConfig, sample_rate: u32) {
+        let new_chain = EqChain::build(config, sample_rate);
+        if new_chain.is_bypass() && self.chain.is_bypass() {
+            self.pending = None;
+            return;
+        }
+        if self.crossfade_len == 0 {
+            self.chain = new_chain;
+            self.pending = None;
+            return;
+        }
+        self.pending = Some((new_chain, 0));
+    }
+
+    /// 逐样本处理（线性相位无关，ReplayGain 因子请在调用前乘入输入）。
+    #[inline]
+    pub fn process(&mut self, x: f64) -> f64 {
+        if let Some((new_chain, pos)) = self.pending.as_mut() {
+            let theta = (*pos as f64 / self.crossfade_len as f64)
+                .clamp(0.0, 1.0)
+                * (std::f64::consts::PI / 2.0);
+            let y = self.chain.process(x) * theta.cos() + new_chain.process(x) * theta.sin();
+            *pos += 1;
+            if *pos >= self.crossfade_len {
+                self.chain = new_chain.clone();
+                self.pending = None;
+            }
+            y
+        } else {
+            self.chain.process(x)
+        }
+    }
+
+    /// 本流是否实际施加了 EQ（含交叉淡变进行中）。
+    pub fn is_active(&self) -> bool {
+        !self.chain.is_bypass() || self.pending.is_some()
+    }
+
+    /// 每轨开头 / seek 后重置滤波器状态（避免上一轨残留能量拖尾）。
+    pub fn reset(&mut self) {
+        self.chain.reset();
+        if let Some((new_chain, _)) = self.pending.as_mut() {
+            new_chain.reset();
         }
     }
 }

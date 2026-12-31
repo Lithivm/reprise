@@ -4,7 +4,7 @@ mod downmix;
 mod eq;
 mod mp4_edit;
 
-pub use eq::{EqBand, EqBandKind, EqConfig};
+pub use eq::{EqBand, EqBandKind, EqConfig, EqChain, EqRuntime, BiquadCoeffs};
 
 #[cfg(windows)]
 mod output;

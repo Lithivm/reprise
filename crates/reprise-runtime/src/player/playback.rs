@@ -18,8 +18,8 @@ use crate::library::replaygain::{
 };
 
 use super::{
-    controls::QueueOrder, OutputPath, OutputPreference, QueueTrack, RenderStream, SampleKind,
-    Samples, TrackDecoder,
+    controls::QueueOrder, eq::{EqConfig, EqRuntime}, OutputPath, OutputPreference, QueueTrack,
+    RenderStream, SampleKind, Samples, TrackDecoder,
 };
 
 type Frame = [u8; 32];
@@ -74,6 +74,11 @@ struct Status {
     fade_ms: AtomicU32,
     /// 本流是否实际应用了包络（decode 线程写入，render 同步到 OutputPath）。
     fade_active: AtomicBool,
+    /// 参数 EQ 配置（decode 线程读取；rev 递增触发双链交叉淡变）。
+    eq_config: Mutex<EqConfig>,
+    eq_rev: AtomicU64,
+    /// 本流是否实际应用了 EQ（decode 线程写入，render 同步到 OutputPath）。
+    eq_active: AtomicBool,
     ring_filled: AtomicU64,
     ring_capacity: AtomicU64,
     ring_target: AtomicU64,
@@ -127,6 +132,19 @@ impl Status {
 
     fn set_fade_ms(&self, ms: u32) {
         self.fade_ms.store(ms, Ordering::Relaxed);
+    }
+
+    fn set_eq(&self, config: EqConfig) {
+        *self.eq_config.lock().unwrap() = config;
+        self.eq_rev.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// (当前配置，配置修订号)。
+    fn eq_config(&self) -> (EqConfig, u64) {
+        (
+            self.eq_config.lock().unwrap().clone(),
+            self.eq_rev.load(Ordering::Relaxed),
+        )
     }
 
     fn set_gain_db(&self, gain_db: Option<f64>) {
@@ -339,6 +357,11 @@ impl Playback {
 
     pub fn set_fade_ms(&self, ms: u32) {
         self.status.set_fade_ms(ms);
+    }
+
+    /// 实时更新参数 EQ 配置（不重建流；切换走双链交叉淡变）。
+    pub fn set_eq(&self, config: EqConfig) {
+        self.status.set_eq(config);
     }
 
     pub fn shutdown(&self, timeout: Duration) -> bool {
@@ -571,6 +594,11 @@ fn decode_frames(
         0
     };
     let track_total = decoder.frame_count();
+    // 参数 EQ（仅 PCM；DoP/DSD 位流直通不应用）：每轨/seek 后新建链（即重置滤波器状态）。
+    // 链序：ReplayGain → EQ → 淡入淡出。
+    let (eq_config, eq_rev_seen) = status.eq_config();
+    let mut eq = EqRuntime::new(&eq_config, source.signal.rate, 30);
+
     // 计算轨内第 `pos` 帧的包络增益（0..1]，并标注本流已应用。
     let envelope = |pos: u64| -> f64 {
         if fade_frames == 0 {
@@ -600,6 +628,15 @@ fn decode_frames(
         let Some(block) = decoder.read_block()? else {
             break;
         };
+        // EQ 配置在线更新：检测修订号变化，进入双链交叉淡变（~30ms 等功率）。
+        if status.eq_rev.load(Ordering::Relaxed) != eq_rev_seen {
+            let (config, rev) = status.eq_config();
+            eq.begin_transition(&config, source.signal.rate);
+            let _ = rev;
+        }
+        if eq.is_active() {
+            status.eq_active.store(true, Ordering::Relaxed);
+        }
         let settings = status.replaygain_settings();
         // DoP / native DSD 为位精确直通：不应用 ReplayGain / 音量 / 任何 PCM 处理（SP-DSD-04）。
         let bitstream = source.dop || matches!(source.samples, SampleKind::Dsd);
@@ -633,12 +670,34 @@ fn decode_frames(
                     let SampleKind::Integer { valid_bits } = source.samples else {
                         unreachable!()
                     };
+                    let bytes_per_sample = if valid_bits == 16 { 2usize } else { 4usize };
+                    let eq_on = eq.is_active();
                     for samples in samples.chunks_exact(channels) {
-                        let frame = pack_integer_scaled(
-                            samples,
-                            valid_bits,
-                            factor * envelope(start_frame + count),
-                        );
+                        let envelope = envelope(start_frame + count);
+                        let mut frame = [0; 32];
+                        if eq_on {
+                            // ReplayGain → EQ → 包络：逐样本状态机，不能合并为标量因子。
+                            for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(bytes_per_sample)) {
+                                let x = f64::from(*sample) * factor;
+                                let y = eq.process(x) * envelope;
+                                pack_integer_value(y, valid_bits, bytes);
+                            }
+                        } else {
+                            let frame_factor = factor * envelope;
+                            for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(bytes_per_sample)) {
+                                let scaled = if frame_factor == 1.0 {
+                                    *sample
+                                } else {
+                                    scale_integer(*sample, valid_bits, frame_factor)
+                                };
+                                let container = if valid_bits == 16 {
+                                    scaled
+                                } else {
+                                    scaled << (32 - valid_bits)
+                                };
+                                bytes.copy_from_slice(&container.to_le_bytes()[..bytes_per_sample]);
+                            }
+                        }
                         if !push_frame(producer, frame, status, stop) {
                             return Ok(count);
                         }
@@ -648,14 +707,22 @@ fn decode_frames(
             }
             Samples::Float(samples) => {
                 let factor = factor as f32;
+                let eq_on = eq.is_active();
                 for samples in samples.chunks_exact(channels) {
-                    let frame_factor = (factor * envelope(start_frame + count) as f32).clamp(0.0, 1.0);
+                    let envelope = envelope(start_frame + count) as f32;
                     let mut frame = [0; 32];
                     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
-                        let scaled = if frame_factor == 1.0 {
-                            *sample
+                        let scaled = if eq_on {
+                            // ReplayGain → EQ → 包络（f64 状态机）。
+                            let y = eq.process(f64::from(*sample) * f64::from(factor)) * f64::from(envelope);
+                            (y as f32).clamp(-1.0, 1.0)
                         } else {
-                            (*sample * frame_factor).clamp(-1.0, 1.0)
+                            let frame_factor = (factor * envelope).clamp(0.0, 1.0);
+                            if frame_factor == 1.0 {
+                                *sample
+                            } else {
+                                (*sample * frame_factor).clamp(-1.0, 1.0)
+                            }
                         };
                         bytes.copy_from_slice(&scaled.to_le_bytes());
                     }
@@ -688,6 +755,7 @@ fn pack_integer(samples: &[i32], valid_bits: u32) -> Frame {
     pack_integer_scaled(samples, valid_bits, 1.0)
 }
 
+#[cfg(test)]
 fn pack_integer_scaled(samples: &[i32], valid_bits: u32, factor: f64) -> Frame {
     let mut frame = [0; 32];
     let bytes_per_sample = if valid_bits == 16 { 2 } else { 4 };
@@ -711,6 +779,20 @@ fn scale_integer(sample: i32, valid_bits: u32, factor: f64) -> i32 {
     let max = (1i64 << (valid_bits - 1)) - 1;
     let min = -(1i64 << (valid_bits - 1));
     (sample as f64 * factor).round().clamp(min as f64, max as f64) as i32
+}
+
+/// EQ 开启路径：每样本 f64 值（已含 ReplayGain/EQ/包络）量化并打包进容器字节。
+fn pack_integer_value(value: f64, valid_bits: u32, bytes: &mut [u8]) {
+    let max = (1i64 << (valid_bits - 1)) - 1;
+    let min = -(1i64 << (valid_bits - 1));
+    let scaled = value.round().clamp(min as f64, max as f64) as i32;
+    let container = if valid_bits == 16 {
+        scaled
+    } else {
+        scaled << (32 - valid_bits)
+    };
+    let width = if valid_bits == 16 { 2usize } else { 4usize };
+    bytes[..width].copy_from_slice(&container.to_le_bytes()[..width]);
 }
 
 fn push_frame(
@@ -916,14 +998,18 @@ fn render(
         let volume = status.volume.load(Ordering::Relaxed);
         let rg_applied = !bitstream && status.gain_db().is_some();
         let fade_applied = !bitstream && status.fade_active.load(Ordering::Relaxed);
+        let eq_applied = !bitstream && status.eq_active.load(Ordering::Relaxed);
         if stream.path().replaygain_applied != rg_applied
             || stream.path().fade_applied != fade_applied
+            || stream.path().eq_applied != eq_applied
         {
             stream.path_mut().replaygain_applied = rg_applied;
             stream.path_mut().fade_applied = fade_applied;
+            stream.path_mut().eq_applied = eq_applied;
             if let Some(output) = status.details.lock().unwrap().output.as_mut() {
                 output.replaygain_applied = rg_applied;
                 output.fade_applied = fade_applied;
+                output.eq_applied = eq_applied;
             }
         }
         if !bitstream && volume != 100 {
@@ -1171,6 +1257,86 @@ mod tests {
         }
         assert!(consumer.is_empty());
         assert_eq!(status.boundaries.lock().unwrap()[0].stream_frame, 56);
+    }
+
+    #[test]
+    fn eq_preamp_scales_output_and_marks_status() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/alac32.caf");
+        let queue = [QueueTrack {
+            path: path.clone(),
+            title: "EQ预放大".into(),
+        }];
+        let (producer, mut consumer) = RingBuffer::new(64);
+        let status = Status::default();
+        status.set_gapless(true);
+        status.set_fade_ms(0);
+        // 只用 preamp（-6.0206 dB = 20·log10(0.5)）：段全禁用，走 EQ 链但无滤波器。
+        status.set_eq(EqConfig {
+            enabled: true,
+            preamp_db: 20.0 * 0.5f64.log10(),
+            bands: vec![],
+        });
+        let stop = AtomicBool::new(false);
+        let decoder = TrackDecoder::open(&path).unwrap();
+        decode_queue(
+            decoder,
+            &queue,
+            0,
+            0,
+            producer,
+            &QueueOrder::default(),
+            &status,
+            &stop,
+            crate::player::DsdMode::default(),
+        )
+        .unwrap();
+        let expected = [i32::MIN, -257, -1, 0, 1, 257, i32::MAX];
+        for source in expected.iter().cycle().take(56) {
+            let frame = consumer.pop().unwrap();
+            let value = i64::from(i32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]));
+            let want = (f64::from(*source) * 0.5).round();
+            assert!((value as f64 - want).abs() <= 1.0, "{value} ≠ 0.5×{source}");
+        }
+        assert!(consumer.is_empty());
+        assert!(status.eq_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn eq_disabled_leaves_output_untouched() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/alac32.caf");
+        let queue = [QueueTrack {
+            path: path.clone(),
+            title: "EQ关闭".into(),
+        }];
+        let (producer, mut consumer) = RingBuffer::new(64);
+        let status = Status::default();
+        status.set_gapless(true);
+        status.set_fade_ms(0);
+        // 配置存在但 enabled=false：decode 线程仍构建链，但全平坦 → 旁路。
+        status.set_eq(EqConfig::flat_16());
+        let stop = AtomicBool::new(false);
+        let decoder = TrackDecoder::open(&path).unwrap();
+        decode_queue(
+            decoder,
+            &queue,
+            0,
+            0,
+            producer,
+            &QueueOrder::default(),
+            &status,
+            &stop,
+            crate::player::DsdMode::default(),
+        )
+        .unwrap();
+        let expected = [i32::MIN, -257, -1, 0, 1, 257, i32::MAX].repeat(8);
+        for sample in expected {
+            let frame = consumer.pop().unwrap();
+            assert_eq!(&frame[..4], &sample.to_le_bytes());
+        }
+        assert!(consumer.is_empty());
+        assert!(!status.eq_active.load(Ordering::Relaxed));
     }
 
     #[test]
