@@ -57,6 +57,10 @@ pub struct LibraryUiState {
     pub cover_failed: HashSet<String>,
     /// 已提交后台加载、尚未回结果的封面路径（防重复提交）。
     pub cover_pending: HashSet<String>,
+    /// 在飞解码线程数（限流：专辑墙非虚拟列表，全库专辑一帧内都会请求）。
+    pub cover_inflight: usize,
+    /// 超出并发上限后排队的封面路径。
+    pub cover_queue: std::collections::VecDeque<String>,
     /// 后台封面加载的结果发送端（与 cover_rx 配对，每张封面一个并行线程）。
     pub cover_done_tx: Option<std::sync::mpsc::Sender<(String, Option<Arc<RenderImage>>)>>,
     /// 后台封面 worker 的结果流（读盘+解码+缩放均在后台线程）。
@@ -200,12 +204,17 @@ pub struct BatchEditModalState {
 /// 像素，640px 在 2x 缩放下仍清晰，纹理缩小到 MB 级。
 const COVER_MAX_EDGE: u32 = 640;
 
-/// 解码封面并缩到 COVER_MAX_EDGE，直接产出 RenderImage（BGRA），
-/// 上屏时不再由 gpui 重新解码原图。
-fn decode_cover(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+/// 同时在飞的封面解码线程上限（专辑墙非虚拟列表，请求量等于全库专辑数）。
+const COVER_MAX_INFLIGHT: usize = 8;
+
+/// 持久化缩放封面的编码质量（JPEG）。启动后首次加载即命中，不再读原图解码。
+const COVER_SCALED_QUALITY: u8 = 85;
+
+/// 解码封面并缩到 COVER_MAX_EDGE，产出 RGBA 缓冲（未做 R/B 交换）。
+fn decode_cover_rgba(bytes: &[u8]) -> Option<image::ImageBuffer<image::Rgba<u8>, Vec<u8>>> {
     use image::ImageDecoder as _;
-    let format = image::guess_format(&bytes).ok()?;
-    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+    let format = image::guess_format(bytes).ok()?;
+    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
         .into_decoder()
         .ok()?;
     let orientation = decoder
@@ -220,11 +229,64 @@ fn decode_cover(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
             image::imageops::FilterType::Triangle,
         );
     }
-    let mut rgba = img.into_rgba8();
+    Some(img.into_rgba8())
+}
+
+/// 解码封面并缩到 COVER_MAX_EDGE，直接产出 RenderImage（BGRA），
+/// 上屏时不再由 gpui 重新解码原图。
+fn decode_cover(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let mut rgba = decode_cover_rgba(&bytes)?;
     for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+
+/// 缩放封面的持久缓存路径：键 = 源路径 + 修改时间 + 长度的哈希，
+/// 源文件变化后自动生成新键（旧条目残留但不影响正确性）。
+fn scaled_cover_path(source: &str) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    if let Ok(metadata) = std::fs::metadata(source) {
+        metadata
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .hash(&mut hasher);
+        metadata.len().hash(&mut hasher);
+    }
+    Path::new(STATE_DIR)
+        .join("library_cache/covers_scaled")
+        .join(format!("{:016x}.jpg", hasher.finish()))
+}
+
+/// 完整加载链路：优先命中持久缩放缓存（小 JPEG，毫秒级），
+/// 未命中则读原图解码缩放并把小图写回缓存。
+fn load_cover(source: &str) -> Option<Arc<RenderImage>> {
+    let scaled = scaled_cover_path(source);
+    if let Some(image) = std::fs::read(&scaled).ok().and_then(decode_cover) {
+        return Some(image);
+    }
+    let bytes = std::fs::read(source).ok()?;
+    let rgba = decode_cover_rgba(&bytes)?;
+    // 写回持久缓存：RGBA 转 RGB 后编码 JPEG（编码/写盘失败不影响上屏）。
+    if let Some(parent) = scaled.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let rgb = image::DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
+    let mut encoded = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, COVER_SCALED_QUALITY);
+    if encoder.encode_image(&image::DynamicImage::ImageRgb8(rgb)).is_ok() {
+        let _ = std::fs::write(&scaled, encoded);
+    }
+    let mut bgra = rgba;
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)])))
 }
 
 fn parse_opt_i32(raw: &str) -> Result<Option<i32>, String> {
@@ -286,6 +348,8 @@ impl LibraryUiState {
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
             cover_pending: HashSet::new(),
+            cover_inflight: 0,
+            cover_queue: std::collections::VecDeque::new(),
             cover_done_tx: None,
             cover_rx: None,
             expanded_track: None,
@@ -601,8 +665,7 @@ impl RepriseApp {
         }
     }
 
-    /// 提交封面后台加载（每张封面一个并行线程：读盘+解码+缩放）：
-    /// 单线程串行每张约 1s，几十张要 1 分钟；主线程同步解码又会整帧卡死。
+    /// 提交封面后台加载（限流并发，其余排队；每张一个线程：读盘+解码+缩放）。
     fn cover_request(&mut self, path: String) {
         if self.library.cover_pending.contains(&path)
             || self.library.cover_failed.contains(&path)
@@ -611,6 +674,15 @@ impl RepriseApp {
             return;
         }
         self.library.cover_pending.insert(path.clone());
+        if self.library.cover_inflight >= COVER_MAX_INFLIGHT {
+            self.library.cover_queue.push_back(path);
+            return;
+        }
+        self.cover_spawn(path);
+    }
+
+    fn cover_spawn(&mut self, path: String) {
+        self.library.cover_inflight += 1;
         let done_tx = match &self.library.cover_done_tx {
             Some(done_tx) => done_tx.clone(),
             None => {
@@ -621,7 +693,7 @@ impl RepriseApp {
             }
         };
         std::thread::spawn(move || {
-            let image = std::fs::read(&path).ok().and_then(decode_cover);
+            let image = load_cover(&path);
             let _ = done_tx.send((path, image));
         });
     }
@@ -644,6 +716,7 @@ impl RepriseApp {
         }
         for (path, image) in results {
             self.library.cover_pending.remove(&path);
+            self.library.cover_inflight -= 1;
             match image {
                 Some(image) => {
                     self.library.cover_cache.insert(path, image);
@@ -652,6 +725,13 @@ impl RepriseApp {
                     self.library.cover_failed.insert(path);
                 }
             }
+        }
+        // 空出的并发名额补位队列中的任务。
+        while self.library.cover_inflight < COVER_MAX_INFLIGHT {
+            let Some(path) = self.library.cover_queue.pop_front() else {
+                break;
+            };
+            self.cover_spawn(path);
         }
     }
 
