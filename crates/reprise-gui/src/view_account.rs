@@ -31,13 +31,17 @@ const TEST_URLS: [&str; 3] = [
 
 impl RepriseApp {
     pub fn view_account(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
-        let cards = div()
+        let pal = self.pal();
+        let mut cards = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_5()
             .pb(px(8.0))
             .child(self.account_card(0, cx))
+            .child(widgets::divider(pal));
+        cards = cards
             .child(self.account_card(1, cx))
+            .child(widgets::divider(pal))
             .child(self.account_card(2, cx));
         widgets::page().child(widgets::scroll("account-scroll").child(cards))
     }
@@ -99,16 +103,15 @@ impl RepriseApp {
             ["account_apple", "account_qobuz", "account_netease"][idx]
         };
 
-        let mut card = widgets::panel(pal).flex().flex_col().gap_3().p(px(16.0));
+        // 无卡片：每源一个平铺区段（头部 + 状态行 + 表单 + 测试连接）。
+        let mut section = div().flex().flex_col().gap_3();
 
-        // 卡头：名字 + 登录徽标（平铺，不可点击展开）。
+        // 区段头：名字 + 登录徽标。
         let head = div()
             .id(("account-provider", idx))
             .flex()
             .items_center()
             .gap_3()
-            .p(px(8.0))
-            .rounded_lg()
             .child(crate::branding::provider(source, 44.0))
             .child(
                 div()
@@ -130,7 +133,7 @@ impl RepriseApp {
                     ),
             )
             .child(widgets::badge(pal.card_hover, badge_fg, badge_text));
-        card = card.child(head);
+        section = section.child(head);
 
         if let Some(msg) = status {
             let (color, bg) = match msg.kind {
@@ -176,7 +179,7 @@ impl RepriseApp {
                     },
                 ));
             }
-            card = card.child(row);
+            section = section.child(row);
         }
 
         // 登录表单直接平铺（无折叠）。
@@ -216,34 +219,26 @@ impl RepriseApp {
                     });
                 },
             );
-        card = card.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .p(px(12.0))
-                .rounded_lg()
-                .bg(rgb(pal.bg))
-                .child(form)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .pt(px(12.0))
-                        .border_t_1()
-                        .border_color(rgb(pal.border))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(pal.muted))
-                                .child(self.t("test_conn")),
-                        )
-                        .child(test),
-                ),
-        );
-        card
+        section = section
+            .child(form)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(rgb(pal.border))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("test_conn")),
+                    )
+                    .child(test),
+            );
+        section
     }
 
     fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {

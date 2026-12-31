@@ -287,6 +287,15 @@ pub fn page() -> Div {
         .when(cfg!(windows), |el| el.pt(px(metrics::MD)))
 }
 
+/// 水平细分隔线（1px，全宽）。
+pub fn divider(pal: Palette) -> Div {
+    div()
+        .w_full()
+        .h(px(1.0))
+        .flex_shrink_0()
+        .bg(rgb(pal.border))
+}
+
 pub fn panel(pal: Palette) -> Div {
     div()
         .bg(rgb(pal.card))
