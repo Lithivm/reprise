@@ -230,13 +230,14 @@ impl RepriseApp {
             _ => self.netease_form(test.into_any_element(), cx),
         };
         right = right.child(form);
-        // 左右两栏垂直居中。
-        div()
+        // 右栏内容可能展开很长（网易云折叠区）：网易云行顶部对齐、右栏向下伸展，
+        // 左栏不随右栏高度变化而重居中；其他源保持垂直居中。
+        let row = div()
             .flex()
-            .items_center()
             .gap(px(24.0))
-            .child(left)
-            .child(right)
+            .when(idx == 2, |el| el.items_start())
+            .when(idx != 2, |el| el.items_center());
+        row.child(left).child(right)
     }
 
     fn apple_form(
@@ -448,34 +449,8 @@ impl RepriseApp {
         test: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let pal = self.pal();
         let effective = self.netease_effective_source();
-        let official =
-            self.netease_source_row(ResolveSource::Official, "netease_source_official", cx);
-        let gd = self.netease_source_row(ResolveSource::GdStudio, "netease_source_gd", cx);
-        let body = if effective == ResolveSource::GdStudio {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p(px(10.0))
-                .rounded_lg()
-                .bg(rgb(pal.card_hover))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(pal.fg))
-                        .child(self.t("netease_gd_notice")),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(pal.muted))
-                        .child(self.t("netease_gd_search_note")),
-                )
-        } else {
-            div().flex().flex_col().gap_2().child(self.netease_qr(cx))
-        };
+        // 两个可展开段（手风琴）：选中哪个展开哪个，右栏向下伸展不破布局。
         div()
             .flex()
             .flex_col()
@@ -488,45 +463,93 @@ impl RepriseApp {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(pal.muted))
+                            .text_color(rgb(self.pal().muted))
                             .child(self.t("netease_source_group")),
                     )
                     .child(test),
             )
-            .child(official)
-            .child(gd)
-            .child(body)
+            .child(self.netease_accordion(ResolveSource::Official, "netease_source_official", cx))
+            .child(self.netease_accordion(ResolveSource::GdStudio, "netease_source_gd", cx))
     }
 
-    /// 互斥打勾复选框行（选中态打勾；点选即切换）。
-    fn netease_source_row(
+    /// 网易云取流源折叠段：标题行（箭头 + 标题）选中可展开；
+    /// 展开体：Official = 扫码登录，GD = 免登录说明。
+    fn netease_accordion(
         &mut self,
         target: ResolveSource,
         label_key: &'static str,
         cx: &mut Context<Self>,
-    ) -> impl gpui::IntoElement + use<> {
+    ) -> gpui::Div {
         let pal = self.pal();
         let active = self.netease_effective_source() == target;
-        let row = div()
-            .id((
-                "netease-source",
-                usize::from(target == ResolveSource::GdStudio),
-            ))
+        let (chevron, head_bg) = if active {
+            ("chevron-up", pal.card_hover)
+        } else {
+            ("chevron-down", pal.card)
+        };
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if active {
+                pal.control_border()
+            } else {
+                pal.border
+            }))
+            .overflow_hidden();
+        let header = div()
+            .id(("netease-source", usize::from(target == ResolveSource::GdStudio)))
             .flex()
             .items_center()
-            .gap_2()
-            .p(px(6.0))
-            .rounded_md()
+            .justify_between()
+            .px(px(10.0))
+            .py(px(8.0))
             .cursor_pointer()
+            .bg(rgb(head_bg))
             .hover(move |style| style.bg(rgb(pal.card_hover)))
-            .child(widgets::radio(
-                self.t(label_key),
-                active,
-                pal,
-            ));
-        widgets::click(row, cx, move |this, _, cx| {
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(widgets::radio(self.t(label_key), active, pal)),
+            )
+            .child(crate::icons::icon(chevron, pal.muted, 14.0));
+        section = section.child(widgets::click(header, cx, move |this, _, cx| {
             this.select_netease_source(target, cx)
-        })
+        }));
+        if active {
+            let body = if target == ResolveSource::GdStudio {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.fg))
+                            .child(self.t("netease_gd_notice")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("netease_gd_search_note")),
+                    )
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .child(self.netease_qr(cx))
+            };
+            section = section.child(body);
+        }
+        section
     }
 
     fn select_netease_source(&mut self, target: ResolveSource, cx: &mut Context<Self>) {
