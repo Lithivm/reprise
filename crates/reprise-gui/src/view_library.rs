@@ -29,6 +29,12 @@ pub struct LibraryUiState {
     pub track_sort: Option<TrackSort>,
     /// 单曲表格虚拟列表（变高：展开行撑高所在行）。
     pub track_list_state: gpui::ListState,
+    /// 专辑墙虚拟列表：按列数分行走 gpui::list，只渲染可视行。
+    pub album_list_state: gpui::ListState,
+    /// 专辑墙渲染快照（排序/目录过滤后的专辑与列布局，渲染项经 entity.update 回读）。
+    pub albums_view: Arc<[AlbumSummary]>,
+    pub album_cols: usize,
+    pub album_card_w: f32,
     /// 渲染快照：过滤后的行与播放队列（gpui::list 渲染项经 entity.update 回读）。
     pub tracks_view: Arc<Vec<TrackRow>>,
     pub tracks_playback: Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]>,
@@ -224,6 +230,10 @@ impl LibraryUiState {
             tracks: Vec::new(),
             track_sort: None,
             track_list_state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.0)),
+            album_list_state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.0)),
+            albums_view: Arc::from([]),
+            album_cols: 5,
+            album_card_w: 168.0,
             tracks_view: Arc::new(Vec::new()),
             tracks_playback: Arc::from([]),
             roots: Vec::new(),
@@ -503,6 +513,32 @@ impl RepriseApp {
         let columns = if maximized { 8.0 } else { 5.0 };
         let content = (viewport_width - 232.0 - 48.0).max(MIN * 5.0 + GAP * 4.0);
         ((content - GAP * (columns - 1.0)) / columns).clamp(MIN, MAX)
+    }
+
+    /// 专辑墙每行实际列数：与 flex_wrap 的换行行为一致（卡宽被 MAX 鍳住后
+    /// 宽视口一行可超 8 张），虚拟列表按行走行渲染时必须与实际列数对齐。
+    fn album_columns(viewport_width: f32, maximized: bool) -> usize {
+        const GAP: f32 = 16.0;
+        let card = Self::album_card_width(viewport_width, maximized);
+        let content = (viewport_width - 232.0 - 48.0).max(168.0 * 5.0 + GAP * 4.0);
+        (((content + GAP) / (card + GAP)).floor() as usize).max(1)
+    }
+
+    /// 专辑墙虚拟列表的第 row 行（每行 album_cols 张卡片，经 entity.update 回到视图上下文）。
+    fn render_album_row(&mut self, row: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let cols = self.library.album_cols;
+        let card_width = self.library.album_card_w;
+        let start = row * cols;
+        let end = (start + cols).min(self.library.albums_view.len());
+        let mut row_el = div().flex().gap_4().content_start();
+        if start < end {
+            let cards: Vec<AlbumSummary> = self.library.albums_view[start..end].to_vec();
+            for (offset, album) in cards.into_iter().enumerate() {
+                let index = start + offset;
+                row_el = row_el.child(self.render_album_card(index, album, card_width, cx));
+            }
+        }
+        row_el.into_any_element()
     }
 
     /// 从索引重新加载专辑墙/根目录/统计（不重扫文件）。
@@ -2810,6 +2846,7 @@ impl RepriseApp {
             .unwrap_or_default();
 
         let card_width = Self::album_card_width(viewport_width, maximized);
+        let mut album_list: Option<gpui::AnyElement> = None;
         let content = if track_mode {
             // 单曲视图：内容由 render_track_table 的 uniform_list 自带虚拟滚动，此处不装配专辑墙。
             div().into_any_element()
@@ -2823,11 +2860,28 @@ impl RepriseApp {
                 )
                 .into_any_element()
             } else {
-                let mut grid = div().flex().flex_wrap().gap_4().content_start();
-                for (index, album) in albums.into_iter().enumerate() {
-                    grid = grid.child(self.render_album_card(index, album, card_width, cx));
+                // 专辑墙虚拟化：专辑墙非虚拟列表会把全库专辑卡片都建进 DOM，
+                // 封面加载/重渲染全量放大（卡顿根源）；按列数分行走 gpui::list，
+                // 只渲染可视行，行高由 list 实测。
+                let cols = Self::album_columns(viewport_width, maximized);
+                self.library.albums_view = Arc::from(albums.as_slice());
+                self.library.album_cols = cols;
+                self.library.album_card_w = card_width;
+                let rows = albums.len().div_ceil(cols);
+                if self.library.album_list_state.item_count() != rows {
+                    self.library.album_list_state.reset(rows);
                 }
-                grid.into_any_element()
+                let state = self.library.album_list_state.clone();
+                let entity = cx.entity();
+                let list = gpui::list(state, move |row: usize, _, cx: &mut gpui::App| {
+                    entity.update(cx, |this, cx| this.render_album_row(row, cx))
+                })
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .into_any_element();
+                album_list = Some(list);
+                div().into_any_element()
             }
         } else if albums.is_empty() && tracks.is_empty() {
             let (title, hint) = if self.library.albums.is_empty() {
@@ -2979,6 +3033,18 @@ impl RepriseApp {
                 self.t("lib_track_unit"),
                 fmt_total_duration(self.library.stats.duration_ms)
             ));
+        if let Some(list) = album_list {
+            // 专辑墙虚拟化：列表自带滚动，不经通用滚动容器；统计行固定底部。
+            return page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(stats),
+            );
+        }
         page.child(
             widgets::scroll("library-scroll")
                 .child(div().flex().flex_col().gap_4().child(content).child(stats)),
