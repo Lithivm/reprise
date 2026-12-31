@@ -57,6 +57,8 @@ pub struct LibraryUiState {
     pub cover_failed: HashSet<String>,
     /// 已提交后台加载、尚未回结果的封面路径（防重复提交）。
     pub cover_pending: HashSet<String>,
+    /// 本帧已同步解码的缓存封面数（render 开头重置，见 COVER_SYNC_BUDGET）。
+    pub cover_sync_used: usize,
     /// 在飞解码线程数（限流：专辑墙非虚拟列表，全库专辑一帧内都会请求）。
     pub cover_inflight: usize,
     /// 超出并发上限后排队的封面路径。
@@ -207,6 +209,10 @@ const COVER_MAX_EDGE: u32 = 640;
 /// 同时在飞的封面解码线程上限（专辑墙非虚拟列表，请求量等于全库专辑数）。
 const COVER_MAX_INFLIGHT: usize = 8;
 
+/// 每帧同步解码缓存封面的预算：专辑墙非虚拟化会把全库专辑都建进 DOM，
+/// 首帧若全部同步解码会造成秒级白屏；超出预算转异步（磁盘小图很快回填）。
+const COVER_SYNC_BUDGET: usize = 24;
+
 /// 持久化缩放封面的编码质量（JPEG）。启动后首次加载即命中，不再读原图解码。
 const COVER_SCALED_QUALITY: u8 = 85;
 
@@ -348,6 +354,7 @@ impl LibraryUiState {
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
             cover_pending: HashSet::new(),
+            cover_sync_used: 0,
             cover_inflight: 0,
             cover_queue: std::collections::VecDeque::new(),
             cover_done_tx: None,
@@ -1062,9 +1069,13 @@ impl RepriseApp {
             return Some(image.clone());
         }
         // 磁盘缩放缓存命中：小 JPEG 同步解码仅几毫秒，当帧上屏避免占位符闪烁。
+        // 每帧限额 COVER_SYNC_BUDGET，超出转异步，防止首帧全部同步解码造成白屏。
         let scaled = scaled_cover_path(path);
-        if scaled.is_file() {
+        if scaled.is_file()
+            && self.library.cover_sync_used < COVER_SYNC_BUDGET
+        {
             if let Some(image) = std::fs::read(&scaled).ok().and_then(decode_cover) {
+                self.library.cover_sync_used += 1;
                 self.library
                     .cover_cache
                     .insert(path.to_owned(), image.clone());

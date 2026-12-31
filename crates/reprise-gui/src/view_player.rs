@@ -1335,6 +1335,8 @@ impl RepriseApp {
 
     pub fn update_player(&mut self) -> bool {
         self.drain_cover_prefetch();
+        // 新帧开始：重置本帧同步解码预算（见 COVER_SYNC_BUDGET）。
+        self.library.cover_sync_used = 0;
         if let Some(scan) = &self.player.scanning {
             let result = match scan.try_recv() {
                 Ok(result) => Some(result),
