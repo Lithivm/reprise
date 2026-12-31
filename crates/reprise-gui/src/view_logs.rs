@@ -26,6 +26,72 @@ impl LogFilter {
 }
 
 impl RepriseApp {
+    /// 日志级别筛选菜单覆盖层：单选（选中后关闭），当前筛选项勾选态。
+    pub fn render_log_filter_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.log_filter_menu_open {
+            return None;
+        }
+        let pal = self.pal();
+        let bounds = self.log_filter_menu_bounds?;
+        let current = self.log_filter;
+        let options = [
+            ("log-filter-all", self.t("log_all").to_owned(), LogFilter::All),
+            (
+                "log-filter-debug",
+                "DEBUG".to_owned(),
+                LogFilter::Exact(Level::Debug),
+            ),
+            (
+                "log-filter-info",
+                "INFO".to_owned(),
+                LogFilter::Exact(Level::Info),
+            ),
+            (
+                "log-filter-warn",
+                "WARN".to_owned(),
+                LogFilter::Exact(Level::Warning),
+            ),
+            ("log-filter-error", "ERROR".to_owned(), LogFilter::Errors),
+        ];
+        let entries = options
+            .into_iter()
+            .map(|(id, label, filter)| crate::view_library::MenuEntry {
+                id,
+                icon_name: "funnel",
+                label,
+                danger: false,
+                sep_before: false,
+                checked: current == filter,
+                keep_open: false,
+                on_remove: None,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.log_filter = filter;
+                    cx.notify();
+                }),
+            })
+            .collect();
+        let panel = self.render_menu_panel(entries, pal, cx);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .child(
+                    gpui::anchored()
+                        .attach(bounds, gpui::Anchor::BottomLeft)
+                        .offset(gpui::point(px(0.0), px(4.0)))
+                        .child(widgets::swallow(panel)),
+                ),
+        )
+    }
     pub fn append_logs(&mut self, lines: Vec<LogRecord>) {
         self.logs.extend(lines);
         let excess = self.logs.len().saturating_sub(LOG_RING);
@@ -58,43 +124,58 @@ impl RepriseApp {
             cx,
             |this, _, _| this.logs.clear(),
         );
-        let mut controls = div()
+        // 筛选收为搜索框右侧的纯图标按钮（勾选态用 accent 色），级别菜单展开同目录菜单形态。
+        let filter_icon_color = if self.log_filter == LogFilter::All {
+            pal.muted
+        } else {
+            pal.accent
+        };
+        let filter_bounds =
+            std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+        let filter_capture = filter_bounds.clone();
+        let filter_button = div()
+            .id("log-filter-btn")
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(32.0))
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(pal.card_hover)))
+            .child(crate::icons::icon("funnel", filter_icon_color, 15.0))
+            .child(
+                gpui::canvas(move |bounds, _, _| filter_capture.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            );
+        let filter_bounds_for_open = filter_bounds.clone();
+        let filter_button = widgets::click(
+            widgets::attach_tooltip(filter_button, self.t("log_level"), pal),
+            cx,
+            move |this, window, cx| {
+                // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+                this.log_filter_menu_open = true;
+                this.log_filter_menu_bounds = Some(filter_bounds_for_open.get());
+                this.menu_highlight = 0;
+                this.menu_focus.focus(window, cx);
+                cx.notify();
+            },
+        );
+        let controls = div()
             .flex()
             .flex_wrap()
             .gap_2()
             .items_center()
             .flex_1()
+            .child(div().flex_1())
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("log_level")),
-            );
-        for (index, (name, filter)) in [
-            (self.t("log_all"), LogFilter::All),
-            ("DEBUG", LogFilter::Exact(Level::Debug)),
-            ("INFO", LogFilter::Exact(Level::Info)),
-            ("WARN", LogFilter::Exact(Level::Warning)),
-            ("ERROR", LogFilter::Errors),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            controls = controls.child(widgets::chip(
-                ("log-filter", index),
-                name,
-                self.log_filter == filter,
-                pal,
-                cx,
-                move |this, _, _| this.log_filter = filter,
-            ));
-        }
-        controls = controls.child(
-            div()
-                .w(px(220.0))
-                .flex_shrink_0()
-                .child(self.log_query.clone()),
-        );
+                    .w(px(220.0))
+                    .flex_shrink_0()
+                    .child(self.log_query.clone()),
+            )
+            .child(filter_button);
         let query = self.log_query.read(cx).content();
         let shown = self.visible_logs(&query).count();
         let copy = widgets::chip(

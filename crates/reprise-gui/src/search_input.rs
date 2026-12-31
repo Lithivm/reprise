@@ -735,6 +735,18 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            // gpui 会在按下时自动聚焦 track_focus 的元素，但点击外部不会自动失焦；
+            // 这里补齐标准输入框行为：点击输入框外部即失焦。
+            .on_mouse_down_out({
+                let focus_handle = self.focus_handle.clone();
+                let entity = cx.entity();
+                move |_, window, cx: &mut gpui::App| {
+                    if focus_handle.is_focused(window) {
+                        window.blur(cx);
+                        entity.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            })
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .px(px(pad_x))
             .py(px(pad_y))

@@ -401,24 +401,24 @@ fn meta_cell(
 
 /// gpui-kit menu 规范的菜单项：图标 + 文案，危险项红字置分隔线后；动作统一在
 /// 点击/Enter 后由面板关闭菜单。
-type MenuAction = std::rc::Rc<dyn Fn(&mut RepriseApp, &mut gpui::Window, &mut Context<RepriseApp>)>;
+pub(crate) type MenuAction = std::rc::Rc<dyn Fn(&mut RepriseApp, &mut gpui::Window, &mut Context<RepriseApp>)>;
 
-struct MenuEntry {
-    id: &'static str,
-    icon_name: &'static str,
-    label: String,
-    danger: bool,
-    sep_before: bool,
+pub(crate) struct MenuEntry {
+    pub(crate) id: &'static str,
+    pub(crate) icon_name: &'static str,
+    pub(crate) label: String,
+    pub(crate) danger: bool,
+    pub(crate) sep_before: bool,
     /// 勾选态标记（目录多选下拉用；勾选时行首显示 check）。
-    checked: bool,
+    pub(crate) checked: bool,
     /// 动作执行后不关闭菜单（勾选切换用）。
-    keep_open: bool,
+    pub(crate) keep_open: bool,
     /// 行尾移除按钮的动作（目录移除用；悬停出现）。
-    on_remove: Option<MenuAction>,
-    action: MenuAction,
+    pub(crate) on_remove: Option<MenuAction>,
+    pub(crate) action: MenuAction,
 }
 
-fn menu_item_row(
+pub(crate) fn menu_item_row(
     item: &MenuEntry,
     index: usize,
     highlighted: bool,
@@ -3968,10 +3968,11 @@ impl RepriseApp {
     }
 
     /// 关闭任一弹出菜单并归还焦点。
-    fn close_app_menu(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_app_menu(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.library.album_menu_open = false;
         self.library.track_menu = None;
         self.library.roots_menu_open = false;
+        self.log_filter_menu_open = false;
         if self.modal.is_some() {
             self.modal_focus.focus(window, cx);
         } else {
@@ -3982,7 +3983,7 @@ impl RepriseApp {
 
     /// gpui-kit menu 规范的弹出面板：Up/Down/Home/End 移动键盘高亮，Enter/Space
     /// 激活，Esc/Tab 关闭；悬停与键盘高亮同行；危险项红字置于分隔线之后。
-    fn render_menu_panel(
+    pub(crate) fn render_menu_panel(
         &self,
         items: Vec<MenuEntry>,
         pal: crate::theme::Palette,
