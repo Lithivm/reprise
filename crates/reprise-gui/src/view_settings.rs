@@ -234,9 +234,14 @@ impl RepriseApp {
                     self.settings.downmix_multichannel,
                 )),
             );
-        // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）。
+        // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）；三开关并排一行。
         let mut search_sources = self.settings_group("search_sources_group", "search_sources_hint")
-            .child(div().flex().flex_wrap().gap_2());
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4(),
+            );
         for (which, source) in [
             (5usize, Source::Apple),
             (6, Source::Qobuz),
