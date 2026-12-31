@@ -914,8 +914,43 @@ impl RepriseApp {
                         }
                     }
                     if let Some((index, _)) = best {
+                        // 左键点选 = 选中并启用该段。
+                        this.settings.eq_band_enabled[index] = true;
                         this.eq_selected = index;
                         this.eq_drag = Some(index);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if !this.settings.eq_enabled {
+                        return;
+                    }
+                    let bounds = track.get();
+                    let width = f32::from(bounds.size.width);
+                    let height = f32::from(bounds.size.height);
+                    if width <= 0.0 || height <= 0.0 {
+                        return;
+                    }
+                    let x = f32::from(event.position.x - bounds.origin.x);
+                    let y = f32::from(event.position.y - bounds.origin.y);
+                    let mut best: Option<(usize, f32)> = None;
+                    for (index, band) in bands.iter().enumerate() {
+                        let dx = x - eq_curve_x(band.freq, width);
+                        let dy = y - eq_curve_y(band.gain_db, height);
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist < 20.0 && best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                            best = Some((index, dist));
+                        }
+                    }
+                    if let Some((index, _)) = best {
+                        // 右键点选 = 选中并禁用该段。
+                        this.settings.eq_band_enabled[index] = false;
+                        this.eq_selected = index;
+                        this.apply_settings(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
