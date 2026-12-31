@@ -2996,6 +2996,7 @@ impl RepriseApp {
         let mut row = div()
             .id(("lib-track-row", track_id as u64))
             .flex()
+            .w_full()
             .items_center()
             .gap_3()
             .px(px(8.0))
@@ -3103,7 +3104,7 @@ impl RepriseApp {
             }),
         );
 
-        let mut item = div().flex().flex_col().child(row);
+        let mut item = div().flex().flex_col().w_full().child(row);
         if reveal > 0.0 {
             let panel =
                 self.render_track_expand(&track, track.cover_path.as_deref(), cx);
