@@ -1,6 +1,5 @@
 //! 下载页：跨源搜索、分列结果与下载设置弹窗。
 
-use std::hash::Hash;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -48,7 +47,7 @@ impl RepriseApp {
     pub fn view_download(
         &mut self,
         content_width: f32,
-        window: &mut gpui::Window,
+        _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
@@ -169,14 +168,13 @@ impl RepriseApp {
             ));
         }
         page.child(
-            widgets::scroll("download-scroll").child(self.render_cards(content_width, window, cx)),
+            widgets::scroll("download-scroll").child(self.render_cards(content_width, cx)),
         )
     }
 
     fn render_cards(
         &mut self,
         content_width: f32,
-        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
@@ -251,8 +249,8 @@ impl RepriseApp {
         );
         let column_count = if content_width >= 740.0 { 2 } else { 1 };
         let mut columns: Vec<Vec<Div>> = (0..column_count).map(|_| Vec::new()).collect();
-        for (index, (key, hits)) in groups.into_iter().enumerate() {
-            columns[index % column_count].push(self.result_card(index, key, &hits, window, cx));
+        for (index, (_, hits)) in groups.into_iter().enumerate() {
+            columns[index % column_count].push(self.result_card(index, &hits, cx));
         }
         area.child(
             div()
@@ -295,9 +293,7 @@ impl RepriseApp {
     fn result_card(
         &mut self,
         index: usize,
-        key: GroupKey,
         hits: &[SearchHit],
-        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let pal = self.pal();
@@ -324,19 +320,13 @@ impl RepriseApp {
         } else {
             "kind_track"
         });
-        let expanded = !is_album && !is_artist && self.expanded.as_ref() == Some(&key);
-        // 分组键（含无 Hash 的 SearchKind）经 Debug 字符串哈希成稳定元素 ID：
-        // 箭头与展开面板共用同一进度，动画期间（含收起）面板仍需构建。
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        format!("{key:?}").hash(&mut hasher);
-        let key_hash = std::hash::Hasher::finish(&hasher);
-        let reveal =
-            widgets::reveal_progress(("dl-group-reveal", key_hash), expanded, window, cx);
+        // 单曲组：各下载源直接平铺（不做可展开卡片）；专辑/艺术家组点击头部开弹窗。
+        let is_single = !is_album && !is_artist;
         let providers = PROVIDERS
             .iter()
             .filter(|&&source| hits.iter().any(|hit| hit.source == source))
             .count();
-        let headline = div()
+        let mut headline = div()
             .id(("result", index))
             .flex()
             .items_center()
@@ -344,8 +334,6 @@ impl RepriseApp {
             .px(px(16.0))
             .py(px(12.0))
             .rounded_lg()
-            .cursor_pointer()
-            .hover(move |style| style.bg(rgb(pal.card_hover)))
             .child(cover)
             .child(
                 div()
@@ -385,30 +373,28 @@ impl RepriseApp {
                 pal.card_hover,
                 pal.muted,
                 format!("{providers} {}", self.t("source_count")),
-            ))
-            .child(widgets::reveal_chevron_right(reveal, pal.muted, 14.0));
+            ));
         let header_hits = hits.to_vec();
+        if !is_single {
+            headline = headline
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(pal.card_hover)));
+        }
         let mut card = widgets::panel(pal)
-            .border_color(rgb(if expanded {
-                pal.accent_text
-            } else {
-                pal.border
-            }))
-            .child(widgets::click(headline, cx, move |this, window, cx| {
+            .border_color(rgb(pal.border));
+        if is_single {
+            card = card.child(headline);
+        } else {
+            card = card.child(widgets::click(headline, cx, move |this, window, cx| {
                 if is_artist {
                     this.open_artist_modal(header_hits.clone(), window, cx);
-                } else if is_album {
-                    this.open_album_modal(header_hits.clone(), window, cx);
                 } else {
-                    this.expanded = if this.expanded.as_ref() == Some(&key) {
-                        None
-                    } else {
-                        Some(key.clone())
-                    };
+                    this.open_album_modal(header_hits.clone(), window, cx);
                 }
             }));
-        if reveal > 0.0 {
-            let rows = hits.iter().enumerate().map(|(row_index, hit)| {
+        }
+        // 单曲组：源行直接平铺在卡片内（无折叠）。
+        let rows = hits.iter().enumerate().map(|(row_index, hit)| {
                 let source = hit.source;
                 let row = div()
                     .id(("provider-row", row_index))
@@ -464,9 +450,8 @@ impl RepriseApp {
                     this.modal_focus.focus(window, cx);
                 })
             });
-            card = card.child(widgets::reveal(
-                ("dl-group-reveal-panel", key_hash),
-                reveal,
+        if is_single {
+            card = card.child(
                 div()
                     .flex()
                     .flex_col()
@@ -474,7 +459,7 @@ impl RepriseApp {
                     .px(px(16.0))
                     .pb(px(12.0))
                     .children(rows),
-            ));
+            );
         }
         card
     }

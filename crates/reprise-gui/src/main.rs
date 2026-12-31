@@ -422,8 +422,6 @@ pub struct RepriseApp {
     /// 每次搜索自增；只接收与当前代号一致的结果（防慢响应覆盖新搜索）。
     pub search_gen: u64,
     pub results: Vec<SourceResult>,
-    /// 展开的结果卡片（分组键）。
-    pub expanded: Option<view_download::GroupKey>,
     pub queue: Vec<QueueItem>,
     pub events_rx: Receiver<UiEvent>,
     pub events_tx: Sender<UiEvent>,
@@ -527,7 +525,6 @@ impl RepriseApp {
             searching: false,
             search_gen: 0,
             results: Vec::new(),
-            expanded: None,
             queue: Vec::new(),
             events_rx: rx,
             events_tx: tx,
@@ -751,7 +748,6 @@ impl RepriseApp {
         self.search_gen += 1;
         let generation = self.search_gen;
         self.results.clear();
-        self.expanded = None;
 
         let mut sources = Vec::new();
         if self.sources[0] {
