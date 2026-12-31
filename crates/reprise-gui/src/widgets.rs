@@ -898,17 +898,11 @@ pub fn chip(
         .border_color(rgb(pal.control_border()))
         .text_sm()
         .cursor_pointer()
-        .bg(rgb(if active { pal.accent_soft } else { pal.card }))
+        .bg(rgb(if active { pal.card_hover } else { pal.card }))
         .text_color(rgb(if active { pal.fg } else { pal.muted }))
-        .when(active, |el| el.child(icon("check", pal.accent_text, 12.0)))
+        .when(active, |el| el.child(icon("check", pal.fg, 12.0)))
         .child(label.into())
-        .hover(move |s| {
-            s.bg(rgb(if active {
-                pal.accent_soft
-            } else {
-                pal.card_hover
-            }))
-        });
+        .hover(move |s| s.bg(rgb(pal.card_hover)));
     click(el, cx, handler)
 }
 

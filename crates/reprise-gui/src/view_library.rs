@@ -2308,17 +2308,12 @@ impl RepriseApp {
                     .py(px(6.0))
                     .rounded_md()
                     .text_sm()
-                    .bg(rgb(if selected { pal.accent_soft } else { pal.card }))
+                    // 选中态统一中性灰白（gpui kit 风格）：比 hover 稍亮的中性底 + 中性描边，不用 accent 蓝。
+                    .bg(rgb(if selected { pal.card_hover } else { pal.card }))
                     .when(selected, |el| {
-                        el.border_1().border_color(rgb(pal.accent_text))
+                        el.border_1().border_color(rgb(pal.control_border()))
                     })
-                    .hover(move |s| {
-                        s.bg(rgb(if selected {
-                            pal.accent_soft
-                        } else {
-                            pal.card_hover
-                        }))
-                    })
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
                     .child(widgets::click(selectable, cx, move |this, _, cx| {
                         if let Some(modal) = this.library.mb_modal.as_mut() {
                             if modal.selected[track_index] == Some(candidate_index) {
@@ -3422,7 +3417,7 @@ impl RepriseApp {
             .border_color(rgb(pal.border))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(pal.card_hover)))
-            .when(batch_selecting && selected, |el| el.bg(rgb(pal.accent_soft)))
+            .when(batch_selecting && selected, |el| el.bg(rgb(pal.card)))
             .when_some(check, |el, check| el.child(check))
             .child(
                 div()
