@@ -283,7 +283,8 @@ pub fn page() -> Div {
         .min_h_0()
         .gap(px(metrics::LG))
         .p(px(metrics::XXL))
-        .when(cfg!(windows), |el| el.pt(px(metrics::XS)))
+        // Windows 无边框自绘标题栏，顶部额外留白统一为 MD（与资料库页目检基准一致）。
+        .when(cfg!(windows), |el| el.pt(px(metrics::MD)))
 }
 
 pub fn panel(pal: Palette) -> Div {

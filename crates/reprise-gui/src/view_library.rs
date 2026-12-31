@@ -2559,7 +2559,7 @@ impl RepriseApp {
                 return self.render_album_detail(&detail, viewport_height, window, cx);
             }
         }
-        let mut page = widgets::page().pt(px(metrics::MD));
+        let mut page = widgets::page();
 
         // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
