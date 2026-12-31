@@ -55,10 +55,10 @@ pub struct LibraryUiState {
     pub picking_root: bool,
     pub cover_cache: HashMap<String, Arc<RenderImage>>,
     pub cover_failed: HashSet<String>,
-    /// 已提交后台 worker、尚未回结果的封面路径（防重复提交）。
+    /// 已提交后台加载、尚未回结果的封面路径（防重复提交）。
     pub cover_pending: HashSet<String>,
-    /// 后台封面 worker 的任务入口（懒创建，常驻线程）。
-    pub cover_tx: Option<std::sync::mpsc::Sender<String>>,
+    /// 后台封面加载的结果发送端（与 cover_rx 配对，每张封面一个并行线程）。
+    pub cover_done_tx: Option<std::sync::mpsc::Sender<(String, Option<Arc<RenderImage>>)>>,
     /// 后台封面 worker 的结果流（读盘+解码+缩放均在后台线程）。
     pub cover_rx: Option<std::sync::mpsc::Receiver<(String, Option<Arc<RenderImage>>)>>,
     pub expanded_track: Option<i64>,
@@ -286,7 +286,7 @@ impl LibraryUiState {
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
             cover_pending: HashSet::new(),
-            cover_tx: None,
+            cover_done_tx: None,
             cover_rx: None,
             expanded_track: None,
             album_menu_open: false,
@@ -601,8 +601,8 @@ impl RepriseApp {
         }
     }
 
-    /// 提交封面后台加载（读盘+解码+缩放全在 worker 线程）：
-    /// 主线程同步解码几十张封面会整帧卡死，因此未命中一律异步。
+    /// 提交封面后台加载（每张封面一个并行线程：读盘+解码+缩放）：
+    /// 单线程串行每张约 1s，几十张要 1 分钟；主线程同步解码又会整帧卡死。
     fn cover_request(&mut self, path: String) {
         if self.library.cover_pending.contains(&path)
             || self.library.cover_failed.contains(&path)
@@ -611,25 +611,19 @@ impl RepriseApp {
             return;
         }
         self.library.cover_pending.insert(path.clone());
-        let tx = match &self.library.cover_tx {
-            Some(tx) => tx.clone(),
+        let done_tx = match &self.library.cover_done_tx {
+            Some(done_tx) => done_tx.clone(),
             None => {
-                let (path_tx, path_rx) = std::sync::mpsc::channel::<String>();
                 let (done_tx, done_rx) = std::sync::mpsc::channel();
-                self.library.cover_tx = Some(path_tx.clone());
+                self.library.cover_done_tx = Some(done_tx.clone());
                 self.library.cover_rx = Some(done_rx);
-                std::thread::spawn(move || {
-                    for path in path_rx.iter() {
-                        let image = std::fs::read(&path).ok().and_then(decode_cover);
-                        if done_tx.send((path, image)).is_err() {
-                            break;
-                        }
-                    }
-                });
-                path_tx
+                done_tx
             }
         };
-        let _ = tx.send(path);
+        std::thread::spawn(move || {
+            let image = std::fs::read(&path).ok().and_then(decode_cover);
+            let _ = done_tx.send((path, image));
+        });
     }
 
     /// 每帧吸收 worker 结果并并入缓存；结果处理完不再请求动画帧。
