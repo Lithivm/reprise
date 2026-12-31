@@ -3,7 +3,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
         Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
@@ -68,6 +68,12 @@ struct Status {
     replaygain_prevent_clipping: AtomicBool,
     downmix: AtomicBool,
     gain_db_bits: AtomicU64,
+    /// 无缝衔接开关（SP-ENG-08）：关闭或 fade>0 时轨间走重协商路径。
+    gapless: AtomicBool,
+    /// 淡入淡出时长（毫秒，0=禁用）：每轨轨头淡入 + 轨尾淡出。
+    fade_ms: AtomicU32,
+    /// 本流是否实际应用了包络（decode 线程写入，render 同步到 OutputPath）。
+    fade_active: AtomicBool,
     ring_filled: AtomicU64,
     ring_capacity: AtomicU64,
     ring_target: AtomicU64,
@@ -113,6 +119,14 @@ impl Status {
 
     fn set_downmix(&self, enabled: bool) {
         self.downmix.store(enabled, Ordering::Relaxed);
+    }
+
+    fn set_gapless(&self, enabled: bool) {
+        self.gapless.store(enabled, Ordering::Relaxed);
+    }
+
+    fn set_fade_ms(&self, ms: u32) {
+        self.fade_ms.store(ms, Ordering::Relaxed);
     }
 
     fn set_gain_db(&self, gain_db: Option<f64>) {
@@ -192,6 +206,8 @@ impl Playback {
             ReplayGainSettings::default(),
             crate::player::DsdMode::default(),
             true,
+            true,
+            0,
         )
     }
 
@@ -206,6 +222,8 @@ impl Playback {
         replaygain: ReplayGainSettings,
         dsd_mode: crate::player::DsdMode,
         downmix: bool,
+        gapless: bool,
+        fade_ms: u32,
     ) -> io::Result<Self> {
         let status = Arc::new(Status::default());
         status.details.lock().unwrap().track_index = index;
@@ -216,6 +234,8 @@ impl Playback {
             .store(volume.min(100), Ordering::Relaxed);
         status.set_replaygain(replaygain);
         status.set_downmix(downmix);
+        status.set_gapless(gapless);
+        status.set_fade_ms(fade_ms);
         let worker_status = Arc::clone(&status);
         let thread = thread::Builder::new()
             .name("wasapi-render".into())
@@ -311,6 +331,14 @@ impl Playback {
 
     pub fn set_downmix(&self, enabled: bool) {
         self.status.set_downmix(enabled);
+    }
+
+    pub fn set_gapless(&self, enabled: bool) {
+        self.status.set_gapless(enabled);
+    }
+
+    pub fn set_fade_ms(&self, ms: u32) {
+        self.status.set_fade_ms(ms);
     }
 
     pub fn shutdown(&self, timeout: Duration) -> bool {
@@ -479,6 +507,11 @@ fn decode_queue(
         let Some(next_index) = order.next(index, queue.len()) else {
             return Ok(());
         };
+        // fade 启用或 gapless 关闭：不无缝衔接（SP-EXT-01 与 gapless 互斥），
+        // 结束当前流走上层重协商路径，轨头/轨尾包络自然遮掩切换。
+        if !status.gapless.load(Ordering::Relaxed) || status.fade_ms.load(Ordering::Relaxed) > 0 {
+            return Ok(());
+        }
         index = next_index;
         let Ok(next) = TrackDecoder::open_with_mode(&queue[index].path, dsd_mode) else {
             return Ok(());
@@ -530,6 +563,34 @@ fn decode_frames(
     let source = decoder.source_format();
     let channels = source.signal.channels.count();
     let cancel = &status.cancel;
+    // 淡入淡出包络（仅 PCM；DoP/DSD 位流直通不应用）：轨头淡入 + 轨尾淡出。
+    let fade_ms = status.fade_ms.load(Ordering::Relaxed);
+    let fade_frames = if fade_ms > 0 {
+        ((u64::from(fade_ms)) * u64::from(source.signal.rate) / 1000).max(1)
+    } else {
+        0
+    };
+    let track_total = decoder.frame_count();
+    // 计算轨内第 `pos` 帧的包络增益（0..1]，并标注本流已应用。
+    let envelope = |pos: u64| -> f64 {
+        if fade_frames == 0 {
+            return 1.0;
+        }
+        let mut e = 1.0;
+        if pos < fade_frames {
+            e = pos as f64 / fade_frames as f64;
+        }
+        if let Some(total) = track_total {
+            let remain = total.saturating_sub(pos);
+            if remain < fade_frames {
+                e = e.min(remain as f64 / fade_frames as f64);
+            }
+        }
+        if e < 1.0 {
+            status.fade_active.store(true, Ordering::Relaxed);
+        }
+        e
+    };
     let mut count = 0;
     while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         if status.seek.0.lock().unwrap().phase != 0 {
@@ -573,7 +634,11 @@ fn decode_frames(
                         unreachable!()
                     };
                     for samples in samples.chunks_exact(channels) {
-                        let frame = pack_integer_scaled(samples, valid_bits, factor);
+                        let frame = pack_integer_scaled(
+                            samples,
+                            valid_bits,
+                            factor * envelope(start_frame + count),
+                        );
                         if !push_frame(producer, frame, status, stop) {
                             return Ok(count);
                         }
@@ -584,12 +649,13 @@ fn decode_frames(
             Samples::Float(samples) => {
                 let factor = factor as f32;
                 for samples in samples.chunks_exact(channels) {
+                    let frame_factor = (factor * envelope(start_frame + count) as f32).clamp(0.0, 1.0);
                     let mut frame = [0; 32];
                     for (sample, bytes) in samples.iter().zip(frame.chunks_exact_mut(4)) {
-                        let scaled = if factor == 1.0 {
+                        let scaled = if frame_factor == 1.0 {
                             *sample
                         } else {
-                            (*sample * factor).clamp(-1.0, 1.0)
+                            (*sample * frame_factor).clamp(-1.0, 1.0)
                         };
                         bytes.copy_from_slice(&scaled.to_le_bytes());
                     }
@@ -849,10 +915,15 @@ fn render(
         }
         let volume = status.volume.load(Ordering::Relaxed);
         let rg_applied = !bitstream && status.gain_db().is_some();
-        if stream.path().replaygain_applied != rg_applied {
+        let fade_applied = !bitstream && status.fade_active.load(Ordering::Relaxed);
+        if stream.path().replaygain_applied != rg_applied
+            || stream.path().fade_applied != fade_applied
+        {
             stream.path_mut().replaygain_applied = rg_applied;
+            stream.path_mut().fade_applied = fade_applied;
             if let Some(output) = status.details.lock().unwrap().output.as_mut() {
                 output.replaygain_applied = rg_applied;
+                output.fade_applied = fade_applied;
             }
         }
         if !bitstream && volume != 100 {
@@ -1078,6 +1149,8 @@ mod tests {
         ];
         let (producer, mut consumer) = RingBuffer::new(112);
         let status = Status::default();
+        status.set_gapless(true);
+        status.set_fade_ms(0);
         let stop = AtomicBool::new(false);
         let decoder = TrackDecoder::open(&path).unwrap();
         decode_queue(
@@ -1098,6 +1171,59 @@ mod tests {
         }
         assert!(consumer.is_empty());
         assert_eq!(status.boundaries.lock().unwrap()[0].stream_frame, 56);
+    }
+
+    #[test]
+    fn fade_envelope_attenuates_track_head_and_marks_status() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player/alac32.caf");
+        let queue = [
+            QueueTrack {
+                path: path.clone(),
+                title: "第一曲".into(),
+            },
+            QueueTrack {
+                path: path.clone(),
+                title: "淡入淡出".into(),
+            },
+        ];
+        let (producer, mut consumer) = RingBuffer::new(112);
+        let status = Status::default();
+        status.set_gapless(true);
+        status.set_fade_ms(1); // 32kHz → 32 帧包络
+        let stop = AtomicBool::new(false);
+        let decoder = TrackDecoder::open(&path).unwrap();
+        decode_queue(
+            decoder,
+            &queue,
+            0,
+            0,
+            producer,
+            &QueueOrder::default(),
+            &status,
+            &stop,
+            crate::player::DsdMode::default(),
+        )
+        .unwrap();
+        // fade>0 时与 gapless 互斥：只推第一轨 56 帧，第二轨走上层重协商路径。
+        let expected = [i32::MIN, -257, -1, 0, 1, 257, i32::MAX].repeat(8);
+        for (i, sample) in expected.iter().enumerate() {
+            let frame = consumer.pop().unwrap();
+            if i == 0 {
+                let value = i64::from(i32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]));
+                assert_eq!(value, 0, "首帧包络增益应为 0");
+            } else {
+                // 56 帧短轨整体落在 32 帧淡入/淡出包络内：只断言幅度不超过源值。
+                let value = i64::from(i32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]));
+                let source = i64::from(*sample);
+                assert!(
+                    value.abs() <= source.abs(),
+                    "帧 {i} 应处于包络内：{value} vs {source}"
+                );
+            }
+        }
+        assert!(consumer.is_empty());
+        assert!(status.fade_active.load(Ordering::Relaxed));
     }
 
     #[test]

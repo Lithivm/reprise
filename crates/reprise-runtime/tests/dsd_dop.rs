@@ -89,6 +89,7 @@ fn dop_output_path_is_bit_perfect_and_ignores_volume() {
         bound_channels: None,
         device_channels: None,
         replaygain_applied: false,
+        fade_applied: false,
         fallback: None,
     };
     assert!(path.bit_perfect(100));

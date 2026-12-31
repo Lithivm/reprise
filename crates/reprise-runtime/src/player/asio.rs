@@ -918,6 +918,7 @@ impl AsioStream {
             bound_channels: Some((0, channels as u16)),
             device_channels: Some(outputs as u16),
             replaygain_applied: false,
+            fade_applied: false,
             fallback: None,
         };
 

@@ -52,12 +52,14 @@ pub struct OutputPath {
     pub device_channels: Option<u16>,
     /// 本曲目当前是否实际施加了 ReplayGain 增益（位流恒为 false）。
     pub replaygain_applied: bool,
+    /// 本曲目当前是否实际施加了淡入淡出包络（非 bit-perfect，SP-SIG-03）。
+    pub fade_applied: bool,
     pub fallback: Option<OutputError>,
 }
 
 impl OutputPath {
     pub fn bit_perfect(&self, volume: u8) -> bool {
-        if self.downmixed || self.replaygain_applied {
+        if self.downmixed || self.replaygain_applied || self.fade_applied {
             return false;
         }
         if self.source.dop {
@@ -85,6 +87,9 @@ impl OutputPath {
         }
         if self.replaygain_applied && !bitstream {
             reasons.push(OutputReason::ReplayGainApplied);
+        }
+        if self.fade_applied && !bitstream {
+            reasons.push(OutputReason::FadeApplied);
         }
         let source_float = matches!(self.source.samples, SampleKind::Float { .. });
         let source_bits = match self.source.samples {
@@ -137,6 +142,7 @@ pub enum OutputReason {
     BitDepthConverted,
     ChannelMapped,
     ReplayGainApplied,
+    FadeApplied,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,6 +547,7 @@ impl WasapiStream {
             bound_channels: None,
             device_channels: None,
             replaygain_applied: false,
+            fade_applied: false,
             fallback,
         };
         Ok(Self {
@@ -820,6 +827,7 @@ mod tests {
             bound_channels: None,
             device_channels: None,
             replaygain_applied: false,
+            fade_applied: false,
             fallback: None,
         };
         assert!(path.bit_perfect(100));
@@ -854,6 +862,7 @@ mod tests {
             bound_channels: Some((0, 2)),
             device_channels: Some(2),
             replaygain_applied: false,
+            fade_applied: false,
             fallback: None,
         };
         assert!(path.bit_perfect(100));

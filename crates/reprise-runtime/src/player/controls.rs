@@ -89,6 +89,10 @@ pub struct Player {
     dsd_mode: DsdMode,
     /// 多声道源在设备不支持时按 ATSC Lo/Ro 自动下混（默认开）。
     downmix: bool,
+    /// 无缝衔接开关（SP-ENG-08）；fade>0 时引擎强制走重协商路径（与 fade 互斥）。
+    gapless: bool,
+    /// 淡入淡出时长毫秒（0=禁用）。
+    fade_ms: u32,
 }
 
 impl Default for Player {
@@ -108,6 +112,8 @@ impl Default for Player {
             replaygain: ReplayGainSettings::default(),
             dsd_mode: DsdMode::default(),
             downmix: true,
+            gapless: true,
+            fade_ms: 0,
         }
     }
 }
@@ -398,6 +404,21 @@ impl Player {
         }
     }
 
+    /// 无缝衔接开关；fade>0 时引擎强制不无缝衔接（与淡入淡出互斥）。
+    pub fn set_gapless(&mut self, enabled: bool) {
+        self.gapless = enabled;
+        if let Some(worker) = &self.worker {
+            worker.set_gapless(enabled);
+        }
+    }
+
+    pub fn set_fade_ms(&mut self, ms: u32) {
+        self.fade_ms = ms;
+        if let Some(worker) = &self.worker {
+            worker.set_fade_ms(ms);
+        }
+    }
+
     pub fn update(&mut self, endpoint: &str, shared: bool, volume: u8) {
         self.update_output(endpoint, shared.into(), volume);
     }
@@ -454,6 +475,8 @@ impl Player {
                 self.replaygain,
                 self.dsd_mode,
                 self.downmix,
+                self.gapless,
+                self.fade_ms,
             ) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
