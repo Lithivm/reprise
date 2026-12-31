@@ -675,7 +675,9 @@ impl RepriseApp {
             .collect();
         let measure = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let track = measure.clone();
+        let track_r = measure.clone();
         let paint_bands = bands.clone();
+        let hit_bands = bands.clone();
         let grid_color = pal.border;
         let zero_color = pal.muted;
         let curve_color = pal.fg;
@@ -929,7 +931,7 @@ impl RepriseApp {
                     if !this.settings.eq_enabled {
                         return;
                     }
-                    let bounds = track.get();
+                    let bounds = track_r.get();
                     let width = f32::from(bounds.size.width);
                     let height = f32::from(bounds.size.height);
                     if width <= 0.0 || height <= 0.0 {
@@ -938,7 +940,7 @@ impl RepriseApp {
                     let x = f32::from(event.position.x - bounds.origin.x);
                     let y = f32::from(event.position.y - bounds.origin.y);
                     let mut best: Option<(usize, f32)> = None;
-                    for (index, band) in bands.iter().enumerate() {
+                    for (index, band) in hit_bands.iter().enumerate() {
                         let dx = x - eq_curve_x(band.freq, width);
                         let dy = y - eq_curve_y(band.gain_db, height);
                         let dist = (dx * dx + dy * dy).sqrt();
