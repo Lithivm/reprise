@@ -105,11 +105,12 @@ impl RepriseApp {
 
         // 无卡片：每源一个平铺区段，左右两栏——左栏固定宽放品牌与状态徽标，
         // 右栏弹性放状态行/表单/测试连接（垂直居中，即“标题与账号密码同行”）。
+        // 左栏文字水平居中（logo 行/说明/徽标）。
         let left = div()
             .id(("account-provider", idx))
             .flex()
             .flex_col()
-            .items_start()
+            .items_center()
             .justify_center()
             .gap_3()
             .w(px(280.0))
@@ -130,6 +131,7 @@ impl RepriseApp {
             .child(
                 div()
                     .text_sm()
+                    .text_center()
                     .text_color(rgb(pal.muted))
                     .whitespace_normal()
                     .child(self.t(account_note)),
@@ -232,20 +234,10 @@ impl RepriseApp {
         right = right
             .child(form)
             .child(
+                // 测试连接：不再单独占一行，只留一个小按钮右对齐。
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(rgb(pal.border))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t("test_conn")),
-                    )
+                    .justify_end()
                     .child(test),
             );
         // 左右两栏垂直居中。
