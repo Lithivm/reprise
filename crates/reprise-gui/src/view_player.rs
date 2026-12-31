@@ -1158,20 +1158,10 @@ impl RepriseApp {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(12.0 * ui))
-                .child(crate::icons::icon(
-                    "musical-note",
-                    0xffffff44,
-                    40.0 * ui,
-                ))
-                .child(
-                    div()
-                        .text_color(rgba(0xffffff88))
-                        .child(self.t("player_lyrics_none")),
-                )
+                .text_color(rgba(0xffffff66))
+                .child(self.t("player_lyrics_none"))
         };
         let side_content = if self.player.queue_open {
             self.view_playback_queue(cx)
