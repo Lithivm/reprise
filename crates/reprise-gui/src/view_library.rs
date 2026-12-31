@@ -2669,6 +2669,8 @@ impl RepriseApp {
             None => "default",
             Some(TrackSort::TitleAsc) => "title_asc",
             Some(TrackSort::TitleDesc) => "title_desc",
+            Some(TrackSort::AlbumAsc) => "album_asc",
+            Some(TrackSort::AlbumDesc) => "album_desc",
         }
         .into();
         if let Err(error) = self
@@ -2797,23 +2799,38 @@ impl RepriseApp {
             None
         };
 
-        // DataTable 排序指示器：当前排序列标旁 12px 方向箭头（未排序不显示）。
-        let sort_arrow = match self.library.track_sort {
-            Some(TrackSort::TitleAsc) => Some("bars-arrow-up"),
-            Some(TrackSort::TitleDesc) => Some("bars-arrow-down"),
-            None => None,
+        // DataTable 排序指示器：排序列标旁 12px 箭头（未排序不显示；简约纯箭头）。
+        let (title_arrow, album_arrow) = match self.library.track_sort {
+            Some(TrackSort::TitleAsc) => (Some("arrow-up"), None),
+            Some(TrackSort::TitleDesc) => (Some("arrow-down"), None),
+            Some(TrackSort::AlbumAsc) => (None, Some("arrow-up")),
+            Some(TrackSort::AlbumDesc) => (None, Some("arrow-down")),
+            None => (None, None),
         };
-        let title_head = div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .text_xs()
-            .text_color(rgb(pal.fg))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .child(self.t("lib_meta_title"))
-            .when_some(sort_arrow, |el, name| {
-                el.child(crate::icons::icon(name, pal.accent, 12.0))
-            });
+        let sort_head = |label: &'static str,
+                         width: Option<f32>,
+                         arrow: Option<&'static str>|
+         -> gpui::Div {
+            let mut cell = div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .text_xs()
+                .text_color(rgb(pal.fg))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(label)
+                .when_some(arrow, |el, name| {
+                    el.child(crate::icons::icon(name, pal.accent, 12.0))
+                });
+            if let Some(width) = width {
+                cell = cell.w(px(width)).flex_shrink_0();
+            } else {
+                cell = cell.flex_1().min_w_0();
+            }
+            cell
+        };
+        let title_head = sort_head(self.t("lib_meta_title"), None, title_arrow);
+        let album_head = sort_head(self.t("lib_meta_album"), Some(200.0), album_arrow);
         let header = |label: &'static str, width: Option<f32>, sort_key: bool| -> gpui::Div {
             let mut cell = div()
                 .text_xs()
@@ -2845,40 +2862,56 @@ impl RepriseApp {
                 let next = match this.library.track_sort {
                     None => Some(TrackSort::TitleDesc),
                     Some(TrackSort::TitleDesc) => Some(TrackSort::TitleAsc),
-                    Some(TrackSort::TitleAsc) => None,
+                    _ => None,
                 };
                 this.set_track_sort(next, cx);
             }))
             .child(header(self.t("lib_meta_artist"), Some(160.0), false))
-            .child(header(self.t("lib_meta_album"), Some(200.0), false))
+            .child(widgets::click(album_head, cx, |this, _, cx| {
+                // 同 DataTable 排序规范：未排序 → 降序 → 升序 → 取消，按专辑列独立循环。
+                let next = match this.library.track_sort {
+                    None => Some(TrackSort::AlbumDesc),
+                    Some(TrackSort::AlbumDesc) => Some(TrackSort::AlbumAsc),
+                    _ => None,
+                };
+                this.set_track_sort(next, cx);
+            }))
             .child(header(self.t("lib_meta_format"), Some(56.0), false))
             .child(header(self.t("lib_meta_duration"), Some(56.0), false))
             .child(
                 div()
-                    .w(px(28.0))
+                    .w(px(24.0))
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .child(widgets::icon_button(
-                        ("lib-track-batch-toggle", 0u32),
-                        if self.library.batch_selecting {
+                    .child({
+                        let icon_name = if self.library.batch_selecting {
                             "x-mark"
                         } else {
                             "pencil-square"
-                        },
-                        self.t("lib_batch_edit"),
-                        pal,
-                        false,
-                        false,
-                        cx,
-                        |this, _, cx| {
-                            this.library.batch_selecting = !this.library.batch_selecting;
-                            if !this.library.batch_selecting {
-                                this.library.selected_tracks.clear();
-                            }
-                            cx.notify();
-                        },
-                    )),
+                        };
+                        let btn = div()
+                            .id(("lib-track-batch-toggle", 0u32))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(pal.card_hover)))
+                            .child(crate::icons::icon(icon_name, pal.muted, 14.0));
+                        widgets::click(
+                            widgets::attach_tooltip(btn, self.t("lib_batch_edit"), pal),
+                            cx,
+                            |this, _, cx| {
+                                this.library.batch_selecting = !this.library.batch_selecting;
+                                if !this.library.batch_selecting {
+                                    this.library.selected_tracks.clear();
+                                }
+                                cx.notify();
+                            },
+                        )
+                    }),
             );
 
         let state = self.library.track_list_state.clone();

@@ -24,11 +24,13 @@ pub enum AlbumSort {
     TitleDesc,
 }
 
-/// 单曲视图排序（与 AlbumSort 同构；持久化独立于专辑）。
+/// 单曲视图排序（持久化独立于专辑）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackSort {
     TitleAsc,
     TitleDesc,
+    AlbumAsc,
+    AlbumDesc,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,21 +318,36 @@ pub fn list_tracks(db: &LibraryDb, sort: TrackSort, query: Option<&str>) -> Resu
         }
     }
     rows.sort_by(|a, b| {
-        let ord = (
-            a.title.to_lowercase(),
-            a.artist.to_lowercase(),
-            a.album.to_lowercase(),
-            a.id,
-        )
-            .cmp(&(
-                b.title.to_lowercase(),
-                b.artist.to_lowercase(),
-                b.album.to_lowercase(),
-                b.id,
-            ));
+        let ord = match sort {
+            TrackSort::TitleAsc | TrackSort::TitleDesc => (
+                a.title.to_lowercase(),
+                a.artist.to_lowercase(),
+                a.album.to_lowercase(),
+                a.id,
+            )
+                .cmp(&(
+                    b.title.to_lowercase(),
+                    b.artist.to_lowercase(),
+                    b.album.to_lowercase(),
+                    b.id,
+                )),
+            // 专辑序：专辑名分组，组内按曲目号，无号则按标题。
+            TrackSort::AlbumAsc | TrackSort::AlbumDesc => (
+                a.album.to_lowercase(),
+                a.track_no.unwrap_or(0),
+                a.title.to_lowercase(),
+                a.id,
+            )
+                .cmp(&(
+                    b.album.to_lowercase(),
+                    b.track_no.unwrap_or(0),
+                    b.title.to_lowercase(),
+                    b.id,
+                )),
+        };
         match sort {
-            TrackSort::TitleAsc => ord,
-            TrackSort::TitleDesc => ord.reverse(),
+            TrackSort::TitleAsc | TrackSort::AlbumAsc => ord,
+            TrackSort::TitleDesc | TrackSort::AlbumDesc => ord.reverse(),
         }
     });
     Ok(rows)
@@ -504,6 +521,17 @@ mod tests {
         let desc = list_tracks(&db, TrackSort::TitleDesc, None).unwrap();
         let titles: Vec<&str> = desc.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["c", "b", "a"]);
+
+        // 专辑序：专辑名分组，同专辑内按曲目号。
+        let album_asc = list_tracks(&db, TrackSort::AlbumAsc, None).unwrap();
+        let album_titles: Vec<(&str, &str)> = album_asc
+            .iter()
+            .map(|t| (t.album.as_str(), t.title.as_str()))
+            .collect();
+        assert!(album_titles.windows(2).all(|w| w[0].0 <= w[1].0));
+        let album_desc = list_tracks(&db, TrackSort::AlbumDesc, None).unwrap();
+        let albums: Vec<&str> = album_desc.iter().map(|t| t.album.as_str()).collect();
+        assert!(albums.windows(2).all(|w| w[0] >= w[1]));
 
         // 子串过滤：标题/艺人/专辑均命中。
         assert_eq!(list_tracks(&db, TrackSort::TitleAsc, Some("b")).unwrap().len(), 2);

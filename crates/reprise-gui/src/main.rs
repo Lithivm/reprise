@@ -578,6 +578,8 @@ impl RepriseApp {
         // 单曲视图排序恢复自持久化设置（default/旧版 title_asc 均为默认顺序态）。
         app.library.track_sort = match app.settings.track_sort.as_str() {
             "title_desc" => Some(reprise_runtime::library::TrackSort::TitleDesc),
+            "album_asc" => Some(reprise_runtime::library::TrackSort::AlbumAsc),
+            "album_desc" => Some(reprise_runtime::library::TrackSort::AlbumDesc),
             _ => None,
         };
         app.restore_playback_mode();
