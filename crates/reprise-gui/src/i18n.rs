@@ -551,7 +551,7 @@ fn en(key: &str) -> &'static str {
         "player_channels_mapped" => "Channel mapping",
         "tab_library" => "Library",
         "tab_download" => "Download",
-        "tab_download_search" => "Search & Download",
+        "tab_download_search" => "Search",
         "tab_download_tasks" => "Tasks",
         "tab_download_sources" => "Sources",
         "tab_logs" => "Logs",
