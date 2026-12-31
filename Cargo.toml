@@ -30,3 +30,7 @@ debug = 1
 
 [profile.dev.package."*"]
 debug = 0
+# 依赖（image 解码/缩放、symphonia 解码、gpui 等）优化到 o1：
+# 封面解码在无优化下比 release 慢 20–50 倍，专辑墙批量加载会卡到分钟级。
+# 本 crate 保持无优化以便断点/迭代。
+opt-level = 1
