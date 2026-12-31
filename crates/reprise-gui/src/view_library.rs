@@ -55,7 +55,11 @@ pub struct LibraryUiState {
     pub picking_root: bool,
     pub cover_cache: HashMap<String, Arc<RenderImage>>,
     pub cover_failed: HashSet<String>,
-    /// 封面预载线程结果（library_reload 时取排序头部 N 个，后台读盘）。
+    /// 已提交后台 worker、尚未回结果的封面路径（防重复提交）。
+    pub cover_pending: HashSet<String>,
+    /// 后台封面 worker 的任务入口（懒创建，常驻线程）。
+    pub cover_tx: Option<std::sync::mpsc::Sender<String>>,
+    /// 后台封面 worker 的结果流（读盘+解码+缩放均在后台线程）。
     pub cover_rx: Option<std::sync::mpsc::Receiver<(String, Option<Arc<RenderImage>>)>>,
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
@@ -281,6 +285,8 @@ impl LibraryUiState {
             picking_root: false,
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
+            cover_pending: HashSet::new(),
+            cover_tx: None,
             cover_rx: None,
             expanded_track: None,
             album_menu_open: false,
@@ -578,7 +584,7 @@ impl RepriseApp {
         self.prefetch_covers();
     }
 
-    /// 后台预载排序头部 N 个封面：首帧渲染不现场读盘，结果经 cover_rx 逐帧并入缓存。
+    /// 预载排序头部 N 个封面（走后台 worker，主线程不做任何读盘/解码）。
     fn prefetch_covers(&mut self) {
         const COVER_PREFETCH: usize = 64;
         let mut seen = HashSet::new();
@@ -587,29 +593,46 @@ impl RepriseApp {
             .tracks
             .iter()
             .filter_map(|track| track.cover_path.clone())
-            .filter(|path| {
-                !self.library.cover_cache.contains_key(path)
-                    && !self.library.cover_failed.contains(path)
-                    && seen.insert(path.clone())
-            })
+            .filter(|path| seen.insert(path.clone()))
             .take(COVER_PREFETCH)
             .collect();
-        if paths.is_empty() {
-            return;
+        for path in paths {
+            self.cover_request(path);
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.library.cover_rx = Some(rx);
-        std::thread::spawn(move || {
-            for path in paths {
-                let image = std::fs::read(&path).ok().and_then(decode_cover);
-                if tx.send((path, image)).is_err() {
-                    break;
-                }
-            }
-        });
     }
 
-    /// 每帧吸收预载结果；线程发完自动收尾。
+    /// 提交封面后台加载（读盘+解码+缩放全在 worker 线程）：
+    /// 主线程同步解码几十张封面会整帧卡死，因此未命中一律异步。
+    fn cover_request(&mut self, path: String) {
+        if self.library.cover_pending.contains(&path)
+            || self.library.cover_failed.contains(&path)
+            || self.library.cover_cache.contains_key(&path)
+        {
+            return;
+        }
+        self.library.cover_pending.insert(path.clone());
+        let tx = match &self.library.cover_tx {
+            Some(tx) => tx.clone(),
+            None => {
+                let (path_tx, path_rx) = std::sync::mpsc::channel::<String>();
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                self.library.cover_tx = Some(path_tx.clone());
+                self.library.cover_rx = Some(done_rx);
+                std::thread::spawn(move || {
+                    for path in path_rx.iter() {
+                        let image = std::fs::read(&path).ok().and_then(decode_cover);
+                        if done_tx.send((path, image)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                path_tx
+            }
+        };
+        let _ = tx.send(path);
+    }
+
+    /// 每帧吸收 worker 结果并并入缓存；结果处理完不再请求动画帧。
     pub fn drain_cover_prefetch(&mut self) {
         let Some(rx) = &self.library.cover_rx else {
             return;
@@ -626,6 +649,7 @@ impl RepriseApp {
             }
         }
         for (path, image) in results {
+            self.library.cover_pending.remove(&path);
             match image {
                 Some(image) => {
                     self.library.cover_cache.insert(path, image);
@@ -963,19 +987,9 @@ impl RepriseApp {
         if let Some(image) = self.library.cover_cache.get(path) {
             return Some(image.clone());
         }
-        if self.library.cover_failed.contains(path) {
-            return None;
-        }
-        let image = std::fs::read(path).ok().and_then(decode_cover);
-        if let Some(image) = image {
-            self.library
-                .cover_cache
-                .insert(path.to_owned(), image.clone());
-            Some(image)
-        } else {
-            self.library.cover_failed.insert(path.to_owned());
-            None
-        }
+        // 未命中一律异步加载：同步解码几十张封面会整帧卡死 UI。
+        self.cover_request(path.to_owned());
+        None
     }
 
     fn edit_input(&mut self, value: &str, cx: &mut Context<Self>) -> Entity<TextInput> {

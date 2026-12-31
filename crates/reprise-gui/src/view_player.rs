@@ -1403,9 +1403,8 @@ impl RepriseApp {
         self.player.scanning.is_some()
             || self.player.asio_panel.is_some()
             || self.player.player.busy()
-            // 封面预载未收完时持续请求重绘帧，否则空闲下结果到了也没人触发重绘，
-            // 封面要等下次交互才出现。
-            || self.library.cover_rx.is_some()
+            // 封面后台加载未收尾时持续请求重绘帧，否则空闲下结果到了也没人触发重绘。
+            || (self.library.cover_rx.is_some() && !self.library.cover_pending.is_empty())
     }
 
     pub fn sidebar_player_state(&self) -> (PlaybackSnapshot, Option<String>, bool) {
