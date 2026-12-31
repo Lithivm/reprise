@@ -321,22 +321,20 @@ impl Playback {
         self.status.cancel.store(true, Ordering::Relaxed);
     }
 
-    /// ASIO 端点支持不重建驱动的原地 seek：清缓冲后从新位置续流，
-    /// 避免 DSD 格式/驱动反复重启导致破音。返回是否接受原地 seek。
+    /// 输出端点支持不重建流的原地 seek：清缓冲后从新位置续流，
+    /// 避免 WASAPI 设备重新初始化/ASIO DSD 格式重启导致卡顿。返回是否接受原地 seek。
     pub fn seek_to(&self, frame: u64) -> bool {
-        let dsd = self
+        // 只要有活跃输出即可原地 seek：render 循环负责停流/清缓冲/续流；
+        // 尚无输出（轨间重建中）时回退上层整体重建。
+        let live = self
             .status
             .details
             .lock()
             .unwrap()
             .output
             .as_ref()
-            .is_some_and(|output| {
-                output.mode == super::OutputMode::Asio
-                    && (output.source.dop
-                        || matches!(output.source.samples, super::SampleKind::Dsd))
-            });
-        if !dsd {
+            .is_some();
+        if !live {
             return false;
         }
         self.status.seek.0.lock().unwrap().request = Some(frame);
@@ -851,6 +849,9 @@ fn render(
     let mut source_cursor = start;
     let mut position = start;
     let mut last_device = 0;
+    // 设备时钟基线：原地 seek 后 WASAPI GetPosition 不归零（stop/start 保持连续），
+    // ASIO clear 后归零；以 seek 时刻读数为准，后续读数减去基线才是本次续流的已消费帧数。
+    let mut clock_base = 0u64;
     let mut clock_progress = Instant::now();
     let mut energy_written_at = Instant::now();
     let align = stream.block_align();
@@ -874,6 +875,7 @@ fn render(
             stream.stop()?;
             if device_cursor > 0 {
                 if let Ok(device) = stream.frames_consumed() {
+                    let device = device.saturating_sub(clock_base).min(device_cursor);
                     position = consume_position(&mut submitted, device, position);
                     status.position.store(position, Ordering::Relaxed);
                 }
@@ -884,7 +886,7 @@ fn render(
         let mut control = lock.lock().unwrap();
         let frame = control.request.take();
         if let Some(frame) = frame {
-            // 原地 seek：仅停 ASIO 并清空两端缓冲，不重建驱动/切换 DSD 格式。
+            // 原地 seek：仅停流并清空两端缓冲，不重建设备/切换格式（WASAPI stop/start 连续时钟见 clock_base）。
             stream.stop()?;
             control.phase = 1;
             cv.notify_all();
@@ -896,6 +898,8 @@ fn render(
             }
             stream.clear();
             while frames.pop().is_ok() {}
+            // WASAPI stop 后 GetPosition 保持连续，记录基线供后续读数扣减；ASIO clear 后归零，基线为 0。
+            clock_base = stream.frames_consumed().unwrap_or(0);
             control.target = Some(frame);
             control.phase = 2;
             cv.notify_all();
@@ -932,7 +936,10 @@ fn render(
             if extra > 0 {
                 status.underruns.fetch_add(extra, Ordering::Relaxed);
             };
-            let device = stream.frames_consumed()?.min(device_cursor);
+            let device = stream
+                .frames_consumed()?
+                .saturating_sub(clock_base)
+                .min(device_cursor);
             if device > last_device {
                 last_device = device;
                 clock_progress = Instant::now();
