@@ -3235,7 +3235,8 @@ impl RepriseApp {
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(label)
                 .when_some(arrow, |el, name| {
-                    el.child(crate::icons::icon(name, pal.accent, 12.0))
+                    // 排序指示箭头用 muted 灰白：是状态提示而非可点交互，不用 accent 蓝。
+                    el.child(crate::icons::icon(name, pal.muted, 12.0))
                 });
             if let Some(width) = width {
                 cell = cell.w(px(width)).flex_shrink_0();
@@ -3421,7 +3422,7 @@ impl RepriseApp {
             .border_color(rgb(pal.border))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(pal.card_hover)))
-            .when(batch_selecting && selected, |el| el.bg(rgb(pal.card)))
+            .when(batch_selecting && selected, |el| el.bg(rgb(pal.accent_soft)))
             .when_some(check, |el, check| el.child(check))
             .child(
                 div()
