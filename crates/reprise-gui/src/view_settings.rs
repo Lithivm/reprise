@@ -284,28 +284,8 @@ impl RepriseApp {
                 .child(self.eq_row(cx))
         };
         // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）；三开关并排一行。
-        // 无卡片壳：与其他页的平铺区段一致（标题 + 提示 + 开关行）。
-        let mut search_sources = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.t("search_sources_group")),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t("search_sources_hint")),
-                    ),
-            )
+        // 与其他设置项一致包卡片壳。
+        let mut search_sources = self.settings_group("search_sources_group", "search_sources_hint")
             // 三个源开关横向并排（窄窗口可换行）。
             .child(
                 {
