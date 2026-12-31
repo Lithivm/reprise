@@ -587,53 +587,6 @@ impl RepriseApp {
     }
 
     /// 打开原生目录选择器添加资料库根目录。
-    /// 目录下拉触发器（头部一行左侧）：空选集显示「全部目录」，否则「已选数 / 总数」。
-    pub fn render_roots_dropdown(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let pal = self.pal();
-        let total = self.library.roots.len();
-        let selected = self.library.selected_roots.len();
-        let label = if selected == 0 {
-            self.t("lib_roots_all").to_owned()
-        } else {
-            format!("{} / {}", selected, total)
-        };
-        let measured = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
-        let capture = measured.clone();
-        let trigger = div()
-            .id("lib-roots-dd")
-            .relative()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w(px(220.0))
-            .flex_shrink_0()
-            .px(px(10.0))
-            .py(px(7.0))
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(pal.control_border()))
-            .bg(rgb(pal.card_hover))
-            .hover(move |style| style.border_color(rgb(pal.focus_accent())))
-            .cursor_pointer()
-            .text_sm()
-            .child(crate::icons::icon("folder-open", pal.muted, 14.0))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .child(crate::icons::icon("chevron-down", pal.muted, 12.0))
-            .child(
-                gpui::canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            );
-        widgets::click(trigger, cx, move |this, window, cx| {
-            // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
-            this.library.roots_menu_open = true;
-            this.library.roots_menu_bounds = Some(measured.get());
-            this.menu_highlight = 0;
-            this.menu_focus.focus(window, cx);
-            cx.notify();
-        })
-    }
-
     /// 目录下拉覆盖层：勾选切换（不关闭）、行尾 × 移除目录、末尾「添加目录…」。
     pub fn render_roots_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.library.roots_menu_open {
@@ -2499,19 +2452,51 @@ impl RepriseApp {
         } else {
             String::new()
         };
-        let roots_dropdown = self.render_roots_dropdown(cx);
+        // 目录按钮：搜索框右侧的无边框纯图标按钮，点开目录多选菜单。
+        let roots_bounds =
+            std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+        let roots_capture = roots_bounds.clone();
+        let roots_button = div()
+            .id("lib-roots-dd")
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(32.0))
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(pal.card_hover)))
+            .child(crate::icons::icon("folder-open", pal.muted, 16.0))
+            .child(
+                gpui::canvas(move |bounds, _, _| roots_capture.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            );
+        let roots_bounds_for_open = roots_bounds.clone();
+        let roots_button = widgets::click(
+            widgets::attach_tooltip(roots_button, self.t("lib_roots"), pal),
+            cx,
+            move |this, window, cx| {
+                // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+                this.library.roots_menu_open = true;
+                this.library.roots_menu_bounds = Some(roots_bounds_for_open.get());
+                this.menu_highlight = 0;
+                this.menu_focus.focus(window, cx);
+                cx.notify();
+            },
+        );
         let mut toolbar = div()
             .flex()
             .items_center()
             .gap_2()
             .flex_shrink_0()
-            .child(roots_dropdown)
             .child(
                 div()
                     .w(px(200.0))
                     .flex_shrink_0()
                     .child(self.library.query.clone()),
-            );
+            )
+            .child(roots_button);
         if !scan_text.is_empty() {
             let color = if self.library.scanning {
                 pal.muted
