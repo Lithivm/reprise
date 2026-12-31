@@ -3029,6 +3029,7 @@ impl RepriseApp {
         let playback: std::sync::Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]> =
             rows.iter()
                 .map(|track| {
+                    let cover = self.library_cover(track.cover_path.as_deref());
                     (
                         reprise_runtime::player::QueueTrack {
                             path: track.path.clone().into(),
@@ -3040,7 +3041,7 @@ impl RepriseApp {
                             } else {
                                 track.artist.clone()
                             },
-                            cover: None,
+                            cover,
                             cover_path: track.cover_path.clone(),
                         },
                     )
