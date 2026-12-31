@@ -21,6 +21,9 @@
 | Accordion（行内展开） | 自绘等价（弹簧 + Reveal 裁剪 + chevron 旋转），推广至专辑曲目/账户卡/下载分组/队列/MB 候选 | ✅ |
 | Select（下拉选择） | 自绘对齐规范：撤弹簧改即时弹出，补键盘导航/type-ahead | ✅ |
 | Sidebar（两级导航） | 自绘对齐规范：分组/可展开父项/缩进子项；设置页锚点 + scrollspy | ✅ |
+| 弹出/右键菜单（menu/context_menu） | 自绘对齐规范：Up/Down/Home/End/Enter/Esc/Tab 键盘导航、悬停同步高亮、最常用项靠前、危险项红字置于分隔线后、全屏遮罩点击外部关闭（专辑「更多」+ 单曲右键两处） | ✅ |
+| 进度条（progress） | 自绘对齐规范：value 0–1 超出裁剪、卡住 30s 转不确定进度动画（`with_animation` 滑动填充）并忽略 value（队列页总进度+单曲进度两处，`widgets::progress_bar`） | ✅ |
+| Tooltip | 自绘对齐规范：500ms 显示延迟、popover 背景+边框+约 6px 圆角+中等投影、长文本 max_w(320) 换行；已知偏差：离开后宽限期需 Root 级管理，gpui 原生 tooltip 机制不支持 | ✅ |
 
 ## 1. 组件清单（最终）
 
