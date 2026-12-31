@@ -463,6 +463,8 @@ pub struct RepriseApp {
     /// 参数 EQ：当前选中段索引 + 拖拽中的段（拖拽期间不写盘，松手写盘）。
     pub eq_selected: usize,
     pub eq_drag: Option<usize>,
+    /// 拖拽起点：按下后移动超过阈值才算拖拽，否则只是点选 band。
+    pub eq_drag_origin: Option<gpui::Point<gpui::Pixels>>,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
     #[cfg(windows)]
@@ -584,6 +586,7 @@ impl RepriseApp {
             open_drop: None,
             eq_selected: 0,
             eq_drag: None,
+            eq_drag_origin: None,
             library: view_library::LibraryUiState::new(cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),

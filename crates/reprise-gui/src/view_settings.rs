@@ -639,10 +639,26 @@ impl RepriseApp {
                 }
                 if event.pressed_button != Some(MouseButton::Left) || !window.is_window_active() {
                     this.eq_drag = None;
+                    this.eq_drag_origin = None;
                     cx.notify();
                     return;
                 }
                 let Some(index) = this.eq_drag else { return };
+                // 按下后移动超过 4px 才开始拖拽：纯点选（选中 band）不误动节点。
+                match this.eq_drag_origin {
+                    None => {
+                        this.eq_drag_origin = Some(event.position);
+                        return;
+                    }
+                    Some(origin) => {
+                        let dx = f32::from(event.position.x - origin.x);
+                        let dy = f32::from(event.position.y - origin.y);
+                        if dx * dx + dy * dy < 16.0 {
+                            return;
+                        }
+                        this.eq_drag_origin = None;
+                    }
+                }
                 let bounds = track.get();
                 let width = f32::from(bounds.size.width);
                 let height = f32::from(bounds.size.height);
@@ -659,7 +675,11 @@ impl RepriseApp {
         };
         let release_cursor = cx.listener(move |this, event: &MouseUpEvent, _, cx| {
             if this.eq_drag.take().is_some() && event.button == MouseButton::Left {
-                this.apply_settings(cx);
+                // 纯点选（未超过拖拽阈值）不写盘；真拖拽过才落盘。
+                if this.eq_drag_origin.is_none() {
+                    this.apply_settings(cx);
+                }
+                this.eq_drag_origin = None;
             }
         });
         div()
@@ -833,13 +853,13 @@ impl RepriseApp {
                     }
                     let x = f32::from(event.position.x - bounds.origin.x);
                     let y = f32::from(event.position.y - bounds.origin.y);
-                    // 命中最近段点（含禁用段，便于点选后重新启用）
+                    // 命中最近段点（含禁用段，便于点选后重新启用）；半径 20px 便于点选。
                     let mut best: Option<(usize, f32)> = None;
                     for (index, band) in bands.iter().enumerate() {
                         let dx = x - eq_curve_x(band.freq, width);
                         let dy = y - eq_curve_y(band.gain_db, height);
                         let dist = (dx * dx + dy * dy).sqrt();
-                        if dist < 14.0 && best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                        if dist < 20.0 && best.is_none_or(|(_, best_dist)| dist < best_dist) {
                             best = Some((index, dist));
                         }
                     }
