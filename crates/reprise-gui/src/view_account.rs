@@ -35,6 +35,8 @@ impl RepriseApp {
             .flex()
             .flex_col()
             .gap_5()
+            // 页面顶 padding 是 MD(12)，补到与卡间 gap_5(20) 一致。
+            .pt(px(8.0))
             .pb(px(8.0))
             .child(self.account_card(0, cx))
             .child(widgets::divider(pal));
