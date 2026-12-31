@@ -103,37 +103,46 @@ impl RepriseApp {
             ["account_apple", "account_qobuz", "account_netease"][idx]
         };
 
-        // 无卡片：每源一个平铺区段（头部 + 状态行 + 表单 + 测试连接）。
-        let mut section = div().flex().flex_col().gap_3();
-
-        // 区段头：名字 + 登录徽标。
-        let head = div()
+        // 无卡片：每源一个平铺区段，左右两栏——左栏固定宽放品牌与状态徽标，
+        // 右栏弹性放状态行/表单/测试连接（垂直居中，即“标题与账号密码同行”）。
+        let left = div()
             .id(("account-provider", idx))
             .flex()
-            .items_center()
-            .gap_3()
-            .child(crate::branding::provider(source, 44.0))
+            .flex_col()
+            .items_start()
+            .justify_center()
+            .gap_2()
+            .w(px(220.0))
+            .flex_shrink_0()
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
+                    .items_center()
+                    .gap_3()
+                    .child(crate::branding::provider(source, 44.0))
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(widgets::source_name(self, source)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(pal.muted))
-                            .child(self.t(account_note)),
                     ),
             )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .whitespace_normal()
+                    .child(self.t(account_note)),
+            )
             .child(widgets::badge(pal.card_hover, badge_fg, badge_text));
-        section = section.child(head);
+
+        // 右栏：状态行 + 表单 + 测试连接。
+        let mut right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .justify_center()
+            .gap_3();
 
         if let Some(msg) = status {
             let (color, bg) = match msg.kind {
@@ -179,7 +188,7 @@ impl RepriseApp {
                     },
                 ));
             }
-            section = section.child(row);
+            right = right.child(row);
         }
 
         // 登录表单直接平铺（无折叠）。
@@ -219,7 +228,7 @@ impl RepriseApp {
                     });
                 },
             );
-        section = section
+        right = right
             .child(form)
             .child(
                 div()
@@ -238,7 +247,13 @@ impl RepriseApp {
                     )
                     .child(test),
             );
-        section
+        // 左右两栏垂直居中。
+        div()
+            .flex()
+            .items_center()
+            .gap(px(24.0))
+            .child(left)
+            .child(right)
     }
 
     fn apple_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
