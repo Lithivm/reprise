@@ -942,14 +942,7 @@ fn render(
             awaiting_start = false;
         }
         if device_cursor > 0 {
-            // 分片等待设备事件（50ms × 10）：cancel 必须在 ≤50ms 内被检查，
-            // 保证暂停/退出时立刻停流并释放设备（ASIO dispose buffers / WASAPI stop）。
-            for _ in 0..10 {
-                if status.cancel.load(Ordering::Relaxed) || done.load(Ordering::Acquire) {
-                    break;
-                }
-                stream.wait(50)?;
-            }
+            stream.wait(500)?;
             let extra = stream.take_underruns();
             if extra > 0 {
                 status.underruns.fetch_add(extra, Ordering::Relaxed);
