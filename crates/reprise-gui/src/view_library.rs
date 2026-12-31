@@ -55,6 +55,8 @@ pub struct LibraryUiState {
     pub picking_root: bool,
     pub cover_cache: HashMap<String, Arc<Image>>,
     pub cover_failed: HashSet<String>,
+    /// 封面预载线程结果（library_reload 时取排序头部 N 个，后台读盘）。
+    pub cover_rx: Option<std::sync::mpsc::Receiver<(String, Option<Arc<Image>>)>>,
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
@@ -247,6 +249,7 @@ impl LibraryUiState {
             picking_root: false,
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
+            cover_rx: None,
             expanded_track: None,
             album_menu_open: false,
             edit_modal: None,
@@ -540,6 +543,69 @@ impl RepriseApp {
                 .as_ref()
                 .is_some_and(|d| d.tracks.iter().any(|t| t.id == *id))
         });
+        self.prefetch_covers();
+    }
+
+    /// 后台预载排序头部 N 个封面：首帧渲染不现场读盘，结果经 cover_rx 逐帧并入缓存。
+    fn prefetch_covers(&mut self) {
+        const COVER_PREFETCH: usize = 64;
+        let mut seen = HashSet::new();
+        let paths: Vec<String> = self
+            .library
+            .tracks
+            .iter()
+            .filter_map(|track| track.cover_path.clone())
+            .filter(|path| {
+                !self.library.cover_cache.contains_key(path)
+                    && !self.library.cover_failed.contains(path)
+                    && seen.insert(path.clone())
+            })
+            .take(COVER_PREFETCH)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.library.cover_rx = Some(rx);
+        std::thread::spawn(move || {
+            for path in paths {
+                let image = std::fs::read(&path).ok().and_then(|bytes| {
+                    crate::detect_image_format(&bytes)
+                        .map(|format| Arc::new(Image::from_bytes(format, bytes)))
+                });
+                if tx.send((path, image)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// 每帧吸收预载结果；线程发完自动收尾。
+    pub fn drain_cover_prefetch(&mut self) {
+        let Some(rx) = &self.library.cover_rx else {
+            return;
+        };
+        let mut results = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(result) => results.push(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.library.cover_rx = None;
+                    break;
+                }
+            }
+        }
+        for (path, image) in results {
+            match image {
+                Some(image) => {
+                    self.library.cover_cache.insert(path, image);
+                }
+                None => {
+                    self.library.cover_failed.insert(path);
+                }
+            }
+        }
     }
 
     /// 同步根目录监听：根目录列表变化时重建 watcher。

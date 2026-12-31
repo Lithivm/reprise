@@ -1334,6 +1334,7 @@ impl RepriseApp {
     }
 
     pub fn update_player(&mut self) -> bool {
+        self.drain_cover_prefetch();
         if let Some(scan) = &self.player.scanning {
             let result = match scan.try_recv() {
                 Ok(result) => Some(result),
