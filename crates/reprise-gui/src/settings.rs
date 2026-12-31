@@ -128,7 +128,14 @@ impl Default for Settings {
             eq_enabled: false,
             eq_preamp_db: 0.0,
             eq_band_enabled: [false; 16],
-            eq_band_freq: [0.0; 16], // 默认频点由 eq_config() 取 flat_16 ISO 序列
+            eq_band_freq: {
+                let flat = EqConfig::flat_16();
+                let mut freqs = [0.0; 16];
+                for (index, band) in flat.bands.iter().enumerate() {
+                    freqs[index] = band.freq;
+                }
+                freqs
+            }, // ISO 266 序列（20Hz–20kHz），与曲线编辑器/下拉刻度一致
             eq_band_kind: {
                 let mut kinds = vec!["lowshelf".to_owned()];
                 kinds.extend(std::iter::repeat("peaking".to_owned()).take(14));
@@ -232,7 +239,10 @@ impl Settings {
         for index in 0..16 {
             let band = &mut config.bands[index];
             band.enabled = self.eq_band_enabled[index];
-            band.freq = self.eq_band_freq[index];
+            // 频点 0 视为未持久化（旧配置/异常值），保留 flat_16 的 ISO 默认
+            if self.eq_band_freq[index] > 0.0 {
+                band.freq = self.eq_band_freq[index];
+            }
             band.gain_db = self.eq_band_gain_db[index];
             band.q = self.eq_band_q[index];
             band.kind = EqBandKind::from_key(&self.eq_band_kind[index]).unwrap_or(band.kind);
@@ -345,6 +355,13 @@ impl Settings {
                             s.eq_band_kind[index] = kind.clone();
                         }
                     }
+                }
+            }
+            // 旧版配置可能写入 freq=0：归一化为 flat_16 的 ISO 默认频点
+            let flat = EqConfig::flat_16();
+            for index in 0..16 {
+                if s.eq_band_freq[index] <= 0.0 {
+                    s.eq_band_freq[index] = flat.bands[index].freq;
                 }
             }
             s.track_sort = str_val(gui, "track_sort", &s.track_sort);
