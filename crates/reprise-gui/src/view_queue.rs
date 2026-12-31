@@ -223,19 +223,14 @@ impl RepriseApp {
                             .child(progress_label),
                     ),
             )
-            .child(
-                div()
-                    .h(px(5.0))
-                    .rounded_full()
-                    .bg(rgb(pal.card_hover))
-                    .child(
-                        div()
-                            .w(relative(fraction.unwrap_or(0.0)))
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    ),
-            );
+            .child(widgets::progress_bar(
+                ("queue-progress", item_hash),
+                fraction,
+                // gpui-kit progress：30s 无活动即不确定进度态，忽略 fraction。
+                item.status == ItemStatus::Running && item.last_activity.elapsed().as_secs() >= 30,
+                color,
+                pal,
+            ));
         let error_text = if failed { item.error.clone() } else { None };
         let out_path_text = item
             .out_paths
@@ -265,7 +260,7 @@ impl RepriseApp {
                 if item.tracks.is_empty() {
                     rows = rows.child(self.t("queue_no_tracks"));
                 }
-                for track in item.tracks.values() {
+                for (track_index, track) in item.tracks.values().enumerate() {
                     let fraction = if track.result == Some(true) {
                         Some(1.0)
                     } else {
@@ -291,16 +286,14 @@ impl RepriseApp {
                             .child(
                                 div()
                                     .w(px(120.0))
-                                    .h(px(4.0))
-                                    .rounded_full()
-                                    .bg(rgb(pal.card_hover))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(fraction.unwrap_or_default()))
-                                            .rounded_full()
-                                            .bg(rgb(color)),
-                                    ),
+                                    .flex_shrink_0()
+                                    .child(widgets::progress_bar(
+                                        ("queue-track-progress", item_hash + track_index as u64),
+                                        fraction,
+                                        false,
+                                        color,
+                                        pal,
+                                    )),
                             )
                             .child(
                                 div()

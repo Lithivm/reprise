@@ -2,9 +2,9 @@
 //! 图标按钮（tooltip/禁用态）、toggle chip、质量链拖拽编辑器、tooltip 视图。
 
 use gpui::{
-    AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
+    Animation, AnimationExt, AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba, size,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative, rgb, rgba, size,
 };
 
 use crate::RepriseApp;
@@ -429,6 +429,50 @@ pub fn badge(bg: u32, fg: u32, label: impl Into<SharedString>) -> Div {
         .bg(rgb(bg))
         .text_color(rgb(fg))
         .child(label.into())
+}
+
+/// gpui-kit progress 规范的线性进度条：value 0–1（超出自动裁剪）；loading 时
+/// 显示不确定进度动画并忽略 value；轨道/填充色走我们 Palette。
+pub fn progress_bar(
+    id: impl Into<ElementId>,
+    fraction: Option<f32>,
+    loading: bool,
+    fill: u32,
+    pal: Palette,
+) -> gpui::AnyElement {
+    let id = id.into();
+    let track = div()
+        .w_full()
+        .h(px(5.0))
+        .rounded_full()
+        .bg(rgb(pal.card_hover))
+        .overflow_hidden();
+    if loading {
+        // 不确定进度：短填充块在轨道内往复滑动，忽略 fraction。
+        track.child(
+            div()
+                .w(relative(0.3))
+                .h_full()
+                .rounded_full()
+                .bg(rgb(fill))
+                .with_animation(
+                    id,
+                    Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+                    move |el, delta| el.ml(relative(delta * 1.3 - 0.3)),
+                ),
+        )
+        .into_any_element()
+    } else {
+        track
+            .child(
+                div()
+                    .w(relative(fraction.unwrap_or(0.0).clamp(0.0, 1.0)))
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(fill)),
+            )
+            .into_any_element()
+    }
 }
 
 pub fn source_name(app: &RepriseApp, source: reprise_runtime::sources::Source) -> &'static str {
