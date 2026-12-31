@@ -514,11 +514,16 @@ struct TooltipView {
 
 impl Render for TooltipView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // gpui-kit tooltip 样式规范：popover 背景 + 边框 + 中等投影 + 约 6px 圆角；
+        // 长内容在 max_w 内换行。
         div()
+            .max_w(px(320.0))
             .px(px(metrics::SM))
             .py(px(metrics::XS))
-            .rounded_md()
-            .bg(rgb(self.pal.card_hover))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(self.pal.border))
+            .bg(rgb(self.pal.card))
             .text_color(rgb(self.pal.fg))
             .text_sm()
             .shadow_md()
@@ -527,6 +532,8 @@ impl Render for TooltipView {
 }
 
 /// 给交互元素挂 tooltip（元素需带 id 以便 hover 命中）。
+/// 显示延迟对齐 gpui-kit 规范的 500ms；离开后的宽限期由 Root 级管理，
+/// gpui 原生机制不支持（已知偏差，见 gpui_kit_plan）。
 pub fn attach_tooltip<E: InteractiveElement + StatefulInteractiveElement>(
     el: E,
     text: impl Into<SharedString>,
@@ -540,6 +547,7 @@ pub fn attach_tooltip<E: InteractiveElement + StatefulInteractiveElement>(
         })
         .into()
     })
+    .tooltip_show_delay(std::time::Duration::from_millis(500))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
