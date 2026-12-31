@@ -2481,6 +2481,9 @@ impl Render for RepriseApp {
         if let Some(menu) = self.dropdown_overlay(cx) {
             root = root.child(menu);
         }
+        if let Some(menu) = self.render_roots_menu_overlay(cx) {
+            root = root.child(menu);
+        }
         if let Some(menu) = self.render_track_menu(cx) {
             root = root.child(menu);
         }

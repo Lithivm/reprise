@@ -33,6 +33,11 @@ pub struct LibraryUiState {
     pub tracks_view: Arc<Vec<TrackRow>>,
     pub tracks_playback: Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]>,
     pub roots: Vec<RootInfo>,
+    /// 浏览过滤：仅显示这些根目录的内容；空 = 显示全部（方案 A）。
+    pub selected_roots: Vec<String>,
+    /// 目录下拉展开态与锚点 bounds（与 open_drop 同模式）。
+    pub roots_menu_open: bool,
+    pub roots_menu_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub stats: LibraryStats,
     pub sort: LibrarySort,
     pub manual_order: Vec<String>,
@@ -220,6 +225,9 @@ impl LibraryUiState {
             tracks_view: Arc::new(Vec::new()),
             tracks_playback: Arc::from([]),
             roots: Vec::new(),
+            selected_roots: Vec::new(),
+            roots_menu_open: false,
+            roots_menu_bounds: None,
             stats: LibraryStats::default(),
             sort: LibrarySort::TitleAsc,
             manual_order: Vec::new(),
@@ -398,9 +406,15 @@ type MenuAction = std::rc::Rc<dyn Fn(&mut RepriseApp, &mut gpui::Window, &mut Co
 struct MenuEntry {
     id: &'static str,
     icon_name: &'static str,
-    label: &'static str,
+    label: String,
     danger: bool,
     sep_before: bool,
+    /// 勾选态标记（目录多选下拉用；勾选时行首显示 check）。
+    checked: bool,
+    /// 动作执行后不关闭菜单（勾选切换用）。
+    keep_open: bool,
+    /// 行尾移除按钮的动作（目录移除用；悬停出现）。
+    on_remove: Option<MenuAction>,
     action: MenuAction,
 }
 
@@ -437,12 +451,41 @@ fn menu_item_row(
                 cx.notify();
             }
         }))
+        // 勾选态：行首 check 占位对齐（目录多选下拉）。
+        .child(div().w(px(14.0)).flex_shrink_0().when(item.checked, |el| {
+            el.child(crate::icons::icon("check", pal.accent, 13.0))
+        }))
         .child(crate::icons::icon(item.icon_name, icon_color, 14.0))
-        .child(item.label);
+        .child(div().flex_1().min_w_0().truncate().child(item.label.clone()));
+    let row = if let Some(remove) = &item.on_remove {
+        let remove = remove.clone();
+        row.child(widgets::click(
+            div()
+                .id((item.id, (index + 1_000) as u32))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.0))
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(pal.card_hover)))
+                .child(crate::icons::icon("x-mark", pal.muted, 12.0)),
+            cx,
+            move |this, window, cx| {
+                remove(this, window, cx);
+                this.close_app_menu(window, cx);
+            },
+        ))
+    } else {
+        row
+    };
     let action = item.action.clone();
+    let keep_open = item.keep_open;
     widgets::click(row, cx, move |this, window, cx| {
         action(this, window, cx);
-        this.close_app_menu(window, cx);
+        if !keep_open {
+            this.close_app_menu(window, cx);
+        }
     })
 }
 
@@ -544,6 +587,147 @@ impl RepriseApp {
     }
 
     /// 打开原生目录选择器添加资料库根目录。
+    /// 目录下拉触发器（头部一行左侧）：空选集显示「全部目录」，否则「已选数 / 总数」。
+    pub fn render_roots_dropdown(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let pal = self.pal();
+        let total = self.library.roots.len();
+        let selected = self.library.selected_roots.len();
+        let label = if selected == 0 {
+            self.t("lib_roots_all").to_owned()
+        } else {
+            format!("{} / {}", selected, total)
+        };
+        let measured = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+        let capture = measured.clone();
+        let trigger = div()
+            .id("lib-roots-dd")
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(px(220.0))
+            .flex_shrink_0()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(pal.control_border()))
+            .bg(rgb(pal.card_hover))
+            .hover(move |style| style.border_color(rgb(pal.focus_accent())))
+            .cursor_pointer()
+            .text_sm()
+            .child(crate::icons::icon("folder-open", pal.muted, 14.0))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(crate::icons::icon("chevron-down", pal.muted, 12.0))
+            .child(
+                gpui::canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            );
+        widgets::click(trigger, cx, move |this, window, cx| {
+            // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+            this.library.roots_menu_open = true;
+            this.library.roots_menu_bounds = Some(measured.get());
+            this.menu_highlight = 0;
+            this.menu_focus.focus(window, cx);
+            cx.notify();
+        })
+    }
+
+    /// 目录下拉覆盖层：勾选切换（不关闭）、行尾 × 移除目录、末尾「添加目录…」。
+    pub fn render_roots_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.library.roots_menu_open {
+            return None;
+        }
+        let pal = self.pal();
+        let bounds = self.library.roots_menu_bounds?;
+        let selected = self.library.selected_roots.clone();
+        let roots = self.library.roots.clone();
+        let mut entries: Vec<MenuEntry> = roots
+            .iter()
+            .enumerate()
+            .map(|(_index, root)| {
+                let path = root.path.clone();
+                let path_for_remove = path.clone();
+                let path_for_toggle = path.clone();
+                let checked = selected.contains(&path);
+                let label = if root.offline {
+                    format!("{} ({})", path, self.t("lib_root_offline"))
+                } else {
+                    path.clone()
+                };
+                MenuEntry {
+                    id: "lib-roots-item",
+                    icon_name: "folder-open",
+                    label,
+                    danger: false,
+                    sep_before: false,
+                    checked,
+                    keep_open: true,
+                    on_remove: Some(std::rc::Rc::new(move |this, _, cx| {
+                        this.library_remove_root(&path_for_remove, cx);
+                    })),
+                    action: std::rc::Rc::new(move |this, _, cx| {
+                        if !this.library.selected_roots.contains(&path_for_toggle) {
+                            this.library.selected_roots.push(path_for_toggle.clone());
+                        } else {
+                            this.library
+                                .selected_roots
+                                .retain(|r| r != &path_for_toggle);
+                        }
+                        cx.notify();
+                    }),
+                }
+            })
+            .collect();
+        entries.push(MenuEntry {
+            id: "lib-roots-add",
+            icon_name: "plus",
+            label: self.t("lib_roots_add").to_owned(),
+            danger: false,
+            sep_before: true,
+            checked: false,
+            keep_open: false,
+            on_remove: None,
+            action: std::rc::Rc::new(move |this, _, cx| {
+                this.library_pick_root(cx);
+            }),
+        });
+        let panel = self.render_menu_panel(entries, pal, cx);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .child(
+                    anchored()
+                        .attach(bounds, gpui::Anchor::BottomLeft)
+                        .offset(gpui::point(px(0.0), px(metrics::XS)))
+                        .child(widgets::swallow(panel)),
+                ),
+        )
+    }
+
+    /// 浏览过滤（方案 A）：空选集 = 全部；否则路径前缀命中任一选中根目录。
+    fn root_visible(&self, path: &str) -> bool {
+        let selected = &self.library.selected_roots;
+        if selected.is_empty() {
+            return true;
+        }
+        let norm = norm_path(std::path::Path::new(path));
+        selected
+            .iter()
+            .any(|root| norm.starts_with(&norm_path(std::path::Path::new(root))))
+    }
+
     pub fn library_pick_root(&mut self, cx: &mut Context<Self>) {
         if self.library.picking_root {
             return;
@@ -2285,11 +2469,7 @@ impl RepriseApp {
                 return self.render_album_detail(&detail, viewport_height, window, cx);
             }
         }
-        let mut page = widgets::page().child(widgets::page_header(
-            pal,
-            self.t("tab_library"),
-            self.t("lib_subtitle"),
-        ));
+        let mut page = widgets::page();
 
         // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
@@ -2319,12 +2499,19 @@ impl RepriseApp {
         } else {
             String::new()
         };
-        let mut toolbar = div().flex().items_center().gap_2().flex_shrink_0().child(
-            div()
-                .w(px(260.0))
-                .flex_shrink_0()
-                .child(self.library.query.clone()),
-        );
+        let roots_dropdown = self.render_roots_dropdown(cx);
+        let mut toolbar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(roots_dropdown)
+            .child(
+                div()
+                    .w(px(200.0))
+                    .flex_shrink_0()
+                    .child(self.library.query.clone()),
+            );
         if !scan_text.is_empty() {
             let color = if self.library.scanning {
                 pal.muted
@@ -2366,70 +2553,8 @@ impl RepriseApp {
                 self.library.scanning,
                 cx,
                 |this, _, cx| this.library_start_scan(cx),
-            ))
-            .child(widgets::icon_button(
-                ("lib-add-root", 0u32),
-                "plus",
-                self.t("lib_add_root"),
-                pal,
-                true,
-                self.library.picking_root,
-                cx,
-                |this, _, cx| this.library_pick_root(cx),
             ));
         page = page.child(toolbar);
-
-        // 根目录列表（含离线标记与移除）。
-        let roots = self.library.roots.clone();
-        if !roots.is_empty() {
-            let mut roots_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .flex_shrink_0();
-            roots_row = roots_row.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("lib_roots")),
-            );
-            for (index, root) in roots.into_iter().enumerate() {
-                let root_path = root.path.clone();
-                let mut item = div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px(px(9.0))
-                    .py(px(3.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(pal.control_border()))
-                    .bg(rgb(pal.card))
-                    .text_size(px(12.0))
-                    .text_color(rgb(pal.fg))
-                    .child(crate::icons::icon("folder-open", pal.muted, 13.0))
-                    .child(div().max_w(px(320.0)).truncate().child(root.path.clone()));
-                if root.offline {
-                    item = item.child(widgets::badge(
-                        pal.danger_bg,
-                        pal.danger,
-                        self.t("lib_root_offline"),
-                    ));
-                }
-                let path_for_click = root_path.clone();
-                item = item.child(widgets::click(
-                    div()
-                        .id(("lib-root-remove", index))
-                        .cursor_pointer()
-                        .child(crate::icons::icon("x-mark", pal.muted, 12.0)),
-                    cx,
-                    move |this, _, cx| this.library_remove_root(&path_for_click, cx),
-                ));
-                roots_row = roots_row.child(item);
-            }
-            page = page.child(roots_row);
-        }
 
         if let Some(error) = self.library.scan_error.clone() {
             page = page.child(div().text_sm().text_color(rgb(pal.danger)).child(error));
@@ -2450,6 +2575,7 @@ impl RepriseApp {
         } else {
             open_library_db().and_then(|db| library::search(&db, query_text.trim()).ok())
         };
+        let root_filtered = !self.library.selected_roots.is_empty();
         let mut albums: Vec<AlbumSummary> = if needle.is_empty() {
             self.library.albums.clone()
         } else if let Some(results) = &search {
@@ -2465,6 +2591,17 @@ impl RepriseApp {
                 .cloned()
                 .collect()
         };
+        // 目录过滤（方案 A）：专辑按其曲目的根目录归属（unknown 汇聚专辑傴显示）。
+        if root_filtered {
+            let keys: std::collections::HashSet<String> = self
+                .library
+                .tracks
+                .iter()
+                .filter(|track| self.root_visible(&track.path))
+                .map(|track| track.album_key.clone())
+                .collect();
+            albums.retain(|album| album.key == "unknown" || keys.contains(&album.key));
+        }
         match self.library.sort {
             LibrarySort::TitleAsc => {}
             LibrarySort::TitleDesc => albums.reverse(),
@@ -2698,6 +2835,8 @@ impl RepriseApp {
                     || track.artist.to_lowercase().contains(&needle)
                     || track.album.to_lowercase().contains(&needle)
             })
+            // 目录过滤（方案 A）：勾选根目录时只显示其内容。
+            .filter(|track| self.root_visible(&track.path))
             .cloned()
             .collect();
         let playback: std::sync::Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]> =
@@ -3483,7 +3622,10 @@ impl RepriseApp {
                 MenuEntry {
                     id: "lib-menu-open",
                     icon_name: "folder-open",
-                    label: self.t("lib_open_location"),
+                    label: self.t("lib_open_location").to_owned(),
+                    checked: false,
+                    keep_open: false,
+                    on_remove: None,
                     danger: false,
                     sep_before: false,
                     action: std::rc::Rc::new(move |_this, _, cx| {
@@ -3496,7 +3638,10 @@ impl RepriseApp {
                 MenuEntry {
                     id: "lib-menu-mb",
                     icon_name: "magnifying-glass",
-                    label: self.t("mb_search"),
+                    label: self.t("mb_search").to_owned(),
+                    checked: false,
+                    keep_open: false,
+                    on_remove: None,
                     danger: false,
                     sep_before: false,
                     action: std::rc::Rc::new(move |this, _, cx| {
@@ -3506,7 +3651,10 @@ impl RepriseApp {
                 MenuEntry {
                     id: "lib-menu-loudness",
                     icon_name: "signal",
-                    label: self.t("loudness_scan"),
+                    label: self.t("loudness_scan").to_owned(),
+                    checked: false,
+                    keep_open: false,
+                    on_remove: None,
                     danger: false,
                     sep_before: false,
                     action: std::rc::Rc::new(move |this, _, cx| {
@@ -3516,7 +3664,10 @@ impl RepriseApp {
                 MenuEntry {
                     id: "lib-menu-batch",
                     icon_name: "pencil-square",
-                    label: self.t("lib_batch_edit"),
+                    label: self.t("lib_batch_edit").to_owned(),
+                    checked: false,
+                    keep_open: false,
+                    on_remove: None,
                     danger: false,
                     sep_before: false,
                     action: std::rc::Rc::new(move |this, _, cx| {
@@ -3528,9 +3679,12 @@ impl RepriseApp {
                 MenuEntry {
                     id: "lib-menu-delete",
                     icon_name: "trash",
-                    label: self.t("lib_delete"),
+                    label: self.t("lib_delete").to_owned(),
                     danger: true,
                     sep_before: true,
+                    checked: false,
+                    keep_open: false,
+                    on_remove: None,
                     action: std::rc::Rc::new(move |this, window, cx| {
                         this.show_delete_album_dialog(&delete_detail, window, cx);
                     }),
@@ -3832,6 +3986,7 @@ impl RepriseApp {
     fn close_app_menu(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.library.album_menu_open = false;
         self.library.track_menu = None;
+        self.library.roots_menu_open = false;
         if self.modal.is_some() {
             self.modal_focus.focus(window, cx);
         } else {
@@ -3928,7 +4083,10 @@ impl RepriseApp {
             MenuEntry {
                 id: "lib-track-menu-next",
                 icon_name: "player-next",
-                label: self.t("player_play_next"),
+                label: self.t("player_play_next").to_owned(),
+                checked: false,
+                keep_open: false,
+                on_remove: None,
                 danger: false,
                 sep_before: false,
                 action: std::rc::Rc::new(move |this, _, cx| {
@@ -3938,7 +4096,10 @@ impl RepriseApp {
             MenuEntry {
                 id: "lib-track-menu-last",
                 icon_name: "queue-list",
-                label: self.t("player_play_last"),
+                label: self.t("player_play_last").to_owned(),
+                checked: false,
+                keep_open: false,
+                on_remove: None,
                 danger: false,
                 sep_before: false,
                 action: std::rc::Rc::new(move |this, _, cx| {
@@ -3948,7 +4109,10 @@ impl RepriseApp {
             MenuEntry {
                 id: "lib-track-menu-open",
                 icon_name: "folder-open",
-                label: self.t("lib_open_location"),
+                label: self.t("lib_open_location").to_owned(),
+                checked: false,
+                keep_open: false,
+                on_remove: None,
                 danger: false,
                 sep_before: false,
                 action: std::rc::Rc::new(move |_this, _, cx| {

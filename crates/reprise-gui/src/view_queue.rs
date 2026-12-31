@@ -2,7 +2,7 @@
 
 use std::hash::Hash;
 
-use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
+use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use crate::{ItemStatus, RepriseApp, fmt_speed, widgets};
 
