@@ -8,8 +8,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Context, Div, FontWeight, KeyDownEvent, ParentElement, Styled, Window, div,
-    prelude::*, px, relative, rgb,
+    Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, KeyDownEvent, ParentElement,
+    Styled, Window, div, prelude::*, px, relative, rgb,
 };
 
 use crate::widgets::{self, ButtonKind};
@@ -56,19 +56,30 @@ pub struct Toast {
     pub tone: Tone,
     pub title: String,
     pub detail: Option<String>,
-    expires_at: Instant,
+    /// 剩余自动消失时间（gpui-kit toast 规范：悬停时暂停推进）。
+    remaining: Duration,
 }
 
 impl Toast {
-    fn is_expired(&self, now: Instant) -> bool {
-        now >= self.expires_at
+    fn is_expired(&self) -> bool {
+        self.remaining <= Duration::ZERO
     }
 }
+
+/// 悬停中的 toast id 集合（渲染层 on_hover 写入，advance 时跳过计时）。
+#[derive(Default)]
+pub struct ToastHoverRegistry {
+    pub hovered: std::collections::HashSet<u64>,
+}
+
+impl gpui::Global for ToastHoverRegistry {}
 
 /// toast 栈：最多保留 4 条，超出挤掉最旧一条。
 pub struct ToastCenter {
     toasts: Vec<Toast>,
     seq: u64,
+    /// 上次推进计时的时间点（渲染帧间推进 remaining）。
+    last_tick: Option<Instant>,
 }
 
 impl Default for ToastCenter {
@@ -76,6 +87,7 @@ impl Default for ToastCenter {
         Self {
             toasts: Vec::new(),
             seq: 0,
+            last_tick: None,
         }
     }
 }
@@ -96,15 +108,32 @@ impl ToastCenter {
             tone,
             title: title.into(),
             detail,
-            expires_at: Instant::now() + tone.ttl(),
+            remaining: tone.ttl(),
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
     }
 
-    pub fn prune(&mut self, now: Instant) {
-        self.toasts.retain(|toast| !toast.is_expired(now));
+    /// 推进计时并移除到期条目；悬停中的 toast 暂停倒计时
+    /// （gpui-kit toast 规范：hover 暂停 auto-dismiss）。渲染间隔超过 1s 时
+    /// 按最多 1s 推进，避免长时间无渲染后回来瞬间清空多条。
+    pub fn advance(&mut self, now: Instant, hovered: &std::collections::HashSet<u64>) {
+        let Some(last) = self.last_tick else {
+            self.last_tick = Some(now);
+            return;
+        };
+        let dt = now.saturating_duration_since(last).min(Duration::from_secs(1));
+        self.last_tick = Some(now);
+        if dt.is_zero() {
+            return;
+        }
+        for toast in &mut self.toasts {
+            if !hovered.contains(&toast.id) {
+                toast.remaining = toast.remaining.saturating_sub(dt);
+            }
+        }
+        self.toasts.retain(|toast| !toast.is_expired());
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -306,7 +335,11 @@ impl RepriseApp {
     }
 
     pub fn render_toasts(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        self.toasts.prune(Instant::now());
+        let hovered = cx
+            .update_default_global(|registry: &mut ToastHoverRegistry, _| {
+                registry.hovered.clone()
+            });
+        self.toasts.advance(Instant::now(), &hovered);
         if self.toasts.is_empty() {
             return None;
         }
@@ -354,6 +387,16 @@ impl RepriseApp {
                 .border_color(rgb(accent))
                 .bg(rgb(pal.card))
                 .shadow_lg()
+                // gpui-kit toast 规范：悬停/聚焦暂停自动消失。
+                .on_hover(move |hovered: &bool, _, cx: &mut gpui::App| {
+                    cx.update_default_global(|registry: &mut ToastHoverRegistry, _| {
+                        if *hovered {
+                            registry.hovered.insert(id);
+                        } else {
+                            registry.hovered.remove(&id);
+                        }
+                    });
+                })
                 .child(
                     div()
                         .flex()
@@ -399,6 +442,15 @@ impl RepriseApp {
                     this.show_error_detail(title, detail, window, cx);
                 });
             }
+            // 进场动画：淡入 + 轻微上移；每条新 toast 独立 id 重播一次
+            //（with_animation 自行驱动帧，播完停在 delta=1）。
+            let card = div()
+                .with_animation(
+                    ("toast-anim", id),
+                    Animation::new(Duration::from_millis(250)),
+                    |el, delta| el.opacity(delta).mt(gpui::px((1.0 - delta) * 8.0)),
+                )
+                .child(card);
             stack = stack.child(card);
         }
         Some(stack)
@@ -427,8 +479,10 @@ mod tests {
     fn toast_center_prunes_expired() {
         let mut center = ToastCenter::default();
         center.push(Tone::Info, "short", None);
-        center.toasts[0].expires_at = Instant::now() - Duration::from_secs(1);
-        center.prune(Instant::now());
+        center.toasts[0].remaining = Duration::ZERO;
+        center.advance(Instant::now(), &std::collections::HashSet::new());
+        // 第一次 advance 只初始化 tick，第二次才推进并清理。
+        center.advance(Instant::now() + Duration::from_millis(100), &std::collections::HashSet::new());
         assert!(center.is_empty());
     }
 
