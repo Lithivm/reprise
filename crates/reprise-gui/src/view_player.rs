@@ -83,8 +83,8 @@ impl Spring {
 pub struct PlayerUi {
     player: Player,
     track_info: HashMap<PathBuf, PlayerTrackInfo>,
-    endpoints: Vec<Endpoint>,
-    scanning: Option<mpsc::Receiver<Endpoints>>,
+    pub(crate) endpoints: Vec<Endpoint>,
+    pub(crate) scanning: Option<mpsc::Receiver<Endpoints>>,
     error: Option<String>,
     queue_open: bool,
     queue_scroll: ScrollHandle,
@@ -1267,7 +1267,7 @@ impl RepriseApp {
         }
     }
 
-    fn select_playback_endpoint(&mut self, endpoint: Endpoint) {
+    pub(crate) fn select_playback_endpoint(&mut self, endpoint: Endpoint) {
         self.settings.playback_endpoint_id = endpoint.id;
         self.settings.playback_endpoint_name = endpoint.name;
         self.save_playback_settings();
@@ -2018,8 +2018,9 @@ impl RepriseApp {
         self.player.player.select(index);
     }
 
-    pub fn view_playback_settings(&mut self, cx: &mut Context<Self>) -> Div {
-        let palette = self.pal();
+    /// 输出设备选项（设备 × 独占/共享 + ASIO + 系统默认）与当前选中 key，
+    /// 播放栏下拉与资料库页设备菜单共用。
+    pub(crate) fn playback_output_options(&self) -> (Vec<(String, String)>, String) {
         let selected_id = &self.settings.playback_endpoint_id;
         let label = |mode: OutputPreference, name: &str| {
             let mode_label = self.t(match mode {
@@ -2070,6 +2071,54 @@ impl RepriseApp {
             "shared:".to_owned(),
             label(OutputPreference::Shared, self.t("player_system_default")),
         ));
+        (options, current)
+    }
+
+    /// 应用 "mode:endpoint_id" 形式的输出选择 key（播放栏/资料库菜单共用）。
+    pub(crate) fn apply_playback_output_key(&mut self, key: &str) {
+        let Some((mode, endpoint_id)) = key.split_once(':') else {
+            return;
+        };
+        if mode == "asio" {
+            if let Some(endpoint) = self
+                .player
+                .endpoints
+                .iter()
+                .find(|endpoint| endpoint.id == endpoint_id)
+                .cloned()
+            {
+                self.select_playback_endpoint(endpoint);
+            }
+            return;
+        }
+        let mode = match mode {
+            "exclusive" => OutputPreference::Exclusive,
+            "shared" => OutputPreference::Shared,
+            _ => return,
+        };
+        if endpoint_id.is_empty() && mode == OutputPreference::Shared {
+            self.settings.playback_output = mode;
+            self.select_playback_endpoint(Endpoint {
+                id: String::new(),
+                name: String::new(),
+            });
+            return;
+        }
+        if let Some(endpoint) = self
+            .player
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.id == endpoint_id)
+            .cloned()
+        {
+            self.settings.playback_output = mode;
+            self.select_playback_endpoint(endpoint);
+        }
+    }
+
+    pub fn view_playback_settings(&mut self, cx: &mut Context<Self>) -> Div {
+        let palette = self.pal();
+        let (options, current) = self.playback_output_options();
 
         let mut panel = widgets::panel(palette)
             .flex()
@@ -2096,44 +2145,7 @@ impl RepriseApp {
                 &current,
                 options,
                 |this, _, _, key| {
-                    let Some((mode, endpoint_id)) = key.split_once(':') else {
-                        return;
-                    };
-                    if mode == "asio" {
-                        if let Some(endpoint) = this
-                            .player
-                            .endpoints
-                            .iter()
-                            .find(|endpoint| endpoint.id == endpoint_id)
-                            .cloned()
-                        {
-                            this.select_playback_endpoint(endpoint);
-                        }
-                        return;
-                    }
-                    let mode = match mode {
-                        "exclusive" => OutputPreference::Exclusive,
-                        "shared" => OutputPreference::Shared,
-                        _ => return,
-                    };
-                    if endpoint_id.is_empty() && mode == OutputPreference::Shared {
-                        this.settings.playback_output = mode;
-                        this.select_playback_endpoint(Endpoint {
-                            id: String::new(),
-                            name: String::new(),
-                        });
-                        return;
-                    }
-                    if let Some(endpoint) = this
-                        .player
-                        .endpoints
-                        .iter()
-                        .find(|endpoint| endpoint.id == endpoint_id)
-                        .cloned()
-                    {
-                        this.settings.playback_output = mode;
-                        this.select_playback_endpoint(endpoint);
-                    }
+                    this.apply_playback_output_key(key);
                 },
         ));
         if !ASIO_AVAILABLE {
@@ -2157,7 +2169,8 @@ impl RepriseApp {
                     .child(error.clone()),
             );
         }
-        let driver = asio_endpoint_driver(selected_id).map(str::to_owned);
+        let driver =
+            asio_endpoint_driver(&self.settings.playback_endpoint_id).map(str::to_owned);
         let busy = self.player.asio_panel.is_some();
         let dsd = widgets::panel(palette)
             .flex()

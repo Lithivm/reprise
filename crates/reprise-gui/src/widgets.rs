@@ -285,21 +285,6 @@ pub fn page() -> Div {
         .when(cfg!(windows), |el| el.pt(px(metrics::XS)))
 }
 
-pub fn page_header(pal: Palette, title: &'static str, subtitle: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .flex_shrink_0()
-        .child(
-            div()
-                .text_size(px(30.0))
-                .font_weight(gpui::FontWeight::BOLD)
-                .child(title),
-        )
-        .child(div().text_sm().text_color(rgb(pal.muted)).child(subtitle))
-}
-
 pub fn panel(pal: Palette) -> Div {
     div()
         .bg(rgb(pal.card))

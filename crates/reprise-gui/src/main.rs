@@ -441,6 +441,9 @@ pub struct RepriseApp {
     /// 日志级别筛选菜单展开态与锚点 bounds（与目录菜单同模式）。
     pub log_filter_menu_open: bool,
     pub log_filter_menu_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    /// 资料库页输出设备菜单展开态与锚点 bounds。
+    pub device_menu_open: bool,
+    pub device_menu_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub log_scroll: gpui::ScrollHandle,
     pub modal: Option<ModalState>,
     /// 专辑曲目加载代号；只接收当前代号的结果。
@@ -546,6 +549,8 @@ impl RepriseApp {
             log_filter: view_logs::LogFilter::All,
             log_filter_menu_open: false,
             log_filter_menu_bounds: None,
+            device_menu_open: false,
+            device_menu_bounds: None,
             log_scroll: gpui::ScrollHandle::new(),
             modal: None,
             album_gen: 0,
@@ -2490,6 +2495,9 @@ impl Render for RepriseApp {
             root = root.child(menu);
         }
         if let Some(menu) = self.render_log_filter_menu_overlay(cx) {
+            root = root.child(menu);
+        }
+        if let Some(menu) = self.render_device_menu_overlay(cx) {
             root = root.child(menu);
         }
         if let Some(menu) = self.render_track_menu(cx) {

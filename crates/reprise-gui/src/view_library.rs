@@ -669,6 +669,75 @@ impl RepriseApp {
         )
     }
 
+    /// 输出设备菜单覆盖层：复用播放栏的选项集（独占/共享/ASIO/系统默认），单选后关闭。
+    pub fn render_device_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.device_menu_open {
+            return None;
+        }
+        let pal = self.pal();
+        let bounds = self.device_menu_bounds?;
+        let entries: Vec<MenuEntry> = if self.player.endpoints.is_empty() {
+            // 设备列表未就绪：单条状态行（点击关闭）。
+            vec![MenuEntry {
+                id: "lib-device-status",
+                icon_name: "player-volume-high",
+                label: self
+                    .t(if self.player.scanning.is_some() {
+                        "player_scanning_outputs"
+                    } else {
+                        "player_device_missing"
+                    })
+                    .to_owned(),
+                danger: false,
+                sep_before: false,
+                checked: false,
+                keep_open: false,
+                on_remove: None,
+                action: std::rc::Rc::new(|_, _, _| {}),
+            }]
+        } else {
+            let (options, current) = self.playback_output_options();
+            options
+                .into_iter()
+                .map(|(key, label)| MenuEntry {
+                    id: "lib-device-item",
+                    icon_name: "player-volume-high",
+                    label,
+                    danger: false,
+                    sep_before: false,
+                    checked: key == current,
+                    keep_open: false,
+                    on_remove: None,
+                    action: std::rc::Rc::new(move |this, _, cx| {
+                        this.apply_playback_output_key(&key);
+                        cx.notify();
+                    }),
+                })
+                .collect()
+        };
+        let panel = self.render_menu_panel(entries, pal, cx);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .child(
+                    anchored()
+                        .attach(bounds, gpui::Anchor::BottomLeft)
+                        .offset(gpui::point(px(0.0), px(metrics::XS)))
+                        .child(widgets::swallow(panel)),
+                ),
+        )
+    }
+
     /// 浏览过滤（方案 A）：空选集 = 全部；否则路径前缀命中任一选中根目录。
     fn root_visible(&self, path: &str) -> bool {
         let selected = &self.library.selected_roots;
@@ -2452,39 +2521,97 @@ impl RepriseApp {
         } else {
             String::new()
         };
-        // 目录按钮：搜索框右侧的无边框纯图标按钮，点开目录多选菜单。
-        let roots_bounds =
-            std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
-        let roots_capture = roots_bounds.clone();
-        let roots_button = div()
-            .id("lib-roots-dd")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(32.0))
-            .rounded_md()
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(pal.card_hover)))
-            .child(crate::icons::icon("folder-open", pal.muted, 16.0))
-            .child(
-                gpui::canvas(move |bounds, _, _| roots_capture.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            );
-        let roots_bounds_for_open = roots_bounds.clone();
-        let roots_button = widgets::click(
-            widgets::attach_tooltip(roots_button, self.t("lib_roots"), pal),
-            cx,
-            move |this, window, cx| {
-                // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
-                this.library.roots_menu_open = true;
-                this.library.roots_menu_bounds = Some(roots_bounds_for_open.get());
-                this.menu_highlight = 0;
-                this.menu_focus.focus(window, cx);
-                cx.notify();
-            },
-        );
+        // 三个纯图标工具钮（无边框无底色）：输出设备 / 文件目录 / 刷新，固定最右。
+        let device_button = {
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+            let capture = bounds.clone();
+            let btn = div()
+                .id("lib-device-dd")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(pal.card_hover)))
+                .child(crate::icons::icon("player-volume-high", pal.muted, 16.0))
+                .child(
+                    gpui::canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+            widgets::click(
+                widgets::attach_tooltip(btn, self.t("player_devices"), pal),
+                cx,
+                move |this, window, cx| {
+                    // 设备列表未就绪时先扫描。
+                    if this.player.endpoints.is_empty() && this.player.scanning.is_none() {
+                        this.scan_player_endpoints();
+                    }
+                    // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+                    this.device_menu_open = true;
+                    this.device_menu_bounds = Some(bounds.get());
+                    this.menu_highlight = 0;
+                    this.menu_focus.focus(window, cx);
+                    cx.notify();
+                },
+            )
+        };
+        let roots_button = {
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+            let capture = bounds.clone();
+            let btn = div()
+                .id("lib-roots-dd")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(pal.card_hover)))
+                .child(crate::icons::icon("folder-open", pal.muted, 16.0))
+                .child(
+                    gpui::canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+            widgets::click(
+                widgets::attach_tooltip(btn, self.t("lib_roots"), pal),
+                cx,
+                move |this, window, cx| {
+                    // gpui-kit menu：打开时键盘高亮定位首项并接管焦点。
+                    this.library.roots_menu_open = true;
+                    this.library.roots_menu_bounds = Some(bounds.get());
+                    this.menu_highlight = 0;
+                    this.menu_focus.focus(window, cx);
+                    cx.notify();
+                },
+            )
+        };
+        let refresh_button = {
+            let scanning = self.library.scanning;
+            let btn = div()
+                .id("lib-rescan")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded_md()
+                .text_color(rgb(pal.muted))
+                .child(crate::icons::icon("arrow-path", pal.muted, 16.0));
+            if scanning {
+                widgets::attach_tooltip(btn, self.t("lib_rescan"), pal)
+            } else {
+                let btn = btn.cursor_pointer().hover(move |s| s.bg(rgb(pal.card_hover)));
+                widgets::click(
+                    widgets::attach_tooltip(btn, self.t("lib_rescan"), pal),
+                    cx,
+                    |this, _, cx| this.library_start_scan(cx),
+                )
+            }
+        };
         let mut toolbar = div()
             .flex()
             .items_center()
@@ -2495,8 +2622,7 @@ impl RepriseApp {
                     .w(px(200.0))
                     .flex_shrink_0()
                     .child(self.library.query.clone()),
-            )
-            .child(roots_button);
+            );
         if !scan_text.is_empty() {
             let color = if self.library.scanning {
                 pal.muted
@@ -2529,16 +2655,9 @@ impl RepriseApp {
                     },
                 ))
             })
-            .child(widgets::icon_button(
-                ("lib-rescan", 0u32),
-                "arrow-path",
-                self.t("lib_rescan"),
-                pal,
-                false,
-                self.library.scanning,
-                cx,
-                |this, _, cx| this.library_start_scan(cx),
-            ));
+            .child(device_button)
+            .child(roots_button)
+            .child(refresh_button);
         page = page.child(toolbar);
 
         if let Some(error) = self.library.scan_error.clone() {
@@ -3973,6 +4092,7 @@ impl RepriseApp {
         self.library.track_menu = None;
         self.library.roots_menu_open = false;
         self.log_filter_menu_open = false;
+        self.device_menu_open = false;
         if self.modal.is_some() {
             self.modal_focus.focus(window, cx);
         } else {
