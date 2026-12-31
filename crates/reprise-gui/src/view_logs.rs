@@ -176,9 +176,14 @@ impl RepriseApp {
                         .gap_1()
                         .text_color(rgb(if sort_desc { pal.fg } else { pal.muted }))
                         .child(self.t("log_col_time"))
-                        .child(widgets::reveal_chevron_right(
-                            if sort_desc { 1.0 } else { 0.0 },
-                            pal.muted,
+                        // DataTable 排序指示器语义：明确的方向箭头（降序向下、升序向上）。
+                        .child(crate::icons::icon(
+                            if sort_desc {
+                                "bars-arrow-down"
+                            } else {
+                                "bars-arrow-up"
+                            },
+                            pal.fg,
                             11.0,
                         )),
                     cx,

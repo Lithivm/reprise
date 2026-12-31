@@ -24,7 +24,9 @@ pub struct LibraryUiState {
     pub albums: Vec<AlbumSummary>,
     /// 单曲视图：全库可见曲目（library_reload 时按 track_sort 拉取）。
     pub tracks: Vec<TrackRow>,
-    pub track_sort: TrackSort,
+    /// 单曲视图排序：None=默认顺序（无指示箭头）；DataTable 规范三态
+    /// 默认→降序→升序→默认，查询层无「无排序」故 None 仍按 TitleAsc 拉。
+    pub track_sort: Option<TrackSort>,
     /// 单曲表格虚拟列表（变高：展开行撑高所在行）。
     pub track_list_state: gpui::ListState,
     /// 渲染快照：过滤后的行与播放队列（gpui::list 渲染项经 entity.update 回读）。
@@ -213,7 +215,7 @@ impl LibraryUiState {
         Self {
             albums: Vec::new(),
             tracks: Vec::new(),
-            track_sort: TrackSort::TitleAsc,
+            track_sort: None,
             track_list_state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(320.0)),
             tracks_view: Arc::new(Vec::new()),
             tracks_playback: Arc::from([]),
@@ -465,7 +467,12 @@ impl RepriseApp {
             library::list_albums(&db, AlbumSort::TitleAsc, None).unwrap_or_default();
         // 单曲视图数据：按当前排序拉全库可见曲目（查询过滤在渲染时做，避免每次输入重查库）。
         self.library.tracks =
-            library::list_tracks(&db, self.library.track_sort, None).unwrap_or_default();
+            library::list_tracks(
+                &db,
+                self.library.track_sort.unwrap_or(TrackSort::TitleAsc),
+                None,
+            )
+            .unwrap_or_default();
         self.library.manual_order =
             LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).album_order;
         self.library.roots = library::list_roots(&db).unwrap_or_default();
@@ -2655,12 +2662,13 @@ impl RepriseApp {
         )
     }
 
-    /// 单曲视图排序切换（持久化 track_sort，独立于专辑排序）。
-    pub fn set_track_sort(&mut self, sort: TrackSort, cx: &mut Context<Self>) {
+    /// 单曲视图排序切换（持久化 track_sort，独立于专辑排序；None=默认顺序）。
+    pub fn set_track_sort(&mut self, sort: Option<TrackSort>, cx: &mut Context<Self>) {
         self.library.track_sort = sort;
         self.settings.track_sort = match sort {
-            TrackSort::TitleAsc => "title_asc",
-            TrackSort::TitleDesc => "title_desc",
+            None => "default",
+            Some(TrackSort::TitleAsc) => "title_asc",
+            Some(TrackSort::TitleDesc) => "title_desc",
         }
         .into();
         if let Err(error) = self
@@ -2789,6 +2797,23 @@ impl RepriseApp {
             None
         };
 
+        // DataTable 排序指示器：当前排序列标旁 12px 方向箭头（未排序不显示）。
+        let sort_arrow = match self.library.track_sort {
+            Some(TrackSort::TitleAsc) => Some("bars-arrow-up"),
+            Some(TrackSort::TitleDesc) => Some("bars-arrow-down"),
+            None => None,
+        };
+        let title_head = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .text_xs()
+            .text_color(rgb(pal.fg))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(self.t("lib_meta_title"))
+            .when_some(sort_arrow, |el, name| {
+                el.child(crate::icons::icon(name, pal.accent, 12.0))
+            });
         let header = |label: &'static str, width: Option<f32>, sort_key: bool| -> gpui::Div {
             let mut cell = div()
                 .text_xs()
@@ -2815,17 +2840,15 @@ impl RepriseApp {
                 el.child(div().w(px(18.0)).flex_shrink_0())
             })
             .child(header(self.t("lib_col_no"), Some(40.0), false))
-            .child(widgets::click(
-                header(self.t("lib_meta_title"), None, true),
-                cx,
-                |this, _, cx| {
-                    let next = match this.library.track_sort {
-                        TrackSort::TitleAsc => TrackSort::TitleDesc,
-                        TrackSort::TitleDesc => TrackSort::TitleAsc,
-                    };
-                    this.set_track_sort(next, cx);
-                },
-            ))
+            .child(widgets::click(title_head, cx, |this, _, cx| {
+                // DataTable 排序规范：未排序 → 降序 → 升序 → 取消（默认顺序）循环。
+                let next = match this.library.track_sort {
+                    None => Some(TrackSort::TitleDesc),
+                    Some(TrackSort::TitleDesc) => Some(TrackSort::TitleAsc),
+                    Some(TrackSort::TitleAsc) => None,
+                };
+                this.set_track_sort(next, cx);
+            }))
             .child(header(self.t("lib_meta_artist"), Some(160.0), false))
             .child(header(self.t("lib_meta_album"), Some(200.0), false))
             .child(header(self.t("lib_meta_format"), Some(56.0), false))

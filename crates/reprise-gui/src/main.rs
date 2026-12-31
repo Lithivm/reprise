@@ -575,10 +575,10 @@ impl RepriseApp {
             library_watcher: None,
             library_watched_roots: Vec::new(),
         };
-        // 单曲视图排序恢复自持久化设置。
+        // 单曲视图排序恢复自持久化设置（default/旧版 title_asc 均为默认顺序态）。
         app.library.track_sort = match app.settings.track_sort.as_str() {
-            "title_desc" => reprise_runtime::library::TrackSort::TitleDesc,
-            _ => reprise_runtime::library::TrackSort::TitleAsc,
+            "title_desc" => Some(reprise_runtime::library::TrackSort::TitleDesc),
+            _ => None,
         };
         app.restore_playback_mode();
         app.refresh_input_styles(cx);
