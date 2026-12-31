@@ -25,7 +25,7 @@ type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
 #[derive(Clone)]
 pub struct PlayerTrackInfo {
     pub subtitle: String,
-    pub cover: Option<Arc<Image>>,
+    pub cover: Option<Arc<gpui::RenderImage>>,
     pub cover_path: Option<String>,
 }
 

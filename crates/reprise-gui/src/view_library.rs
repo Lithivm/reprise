@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, FontWeight, Image, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Pixels, Point, Window, anchored, div, img, prelude::*, px, relative,
+    ClickEvent, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, anchored, div, img, prelude::*, px, relative,
     rgb, rgba,
 };
 use reprise_runtime::library::{
@@ -53,10 +53,10 @@ pub struct LibraryUiState {
     pub errors: Vec<ScanError>,
     pub scan_error: Option<String>,
     pub picking_root: bool,
-    pub cover_cache: HashMap<String, Arc<Image>>,
+    pub cover_cache: HashMap<String, Arc<RenderImage>>,
     pub cover_failed: HashSet<String>,
     /// 封面预载线程结果（library_reload 时取排序头部 N 个，后台读盘）。
-    pub cover_rx: Option<std::sync::mpsc::Receiver<(String, Option<Arc<Image>>)>>,
+    pub cover_rx: Option<std::sync::mpsc::Receiver<(String, Option<Arc<RenderImage>>)>>,
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
@@ -189,6 +189,38 @@ impl BatchField {
 pub struct BatchEditModalState {
     pub paths: Vec<String>,
     pub entries: Vec<(BatchField, bool, Entity<TextInput>)>,
+}
+
+/// 封面上屏前预缩放的最长边：gpui 按原图尺寸上传 GPU 纹理，专辑封面常见
+/// 1400–3000px（解码后数十 MB/张），批量首屏会卡顿；界面显示最大约 300 逻辑
+/// 像素，640px 在 2x 缩放下仍清晰，纹理缩小到 MB 级。
+const COVER_MAX_EDGE: u32 = 640;
+
+/// 解码封面并缩到 COVER_MAX_EDGE，直接产出 RenderImage（BGRA），
+/// 上屏时不再由 gpui 重新解码原图。
+fn decode_cover(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+    use image::ImageDecoder as _;
+    let format = image::guess_format(&bytes).ok()?;
+    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    if img.width().max(img.height()) > COVER_MAX_EDGE {
+        img = img.resize(
+            COVER_MAX_EDGE,
+            COVER_MAX_EDGE,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let mut rgba = img.into_rgba8();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
 
 fn parse_opt_i32(raw: &str) -> Result<Option<i32>, String> {
@@ -569,10 +601,7 @@ impl RepriseApp {
         self.library.cover_rx = Some(rx);
         std::thread::spawn(move || {
             for path in paths {
-                let image = std::fs::read(&path).ok().and_then(|bytes| {
-                    crate::detect_image_format(&bytes)
-                        .map(|format| Arc::new(Image::from_bytes(format, bytes)))
-                });
+                let image = std::fs::read(&path).ok().and_then(decode_cover);
                 if tx.send((path, image)).is_err() {
                     break;
                 }
@@ -929,7 +958,7 @@ impl RepriseApp {
         cx.notify();
     }
 
-    fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<Image>> {
+    fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<RenderImage>> {
         let path = path?;
         if let Some(image) = self.library.cover_cache.get(path) {
             return Some(image.clone());
@@ -937,22 +966,16 @@ impl RepriseApp {
         if self.library.cover_failed.contains(path) {
             return None;
         }
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                self.library.cover_failed.insert(path.to_owned());
-                return None;
-            }
-        };
-        let Some(format) = crate::detect_image_format(&bytes) else {
+        let image = std::fs::read(path).ok().and_then(decode_cover);
+        if let Some(image) = image {
+            self.library
+                .cover_cache
+                .insert(path.to_owned(), image.clone());
+            Some(image)
+        } else {
             self.library.cover_failed.insert(path.to_owned());
-            return None;
-        };
-        let image = Arc::new(Image::from_bytes(format, bytes));
-        self.library
-            .cover_cache
-            .insert(path.to_owned(), image.clone());
-        Some(image)
+            None
+        }
     }
 
     fn edit_input(&mut self, value: &str, cx: &mut Context<Self>) -> Entity<TextInput> {
@@ -3657,7 +3680,7 @@ impl RepriseApp {
         id: gpui::ElementId,
         tag: u64,
         key: String,
-        image: Option<Arc<Image>>,
+        image: Option<Arc<RenderImage>>,
         size: f32,
         large: bool,
         target: CoverTarget,
