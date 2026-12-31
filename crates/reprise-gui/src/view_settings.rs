@@ -240,39 +240,49 @@ impl RepriseApp {
                     self.settings.downmix_multichannel,
                 )),
             );
-        // 信号处理（SP-EXT-01）：总开关默认关，关闭时全部 DSP 旁路、比特完美输出不受影响；
-        // 淡入淡出与 gapless 在引擎层互斥（fade>0 强制重协商衔接）。
+        // 信号处理卡（重排）：总开关行 + 播放行为区（无缝/淡入淡出）+ 均衡器区；
+        // 总开关关时两区整体灰化（禁用关系可视化，不再靠用户记规则）。
         let fade_opt = self.settings.processing_fade_ms.to_string();
-        let processing = self
-            .settings_group("processing_group", "processing_hint")
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.toggle(
-                        cx,
-                        8,
-                        self.t("processing_enable"),
-                        self.settings.processing_enabled,
-                    ))
-                    .child(self.toggle(
-                        cx,
-                        9,
-                        self.t("processing_gapless"),
-                        self.settings.processing_gapless,
-                    )),
-            )
-            .child(
-                div().flex().flex_wrap().gap_3().child(self.dropdown(
+        let processing = {
+            let enabled = self.settings.processing_enabled;
+            let behavior = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(self.toggle(
                     cx,
-                    "set_processing_fade",
-                    self.t("processing_fade"),
-                    processing_fade_options(),
-                    &fade_opt,
-                )),
-            )
-            .child(self.eq_row(cx));
+                    9,
+                    self.t("processing_gapless"),
+                    self.settings.processing_gapless,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_sm().child(self.t("processing_fade")))
+                        .child(widgets::dropdown(
+                            cx,
+                            pal,
+                            "set_processing_fade",
+                            &fade_opt,
+                            processing_fade_options()
+                                .iter()
+                                .map(|&key| (key, key.to_string()))
+                                .collect(),
+                            apply_dropdown,
+                        )),
+                );
+            let behavior = if enabled {
+                behavior
+            } else {
+                behavior.opacity(0.45)
+            };
+            self.settings_group("processing_group", "processing_hint")
+                .child(self.toggle(cx, 8, self.t("processing_enable"), enabled))
+                .child(behavior)
+                .child(self.eq_row(cx))
+        };
         // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）；三开关并排一行。
         // 无卡片壳：与其他页的平铺区段一致（标题 + 提示 + 开关行）。
         let mut search_sources = div()
@@ -597,19 +607,52 @@ impl RepriseApp {
     /// （参考 Roon DSP「上曲线下参数」布局；直接铺在卡片上，不折叠弹窗）。
     fn eq_row(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
+        let eq_on = self.settings.eq_enabled;
+        // 曲线 + 参数区：EQ 关时整体灰化（开关本身保持正常亮度）。
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.eq_curve_editor(cx))
+            .child(self.eq_band_params(cx));
+        let body = if eq_on { body } else { body.opacity(0.45) };
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.toggle(cx, 10, self.t("eq_enable"), self.settings.eq_enabled))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(self.toggle(cx, 10, self.t("eq_enable"), eq_on))
+                    .child(widgets::ghost_icon_button(
+                        "eq-restore",
+                        "arrow-path",
+                        self.t("eq_restore"),
+                        pal,
+                        cx,
+                        |this, _, cx| {
+                            let defaults = crate::settings::Settings::default();
+                            this.settings.eq_enabled = defaults.eq_enabled;
+                            this.settings.eq_preamp_db = defaults.eq_preamp_db;
+                            this.settings.eq_band_enabled = defaults.eq_band_enabled;
+                            this.settings.eq_band_freq = defaults.eq_band_freq;
+                            this.settings.eq_band_kind = defaults.eq_band_kind;
+                            this.settings.eq_band_gain_db = defaults.eq_band_gain_db;
+                            this.settings.eq_band_q = defaults.eq_band_q;
+                            this.eq_selected = 0;
+                            this.apply_settings(cx);
+                        },
+                    )),
+            )
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(pal.muted))
                     .child(self.t("eq_hint")),
             )
-            .child(self.eq_curve_editor(cx))
-            .child(self.eq_band_params(cx))
+            .child(body)
     }
 
     /// 响应曲线编辑器：canvas 画网格/级联响应曲线/段圆点；
@@ -769,18 +812,19 @@ impl RepriseApp {
                             let color = if enabled { zero_color } else { grid_color };
                             window.paint_path(path, rgba(((u32::from(color)) << 8) | 0x66));
                         }
-                        // 段圆点（禁用段暗淡；选中段外圈加亮）
+                        // 段圆点：中性配色（启用 fg / 禁用 muted），选中段亮圈；不再用彩虹色。
                         for band in &paint_bands {
                             let x = origin.x + px(eq_curve_x(band.freq, width));
                             let y = origin.y + px(eq_curve_y(band.gain_db, height));
                             let radius = if band.selected { 7.0 } else { 5.5 };
                             let alpha: u32 = if band.band_enabled { 0xE6 } else { 0x55 };
+                            let dot_color = if band.band_enabled { curve_color } else { zero_color };
                             let dot = Bounds::new(
                                 point(x - px(radius), y - px(radius)),
                                 size(px(radius * 2.0), px(radius * 2.0)),
                             );
                             window.paint_quad(
-                                fill(dot, rgba((band.color << 8) | u32::from(alpha)))
+                                fill(dot, rgba(((u32::from(dot_color)) << 8) | u32::from(alpha)))
                                     .corner_radii(px(radius))
                                     .border_widths(Edges::all(px(1.0)))
                                     .border_color(if band.selected {
@@ -973,68 +1017,69 @@ impl RepriseApp {
                                 "preamp",
                                 (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
                                 &preamp_current,
-                            ))
-                            .child(widgets::ghost_icon_button(
-                                "eq-restore",
-                                "arrow-path",
-                                self.t("eq_restore"),
-                                pal,
-                                cx,
-                                |this, _, cx| {
-                                    let defaults = crate::settings::Settings::default();
-                                    this.settings.eq_enabled = defaults.eq_enabled;
-                                    this.settings.eq_preamp_db = defaults.eq_preamp_db;
-                                    this.settings.eq_band_enabled = defaults.eq_band_enabled;
-                                    this.settings.eq_band_freq = defaults.eq_band_freq;
-                                    this.settings.eq_band_kind = defaults.eq_band_kind;
-                                    this.settings.eq_band_gain_db = defaults.eq_band_gain_db;
-                                    this.settings.eq_band_q = defaults.eq_band_q;
-                                    this.eq_selected = 0;
-                                    this.apply_settings(cx);
-                                },
                             )),
                     ),
             )
+            // 四个下拉均分一行（频点/类型/增益/Q）。
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .gap_2()
-                    .child(self.dropdown_owned_eq(
-                        cx,
-                        format!("eq_freq_{index}").into(),
-                        "eq_freq",
-                        freq_options,
-                        &freq,
-                    ))
-                    .child(self.dropdown_owned_eq(
-                        cx,
-                        format!("eq_kind_{index}").into(),
-                        "eq_kind",
-                        vec![
-                            "lowshelf".to_owned(),
-                            "peaking".to_owned(),
-                            "highshelf".to_owned(),
-                        ],
-                        &kind_current,
-                    ))
-                    .child(self.dropdown_owned_eq(
-                        cx,
-                        format!("eq_gain_{index}").into(),
-                        "eq_gain",
-                        (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
-                        &format!(
-                            "{}",
-                            self.settings.eq_band_gain_db[index].round() as i64
-                        ),
-                    ))
-                    .child(self.dropdown_owned_eq(
-                        cx,
-                        format!("eq_q_{index}").into(),
-                        "eq_q",
-                        eq_q_options(),
-                        &eq_q_key(self.settings.eq_band_q[index]),
-                    )),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.dropdown_owned_eq(
+                                cx,
+                                format!("eq_freq_{index}").into(),
+                                "eq_freq",
+                                freq_options,
+                                &freq,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.dropdown_owned_eq(
+                                cx,
+                                format!("eq_kind_{index}").into(),
+                                "eq_kind",
+                                vec![
+                                    "lowshelf".to_owned(),
+                                    "peaking".to_owned(),
+                                    "highshelf".to_owned(),
+                                ],
+                                &kind_current,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.dropdown_owned_eq(
+                                cx,
+                                format!("eq_gain_{index}").into(),
+                                "eq_gain",
+                                (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
+                                &format!(
+                                    "{}",
+                                    self.settings.eq_band_gain_db[index].round() as i64
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.dropdown_owned_eq(
+                                cx,
+                                format!("eq_q_{index}").into(),
+                                "eq_q",
+                                eq_q_options(),
+                                &eq_q_key(self.settings.eq_band_q[index]),
+                            )),
+                    ),
             )
     }
 
