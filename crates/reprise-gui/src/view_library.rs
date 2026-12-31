@@ -2558,7 +2558,7 @@ impl RepriseApp {
                 return self.render_album_detail(&detail, viewport_height, window, cx);
             }
         }
-        let mut page = widgets::page();
+        let mut page = widgets::page().pt(px(metrics::MD));
 
         // 工具栏：搜索 + 扫描状态在左，排序/重扫/添加目录图标右对齐。
         let query_text = self.library.query.read(cx).content();
@@ -2699,7 +2699,7 @@ impl RepriseApp {
             toolbar = toolbar.child(div().text_sm().text_color(rgb(color)).child(scan_text));
         }
         toolbar = toolbar
-            .pb(px(metrics::XXL))
+            .pb(px(metrics::MD))
             .border_b_1()
             .border_color(rgb(pal.border))
             .child(div().flex_1())
