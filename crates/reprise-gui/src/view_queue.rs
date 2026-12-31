@@ -9,11 +9,7 @@ use crate::{ItemStatus, RepriseApp, fmt_speed, widgets};
 impl RepriseApp {
     pub fn view_queue(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Div {
         let pal = self.pal();
-        let mut page = widgets::page().child(widgets::page_header(
-            pal,
-            self.t("tab_download_tasks"),
-            self.t("queue_subtitle"),
-        ));
+        let mut page = widgets::page();
         if self.queue.is_empty() {
             return page.child(widgets::empty(
                 pal,

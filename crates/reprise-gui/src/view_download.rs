@@ -150,13 +150,7 @@ impl RepriseApp {
                         .child(self.t("search_select_source")),
                 )
             });
-        let page = widgets::page()
-            .child(widgets::page_header(
-                pal,
-                self.t("tab_download"),
-                self.t("download_subtitle"),
-            ))
-            .child(controls);
+        let page = widgets::page().child(controls);
         if self.searching {
             return page.child(widgets::empty(
                 pal,

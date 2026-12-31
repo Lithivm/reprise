@@ -31,7 +31,6 @@ const TEST_URLS: [&str; 3] = [
 
 impl RepriseApp {
     pub fn view_account(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
-        let pal = self.pal();
         let cards = div()
             .flex()
             .flex_col()
@@ -40,13 +39,7 @@ impl RepriseApp {
             .child(self.account_card(0, window, cx))
             .child(self.account_card(1, window, cx))
             .child(self.account_card(2, window, cx));
-        widgets::page()
-            .child(widgets::page_header(
-                pal,
-                self.t("tab_download_sources"),
-                self.t("account_subtitle"),
-            ))
-            .child(widgets::scroll("account-scroll").child(cards))
+        widgets::page().child(widgets::scroll("account-scroll").child(cards))
     }
 
     fn account_logged_in(&self, idx: usize) -> bool {
