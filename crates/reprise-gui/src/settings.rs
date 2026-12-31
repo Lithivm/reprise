@@ -6,7 +6,7 @@
 //!   CLI 解析时跳过该段（见 reprise-cli config.rs）。
 
 use reprise_runtime::library::{ReplayGainMode, ReplayGainSettings};
-use reprise_runtime::player::{OutputPreference, RepeatMode};
+use reprise_runtime::player::{EqBandKind, EqConfig, OutputPreference, RepeatMode};
 use std::path::Path;
 
 pub const CONFIG_PATH: &str = "reprise.toml";
@@ -67,6 +67,16 @@ pub struct Settings {
     pub processing_gapless: bool,
     /// 淡入淡出时长毫秒（0=禁用）。
     pub processing_fade_ms: u32,
+    /// 参数 EQ 总开关（EqConfig.enabled）。
+    pub eq_enabled: bool,
+    /// EQ 前级偏移（dB，防削波用负值）。
+    pub eq_preamp_db: f64,
+    /// 16 段参数：开关/频点(Hz)/类型 key/增益(dB)/Q。
+    pub eq_band_enabled: [bool; 16],
+    pub eq_band_freq: [f64; 16],
+    pub eq_band_kind: [String; 16],
+    pub eq_band_gain_db: [f64; 16],
+    pub eq_band_q: [f64; 16],
     /// 是否同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）。
     pub replaygain_write_r128: bool,
     pub playback_endpoint_id: String,
@@ -115,6 +125,18 @@ impl Default for Settings {
             processing_enabled: false,
             processing_gapless: true,
             processing_fade_ms: 0,
+            eq_enabled: false,
+            eq_preamp_db: 0.0,
+            eq_band_enabled: [false; 16],
+            eq_band_freq: [0.0; 16], // 默认频点由 eq_config() 取 flat_16 ISO 序列
+            eq_band_kind: {
+                let mut kinds = vec!["lowshelf".to_owned()];
+                kinds.extend(std::iter::repeat("peaking".to_owned()).take(14));
+                kinds.push("highshelf".to_owned());
+                kinds.try_into().unwrap()
+            },
+            eq_band_gain_db: [0.0; 16],
+            eq_band_q: [1.1; 16],
             replaygain_write_r128: false,
             playback_endpoint_id: String::new(),
             playback_endpoint_name: String::new(),
@@ -155,6 +177,32 @@ fn num_val(table: &toml::Table, key: &str, fallback: u32) -> u32 {
         .unwrap_or(fallback as i64) as u32
 }
 
+/// 定长 [f64; N] 数组读取：元素不足或类型不符时整体回退（None）。
+fn float_array<const N: usize>(table: &toml::Table, key: &str) -> Option<[f64; N]> {
+    let items = table.get(key)?.as_array()?;
+    if items.len() != N {
+        return None;
+    }
+    let mut out = [0.0; N];
+    for (index, item) in items.iter().enumerate() {
+        out[index] = item.as_float().or_else(|| item.as_integer().map(|i| i as f64))?;
+    }
+    Some(out)
+}
+
+/// 定长 [bool; N] 数组读取。
+fn bool_array<const N: usize>(table: &toml::Table, key: &str) -> Option<[bool; N]> {
+    let items = table.get(key)?.as_array()?;
+    if items.len() != N {
+        return None;
+    }
+    let mut out = [false; N];
+    for (index, item) in items.iter().enumerate() {
+        out[index] = item.as_bool()?;
+    }
+    Some(out)
+}
+
 fn str_list(table: &toml::Table, key: &str, fallback: Vec<String>) -> Vec<String> {
     table
         .get(key)
@@ -174,6 +222,22 @@ impl Settings {
             preamp_db: self.replaygain_preamp_db,
             prevent_clipping: self.replaygain_prevent_clipping,
         }
+    }
+
+    /// 参数 EQ 配置：默认频点/类型取 flat_16 的 ISO 266 序列，覆盖为已持久化的参数。
+    pub fn eq_config(&self) -> EqConfig {
+        let mut config = EqConfig::flat_16();
+        config.enabled = self.eq_enabled;
+        config.preamp_db = self.eq_preamp_db;
+        for index in 0..16 {
+            let band = &mut config.bands[index];
+            band.enabled = self.eq_band_enabled[index];
+            band.freq = self.eq_band_freq[index];
+            band.gain_db = self.eq_band_gain_db[index];
+            band.q = self.eq_band_q[index];
+            band.kind = EqBandKind::from_key(&self.eq_band_kind[index]).unwrap_or(band.kind);
+        }
+        config
     }
 
     /// 读取 `reprise.toml`（不存在则全默认）。解析失败不致命：回默认值。
@@ -254,6 +318,35 @@ impl Settings {
             s.processing_enabled = bool_val(gui, "processing_enabled", s.processing_enabled);
             s.processing_gapless = bool_val(gui, "processing_gapless", s.processing_gapless);
             s.processing_fade_ms = num_val(gui, "processing_fade_ms", s.processing_fade_ms);
+            s.eq_enabled = bool_val(gui, "eq_enabled", s.eq_enabled);
+            s.eq_preamp_db = float_val(gui, "eq_preamp_db", s.eq_preamp_db);
+            if let (Some(enabled), Some(freqs), Some(kinds), Some(gains), Some(qs)) = (
+                bool_array::<16>(gui, "eq_band_enabled"),
+                float_array::<16>(gui, "eq_band_freq"),
+                gui.get("eq_band_kind").and_then(toml::Value::as_array).map(
+                    |items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    },
+                ),
+                float_array::<16>(gui, "eq_band_gain_db"),
+                float_array::<16>(gui, "eq_band_q"),
+            ) {
+                for index in 0..16 {
+                    s.eq_band_enabled[index] = enabled[index];
+                    s.eq_band_freq[index] = freqs[index];
+                    s.eq_band_gain_db[index] = gains[index];
+                    s.eq_band_q[index] = qs[index];
+                    if let Some(kind) = kinds.get(index) {
+                        if EqBandKind::from_key(kind).is_some() {
+                            s.eq_band_kind[index] = kind.clone();
+                        }
+                    }
+                }
+            }
             s.track_sort = str_val(gui, "track_sort", &s.track_sort);
             s.log_sort_desc = bool_val(gui, "log_sort_desc", s.log_sort_desc);
             s.playback_endpoint_id = str_val(gui, "playback_endpoint_id", "");
@@ -422,6 +515,56 @@ impl Settings {
         gui.insert(
             "processing_fade_ms".into(),
             toml::Value::Integer(self.processing_fade_ms as i64),
+        );
+        gui.insert("eq_enabled".into(), toml::Value::Boolean(self.eq_enabled));
+        gui.insert(
+            "eq_preamp_db".into(),
+            toml::Value::Float(self.eq_preamp_db),
+        );
+        gui.insert(
+            "eq_band_enabled".into(),
+            toml::Value::Array(
+                self.eq_band_enabled
+                    .iter()
+                    .map(|v| toml::Value::Boolean(*v))
+                    .collect(),
+            ),
+        );
+        gui.insert(
+            "eq_band_freq".into(),
+            toml::Value::Array(
+                self.eq_band_freq
+                    .iter()
+                    .map(|v| toml::Value::Float(*v))
+                    .collect(),
+            ),
+        );
+        gui.insert(
+            "eq_band_kind".into(),
+            toml::Value::Array(
+                self.eq_band_kind
+                    .iter()
+                    .map(|v| toml::Value::String(v.clone()))
+                    .collect(),
+            ),
+        );
+        gui.insert(
+            "eq_band_gain_db".into(),
+            toml::Value::Array(
+                self.eq_band_gain_db
+                    .iter()
+                    .map(|v| toml::Value::Float(*v))
+                    .collect(),
+            ),
+        );
+        gui.insert(
+            "eq_band_q".into(),
+            toml::Value::Array(
+                self.eq_band_q
+                    .iter()
+                    .map(|v| toml::Value::Float(*v))
+                    .collect(),
+            ),
         );
         gui.insert(
             "replaygain_write_r128".into(),

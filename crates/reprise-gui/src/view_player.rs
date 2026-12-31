@@ -135,6 +135,13 @@ pub struct PlayerUi {
     asio_panel: Option<mpsc::Receiver<Result<(), String>>>,
 }
 
+impl PlayerUi {
+    /// 设置变更后实时下发 EQ（config 与当前一致时引擎不触发交叉淡变）。
+    pub(crate) fn set_eq(&mut self, config: reprise_runtime::player::EqConfig) {
+        self.player.set_eq(config);
+    }
+}
+
 impl RepriseApp {
     pub fn enqueue_library_track(
         &mut self,
@@ -1373,6 +1380,11 @@ impl RepriseApp {
                 self.settings.processing_fade_ms
             } else {
                 0
+            });
+        self.player.set_eq(if self.settings.processing_enabled {
+                self.settings.eq_config()
+            } else {
+                reprise_runtime::player::EqConfig::flat_16()
             });
         self.player.player.update_output(
             &self.settings.playback_endpoint_id,

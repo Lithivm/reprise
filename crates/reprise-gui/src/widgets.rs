@@ -18,7 +18,7 @@ use std::time::Instant;
 use std::rc::Rc;
 
 pub struct Dropdown {
-    id: &'static str,
+    id: SharedString,
     bounds: gpui::Bounds<Pixels>,
     options: Vec<(String, String)>,
     current: String,
@@ -54,11 +54,12 @@ pub fn dropdown(
 pub fn dropdown_owned(
     cx: &mut Context<RepriseApp>,
     pal: Palette,
-    id: &'static str,
+    id: impl Into<SharedString>,
     current: &str,
     options: Vec<(String, String)>,
     select: fn(&mut RepriseApp, &mut Context<RepriseApp>, &str, &str),
 ) -> Stateful<Div> {
+    let id: SharedString = id.into();
     let display = options
         .iter()
         .find(|(key, _)| *key == current)
@@ -66,8 +67,9 @@ pub fn dropdown_owned(
     let current = current.to_owned();
     let measured = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<Pixels>::default()));
     let capture = measured.clone();
+    let trigger_id = id.clone();
     let trigger = div()
-        .id(id)
+        .id(trigger_id)
         .relative()
         .flex()
         .items_center()
@@ -96,7 +98,7 @@ pub fn dropdown_owned(
             .position(|(key, _)| key == &current)
             .unwrap_or(0);
         this.open_drop = Some(Dropdown {
-            id,
+            id: id.clone(),
             bounds: measured.get(),
             options: options.clone(),
             current: current.clone(),
@@ -122,16 +124,17 @@ impl RepriseApp {
     pub fn dropdown_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.open_drop.as_ref()?;
         let pal = self.pal();
-        let (id, select, highlighted) = (menu.id, menu.select, menu.highlighted);
+        let (id, select, highlighted) = (menu.id.clone(), menu.select, menu.highlighted);
         let rows = menu
             .options
             .iter()
             .enumerate()
             .map(|(index, (key, label))| {
+                let id = id.clone();
                 let selected = key == &menu.current;
                 let key = key.clone();
                 let row = div()
-                    .id((id, index))
+                    .id(gpui::ElementId::named_usize(id.clone(), index))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -154,7 +157,7 @@ impl RepriseApp {
                         el.child(icon("check", pal.accent_text, 13.0))
                     });
                 click(row, cx, move |this, window, cx| {
-                    select(this, cx, id, &key);
+                    select(this, cx, id.as_ref(), &key);
                     this.close_dropdown(window, cx);
                 })
             });
@@ -165,7 +168,7 @@ impl RepriseApp {
             .flex_col()
             .text_sm()
             .shadow_lg()
-            .child(scroll(id).max_h(px(220.0)).children(rows));
+            .child(scroll(id.clone()).max_h(px(220.0)).children(rows));
         let anchored = gpui::anchored()
             .attach(menu.bounds, gpui::Anchor::BottomLeft)
             .offset(gpui::point(px(0.0), px(metrics::XS)))
@@ -201,11 +204,11 @@ impl RepriseApp {
                         "enter" | "space" => {
                             let index = menu.highlighted.min(menu.options.len().saturating_sub(1));
                             let (id, key, select) = (
-                                menu.id,
+                                menu.id.clone(),
                                 menu.options[index].0.clone(),
                                 menu.select,
                             );
-                            select(this, cx, id, &key);
+                            select(this, cx, &id, &key);
                             this.close_dropdown(window, cx);
                         }
                         key
@@ -413,7 +416,7 @@ pub fn modal_footer(
     row
 }
 
-pub fn scroll(id: &'static str) -> Stateful<Div> {
+pub fn scroll(id: impl Into<ElementId>) -> Stateful<Div> {
     div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll()
 }
 

@@ -135,15 +135,19 @@ impl Status {
     }
 
     fn set_eq(&self, config: EqConfig) {
-        *self.eq_config.lock().unwrap() = config;
-        self.eq_rev.fetch_add(1, Ordering::Relaxed);
+        let mut current = self.eq_config.lock().unwrap();
+        if *current != config {
+            *current = config;
+            drop(current);
+            self.eq_rev.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// (当前配置，配置修订号)。
     fn eq_config(&self) -> (EqConfig, u64) {
         (
             self.eq_config.lock().unwrap().clone(),
-            self.eq_rev.load(Ordering::Relaxed),
+            self.eq_rev.load(Ordering::Acquire),
         )
     }
 

@@ -9,7 +9,8 @@ use crate::RepriseApp;
 use crate::i18n::{Lang, quality_label};
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
 use crate::view_download::sources_capsules;
-use crate::widgets::{self, ChainEdit};
+use crate::widgets::{self, ButtonKind, ChainEdit};
+use reprise_runtime::player::EqConfig;
 use reprise_runtime::sources::Source;
 
 impl RepriseApp {
@@ -265,7 +266,8 @@ impl RepriseApp {
                     processing_fade_options(),
                     &fade_opt,
                 )),
-            );
+            )
+            .child(self.eq_row(cx));
         // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）；三开关并排一行。
         // 无卡片壳：与其他页的平铺区段一致（标题 + 提示 + 开关行）。
         let mut search_sources = div()
@@ -367,6 +369,7 @@ impl RepriseApp {
         if let Err(error) = self.settings.save(std::path::Path::new(CONFIG_PATH)) {
             self.toast_error(self.t("save_failed"), error.to_string());
         }
+        self.sync_eq();
         cx.notify();
     }
 
@@ -564,6 +567,7 @@ impl RepriseApp {
                     4 => this.settings.downmix_multichannel = !this.settings.downmix_multichannel,
                     8 => this.settings.processing_enabled = !this.settings.processing_enabled,
                     9 => this.settings.processing_gapless = !this.settings.processing_gapless,
+                    10 => this.settings.eq_enabled = !this.settings.eq_enabled,
                     5 | 6 | 7 => {
                         // 跨源搜索源开关：与搜索页共享同一份状态，走搜索态持久化。
                         let index = which - 5;
@@ -575,6 +579,234 @@ impl RepriseApp {
                 this.apply_settings(cx);
             },
         )
+    }
+
+    /// 信号处理卡内的参数 EQ 行：开关 + 编辑参数按钮（弹窗）。
+    fn eq_row(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(self.toggle(cx, 10, self.t("eq_enable"), self.settings.eq_enabled))
+            .child(widgets::text_button(
+                "eq-edit-open",
+                Some("sliders"),
+                self.t("eq_edit"),
+                pal,
+                ButtonKind::Secondary,
+                false,
+                cx,
+                |this, window, cx| {
+                    this.eq_modal = true;
+                    this.modal_focus.focus(window, cx);
+                    cx.notify();
+                },
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("eq_hint")),
+            )
+    }
+
+    /// 设置变更后实时下发 EQ（播放中平滑交叉淡变；总开关关时下发全平坦配置）。
+    fn sync_eq(&mut self) {
+        let config = if self.settings.processing_enabled {
+            self.settings.eq_config()
+        } else {
+            EqConfig::flat_16()
+        };
+        self.player.set_eq(config);
+    }
+
+    /// 参数 EQ 编辑弹窗：Preamp + 16 段参数表（开关/频点/类型/增益/Q）。
+    pub fn render_eq_modal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let close = widgets::icon_button(
+            "eq-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                this.eq_modal = false;
+                cx.notify();
+            },
+        );
+
+        // Preamp：整数 dB 下拉（带标题，复用弹窗下拉）。
+        let preamp_current = format!("{}", self.settings.eq_preamp_db.round() as i64);
+        let preamp_row = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("eq_preamp")),
+            )
+            .child(self.dropdown_owned_eq(
+                cx,
+                "eq_preamp".into(),
+                "preamp",
+                (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
+                &preamp_current,
+            ));
+
+        // 16 段参数表：单列 16 行（开关/频点/类型/增益/Q），弹窗内滚动。
+        let band_row = |this: &mut RepriseApp, cx: &mut Context<Self>, index: usize| {
+            let pal = this.pal();
+            let freq = eq_freq_key(this.settings.eq_band_freq[index]);
+            let gain = format!("{}", this.settings.eq_band_gain_db[index].round() as i64);
+            let q = eq_q_key(this.settings.eq_band_q[index]);
+            let kind = this.settings.eq_band_kind[index].clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(widgets::checkbox(
+                    ("eq-band-check", index as u32),
+                    this.settings.eq_band_enabled[index],
+                    pal,
+                    cx,
+                    move |this, _, cx| {
+                        this.settings.eq_band_enabled[index] =
+                            !this.settings.eq_band_enabled[index];
+                        this.apply_settings(cx);
+                    },
+                ))
+                .child(this.dropdown_owned_eq(
+                    cx,
+                    format!("eq_freq_{index}").into(),
+                    "eq_freq",
+                    eq_freq_options(),
+                    &freq,
+                ))
+                .child(this.dropdown_owned_eq(
+                    cx,
+                    format!("eq_kind_{index}").into(),
+                    "eq_kind",
+                    vec!["lowshelf".to_owned(), "peaking".to_owned(), "highshelf".to_owned()],
+                    &kind,
+
+                ))
+                .child(this.dropdown_owned_eq(
+                    cx,
+                    format!("eq_gain_{index}").into(),
+                    "eq_gain",
+                    (-12i64..=12)
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>(),
+                    &gain,
+                ))
+                .child(this.dropdown_owned_eq(
+                    cx,
+                    format!("eq_q_{index}").into(),
+                    "eq_q",
+                    eq_q_options(),
+                    &q,
+                ))
+        };
+        let mut rows = div().flex().flex_col().gap_2().child(preamp_row);
+        for index in 0..16 {
+            rows = rows.child(band_row(self, cx, index));
+        }
+        let restore = widgets::text_button(
+            "eq-restore",
+            None,
+            self.t("eq_restore"),
+            pal,
+            ButtonKind::Secondary,
+            false,
+            cx,
+            |this, _, cx| {
+                let defaults = crate::settings::Settings::default();
+                this.settings.eq_enabled = defaults.eq_enabled;
+                this.settings.eq_preamp_db = defaults.eq_preamp_db;
+                this.settings.eq_band_enabled = defaults.eq_band_enabled;
+                this.settings.eq_band_freq = defaults.eq_band_freq;
+                this.settings.eq_band_kind = defaults.eq_band_kind;
+                this.settings.eq_band_gain_db = defaults.eq_band_gain_db;
+                this.settings.eq_band_q = defaults.eq_band_q;
+                this.apply_settings(cx);
+            },
+        );
+        let done = widgets::text_button(
+            "eq-done",
+            Some("check"),
+            self.t("close"),
+            pal,
+            ButtonKind::Primary,
+            false,
+            cx,
+            |this, _, cx| {
+                this.eq_modal = false;
+                cx.notify();
+            },
+        );
+        let body = widgets::modal_body(
+            widgets::scroll("eq-modal-body").child(rows),
+        );
+        let panel = widgets::panel(pal)
+            .flex()
+            .flex_col()
+            .w(px(740.0))
+            .h(px(560.0))
+            .min_h_0()
+            .shadow_lg()
+            .child(widgets::modal_header(pal, self.t("eq_title"), close))
+            .child(body)
+            .child(widgets::modal_footer(pal, Some(restore), [done]));
+        widgets::modal_base(pal, &self.modal_focus, panel).on_key_down(
+            cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.eq_modal = false;
+                    cx.notify();
+                }
+            }),
+        )
+    }
+
+    /// 弹窗内下拉：动态 id + 共享浮层（apply_dropdown 统一处理写入）。
+    fn dropdown_owned_eq(
+        &mut self,
+        cx: &mut Context<Self>,
+        id: SharedString,
+        group: &'static str,
+        options: Vec<String>,
+        current: &str,
+    ) -> gpui::Div {
+        let pal = self.pal();
+        let labels: Vec<(String, String)> = options
+            .iter()
+            .map(|key| (key.clone(), self.eq_option_label(group, key)))
+            .collect();
+        div().child(widgets::dropdown_owned(
+            cx,
+            pal,
+            id,
+            current,
+            labels,
+            apply_dropdown,
+        ))
+    }
+
+    fn eq_option_label(&self, group: &str, key: &str) -> String {
+        match group {
+            "eq_freq" => eq_freq_label(key),
+            "eq_kind" => match key {
+                "lowshelf" => self.t("eq_kind_lowshelf").to_owned(),
+                "highshelf" => self.t("eq_kind_highshelf").to_owned(),
+                _ => self.t("eq_kind_peaking").to_owned(),
+            },
+            "eq_q" => eq_q_label(key),
+            _ => key.to_owned(),
+        }
     }
 }
 
@@ -599,6 +831,37 @@ fn apply_dropdown(this: &mut RepriseApp, cx: &mut Context<RepriseApp>, id: &str,
         "set_replaygain_preamp" => {
             this.settings.replaygain_preamp_db = opt.parse().unwrap_or(0.0);
         }
+        "eq_preamp" => {
+            this.settings.eq_preamp_db = opt.parse().unwrap_or(0.0) as f64;
+        }
+        id if id.starts_with("eq_freq_") => {
+            if let Ok(index) = id["eq_freq_".len()..].parse::<usize>() {
+                if index < 16 {
+                    this.settings.eq_band_freq[index] = opt.parse().unwrap_or(0.0);
+                }
+            }
+        }
+        id if id.starts_with("eq_kind_") => {
+            if let Ok(index) = id["eq_kind_".len()..].parse::<usize>() {
+                if index < 16 {
+                    this.settings.eq_band_kind[index] = opt.to_owned();
+                }
+            }
+        }
+        id if id.starts_with("eq_gain_") => {
+            if let Ok(index) = id["eq_gain_".len()..].parse::<usize>() {
+                if index < 16 {
+                    this.settings.eq_band_gain_db[index] = opt.parse().unwrap_or(0.0);
+                }
+            }
+        }
+        id if id.starts_with("eq_q_") => {
+            if let Ok(index) = id["eq_q_".len()..].parse::<usize>() {
+                if index < 16 {
+                    this.settings.eq_band_q[index] = opt.parse().unwrap_or(1.1);
+                }
+            }
+        }
         _ => {}
     }
     this.apply_settings(cx);
@@ -620,4 +883,55 @@ fn replaygain_preamp_options() -> &'static [&'static str] {
 
 fn processing_fade_options() -> &'static [&'static str] {
     &["0", "50", "100", "250", "500"]
+}
+
+/// ISO 266 1/3 倍频程中心频率序列（20 Hz–20 kHz，与 EQ 引擎默认 16 段同源）。
+fn eq_freq_options() -> Vec<String> {
+    [
+        "20", "25", "31.5", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315",
+        "400", "500", "630", "800", "1000", "1250", "1600", "2000", "2500", "3150", "4000",
+        "5000", "6300", "8000", "10000", "12500", "16000", "20000",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// 频点 key 归一化（与 eq_freq_options 的字符串格式一致，否则下拉无法匹配当前值）。
+fn eq_freq_key(freq: f64) -> String {
+    let mut best = (f64::INFINITY, "1000".to_owned());
+    for key in eq_freq_options() {
+        let value = key.parse::<f64>().unwrap_or(0.0);
+        let diff = (value - freq).abs();
+        if diff < best.0 {
+            best = (diff, key);
+        }
+    }
+    best.1
+}
+
+fn eq_freq_label(key: &str) -> String {
+    format!("{} Hz", key)
+}
+
+/// Q 选项（key 与值同格式，保留两位以内小数）。
+fn eq_q_options() -> Vec<String> {
+    ["0.5", "0.71", "1", "1.1", "1.41", "2", "4"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn eq_q_key(q: f64) -> String {
+    let rounded = (q * 100.0).round() / 100.0;
+    let exact = format!("{}", rounded);
+    let trimmed = exact.trim_end_matches('0').trim_end_matches('.');
+    eq_q_options()
+        .into_iter()
+        .find(|key| key.parse::<f64>().is_ok_and(|v| (v - rounded).abs() < 0.005))
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+fn eq_q_label(key: &str) -> String {
+    key.to_string()
 }
