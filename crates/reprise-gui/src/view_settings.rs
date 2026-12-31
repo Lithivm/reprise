@@ -3,14 +3,19 @@
 
 use std::path::Path;
 
-use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Bounds, Context, DispatchPhase, Edges, FontWeight, InteractiveElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
+    SharedString, Styled, div, fill, point, px, relative, rgb, rgba, size, canvas,
+};
 
 use crate::RepriseApp;
 use crate::i18n::{Lang, quality_label};
 use crate::settings::{CONFIG_PATH, resolve_out_dir};
 use crate::view_download::sources_capsules;
-use crate::widgets::{self, ButtonKind, ChainEdit};
-use reprise_runtime::player::EqConfig;
+use crate::widgets::{self, ChainEdit};
+use reprise_runtime::player::{BiquadCoeffs, EqBandKind, EqConfig, rbj_coefficients};
 use reprise_runtime::sources::Source;
 
 impl RepriseApp {
@@ -582,35 +587,411 @@ impl RepriseApp {
     }
 
     /// 信号处理卡内的参数 EQ 行：开关 + 编辑参数按钮（弹窗）。
+    /// 信号处理卡内的参数 EQ 区：开关 + 响应曲线编辑器 + 选中段参数行
+    /// （参考 Roon DSP「上曲线下参数」布局；直接铺在卡片上，不折叠弹窗）。
     fn eq_row(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         div()
             .flex()
-            .items_center()
+            .flex_col()
             .gap_3()
             .child(self.toggle(cx, 10, self.t("eq_enable"), self.settings.eq_enabled))
-            .child(widgets::text_button(
-                "eq-edit-open",
-                Some("sliders"),
-                self.t("eq_edit"),
-                pal,
-                ButtonKind::Secondary,
-                false,
-                cx,
-                |this, window, cx| {
-                    this.eq_modal = true;
-                    this.modal_focus.focus(window, cx);
-                    cx.notify();
-                },
-            ))
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(pal.muted))
                     .child(self.t("eq_hint")),
             )
+            .child(self.eq_curve_editor(cx))
+            .child(self.eq_band_params(cx))
     }
 
+    /// 响应曲线编辑器：canvas 画网格/级联响应曲线/段圆点；
+    /// 点击圆点选中段，拖拽横向改频点（log 轴）、纵向改增益；拖拽实时下发、松手写盘。
+    fn eq_curve_editor(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let pal = self.pal();
+        let enabled = self.settings.eq_enabled;
+        let selected = self.eq_selected.min(15);
+        let bands: Vec<EqCurveBand> = (0..16)
+            .map(|index| EqCurveBand {
+                freq: self.settings.eq_band_freq[index],
+                gain_db: self.settings.eq_band_gain_db[index],
+                kind: EqBandKind::from_key(&self.settings.eq_band_kind[index])
+                    .unwrap_or(EqBandKind::Peaking),
+                q: self.settings.eq_band_q[index],
+                band_enabled: self.settings.eq_band_enabled[index],
+                color: eq_band_color(index),
+                selected: index == selected,
+            })
+            .collect();
+        let measure = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let track = measure.clone();
+        let paint_bands = bands.clone();
+        let grid_color = pal.border;
+        let zero_color = pal.muted;
+        let curve_color = pal.fg;
+        let canvas_bg = pal.card_hover;
+        let move_cursor = {
+            let track = measure.clone();
+            cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                if this.eq_drag.is_none() {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) || !window.is_window_active() {
+                    this.eq_drag = None;
+                    cx.notify();
+                    return;
+                }
+                let Some(index) = this.eq_drag else { return };
+                let bounds = track.get();
+                let width = f32::from(bounds.size.width);
+                let height = f32::from(bounds.size.height);
+                if width <= 0.0 || height <= 0.0 {
+                    return;
+                }
+                let x = (f32::from(event.position.x - bounds.origin.x) / width).clamp(0.0, 1.0);
+                let y = (f32::from(event.position.y - bounds.origin.y) / height).clamp(0.0, 1.0);
+                this.settings.eq_band_freq[index] = eq_curve_freq_at(x);
+                this.settings.eq_band_gain_db[index] = eq_curve_gain_at(y);
+                this.sync_eq();
+                cx.notify();
+            })
+        };
+        let release_cursor = cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+            if this.eq_drag.take().is_some() && event.button == MouseButton::Left {
+                this.apply_settings(cx);
+            }
+        });
+        div()
+            .id("eq-curve")
+            .relative()
+            .h(px(240.0))
+            .flex_shrink_0()
+            .when(enabled, |el| el.cursor_pointer())
+            .bg(rgb(canvas_bg))
+            .rounded_md()
+            .occlude()
+            .child(
+                canvas(
+                    move |bounds, _, _| measure.set(bounds),
+                    move |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        let height = f32::from(bounds.size.height);
+                        if width <= 0.0 || height <= 0.0 {
+                            return;
+                        }
+                        let origin = bounds.origin;
+                        window.paint_quad(fill(bounds, rgb(canvas_bg)));
+                        // 竖网格（ISO 主刻度）
+                        for freq in EQ_GRID_FREQS {
+                            let x = origin.x + px(eq_curve_x(freq, width));
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(x, origin.y),
+                                    size(px(1.0), bounds.size.height),
+                                ),
+                                rgb(grid_color),
+                            ));
+                        }
+                        // 横网格 ±3dB 步进；0 dB 线加重
+                        for gain in [-12i32, -9, -6, -3, 0, 3, 6, 9, 12] {
+                            let y = origin.y + px(eq_curve_y(f64::from(gain), height));
+                            let line = if gain == 0 { zero_color } else { grid_color };
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(origin.x, y),
+                                    size(bounds.size.width, px(1.0)),
+                                ),
+                                rgb(line),
+                            ));
+                        }
+                        // 总响应曲线（级联幅度，20 Hz→20 kHz 每 2px 采样）
+                        let total = |freq: f64| -> f64 {
+                            let mut db = 0.0;
+                            for band in &paint_bands {
+                                if band.band_enabled {
+                                    let coeffs = rbj_coefficients(
+                                        band.kind,
+                                        EQ_CURVE_SAMPLE_RATE,
+                                        band.freq,
+                                        band.gain_db,
+                                        band.q,
+                                    );
+                                    db += biquad_gain_db(&coeffs, freq);
+                                }
+                            }
+                            db
+                        };
+                        let mut builder = PathBuilder::stroke(px(2.0));
+                        let mut started = false;
+                        let mut pixel = 0.0f32;
+                        while pixel <= width {
+                            let freq = eq_curve_freq_at(pixel / width);
+                            let y = origin.y + px(eq_curve_y(total(freq), height));
+                            let x = origin.x + px(pixel);
+                            if started {
+                                builder.line_to(point(x, y));
+                            } else {
+                                builder.move_to(point(x, y));
+                                started = true;
+                            }
+                            pixel += 2.0;
+                        }
+                        if let Ok(path) = builder.build() {
+                            let color = if enabled { curve_color } else { grid_color };
+                            window.paint_path(path, rgba(((u32::from(color)) << 8) | 0xB0));
+                        }
+                        // 段圆点（禁用段暗淡；选中段外圈加亮）
+                        for band in &paint_bands {
+                            let x = origin.x + px(eq_curve_x(band.freq, width));
+                            let y = origin.y + px(eq_curve_y(band.gain_db, height));
+                            let radius = if band.selected { 7.0 } else { 5.5 };
+                            let alpha: u32 = if band.band_enabled { 0xE6 } else { 0x55 };
+                            let dot = Bounds::new(
+                                point(x - px(radius), y - px(radius)),
+                                size(px(radius * 2.0), px(radius * 2.0)),
+                            );
+                            window.paint_quad(
+                                fill(dot, rgba((band.color << 8) | u32::from(alpha)))
+                                    .corner_radii(px(radius))
+                                    .border_widths(Edges::all(px(1.0)))
+                                    .border_color(if band.selected {
+                                        rgb(curve_color)
+                                    } else {
+                                        rgba(0x00000030)
+                                    }),
+                            );
+                        }
+                        window.on_mouse_event(
+                            move |event: &MouseMoveEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    move_cursor(event, window, cx);
+                                }
+                            },
+                        );
+                        window.on_mouse_event(
+                            move |event: &MouseUpEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    release_cursor(event, window, cx);
+                                }
+                            },
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            // 轴刻度文字叠加（频率主刻度，隔一个标一个）
+            .children(
+                EQ_GRID_FREQS
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| index % 2 == 0)
+                    .map(|(index, freq)| {
+                        let ratio = eq_curve_x(*freq, 100.0) / 100.0;
+                        div()
+                            .absolute()
+                            .left(relative(ratio.clamp(0.0, 0.96)))
+                            .bottom(px(2.0))
+                            .text_xs()
+                            .text_color(rgb(pal.muted))
+                            .child(eq_freq_label_short(*freq))
+                            .when(index > 0, |el| el)
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(4.0))
+                    .top(px(2.0))
+                    .text_xs()
+                    .text_color(rgb(pal.muted))
+                    .child("+12"),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(4.0))
+                    .bottom(px(16.0))
+                    .text_xs()
+                    .text_color(rgb(pal.muted))
+                    .child("−12"),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if !this.settings.eq_enabled {
+                        return;
+                    }
+                    let bounds = track.get();
+                    let width = f32::from(bounds.size.width);
+                    let height = f32::from(bounds.size.height);
+                    if width <= 0.0 || height <= 0.0 {
+                        return;
+                    }
+                    let x = f32::from(event.position.x - bounds.origin.x);
+                    let y = f32::from(event.position.y - bounds.origin.y);
+                    // 命中最近段点（含禁用段，便于点选后重新启用）
+                    let mut best: Option<(usize, f32)> = None;
+                    for (index, band) in bands.iter().enumerate() {
+                        let dx = x - eq_curve_x(band.freq, width);
+                        let dy = y - eq_curve_y(band.gain_db, height);
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist < 14.0 && best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                            best = Some((index, dist));
+                        }
+                    }
+                    if let Some((index, _)) = best {
+                        this.eq_selected = index;
+                        this.eq_drag = Some(index);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
+    /// 选中段参数行：段切换 + 启用开关 + 频点/类型/增益/Q 下拉 + Preamp。
+    fn eq_band_params(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let selected = self.eq_selected.min(15);
+        let prev = widgets::icon_button(
+            ("eq-band-prev", selected as u32),
+            "chevron-left",
+            self.t("previous").to_owned(),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                this.eq_selected = (this.eq_selected + 15) % 16;
+                cx.notify();
+            },
+        );
+        let next = widgets::icon_button(
+            ("eq-band-next", selected as u32),
+            "chevron-right",
+            self.t("next").to_owned(),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                this.eq_selected = (this.eq_selected + 1) % 16;
+                cx.notify();
+            },
+        );
+        let index = selected;
+        let band_enabled = self.settings.eq_band_enabled[index];
+        let check = widgets::checkbox(
+            ("eq-band-check", index as u32),
+            band_enabled,
+            pal,
+            cx,
+            move |this, _, cx| {
+                this.settings.eq_band_enabled[index] = !this.settings.eq_band_enabled[index];
+                this.apply_settings(cx);
+            },
+        );
+        let freq = eq_freq_key(self.settings.eq_band_freq[index]);
+        let mut freq_options = eq_freq_options();
+        let actual_freq = format!("{}", self.settings.eq_band_freq[index]);
+        if !freq_options.iter().any(|key| key == &actual_freq) {
+            // 拖拽产生非 ISO 频点时追加当前值项，保证下拉回显
+            freq_options.push(actual_freq);
+        }
+        let preamp_current = format!("{}", self.settings.eq_preamp_db.round() as i64);
+        let kind_current = self.settings.eq_band_kind[index].clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(prev)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if band_enabled { pal.fg } else { pal.muted }))
+                            .child(format!("Band {}", index + 1)),
+                    )
+                    .child(next)
+                    .child(check)
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(self.t("eq_band_on")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(pal.muted))
+                                    .child(self.t("eq_preamp")),
+                            )
+                            .child(self.dropdown_owned_eq(
+                                cx,
+                                "eq_preamp".into(),
+                                "preamp",
+                                (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
+                                &preamp_current,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.dropdown_owned_eq(
+                        cx,
+                        format!("eq_freq_{index}").into(),
+                        "eq_freq",
+                        freq_options,
+                        &freq,
+                    ))
+                    .child(self.dropdown_owned_eq(
+                        cx,
+                        format!("eq_kind_{index}").into(),
+                        "eq_kind",
+                        vec![
+                            "lowshelf".to_owned(),
+                            "peaking".to_owned(),
+                            "highshelf".to_owned(),
+                        ],
+                        &kind_current,
+                    ))
+                    .child(self.dropdown_owned_eq(
+                        cx,
+                        format!("eq_gain_{index}").into(),
+                        "eq_gain",
+                        (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
+                        &format!(
+                            "{}",
+                            self.settings.eq_band_gain_db[index].round() as i64
+                        ),
+                    ))
+                    .child(self.dropdown_owned_eq(
+                        cx,
+                        format!("eq_q_{index}").into(),
+                        "eq_q",
+                        eq_q_options(),
+                        &eq_q_key(self.settings.eq_band_q[index]),
+                    )),
+            )
+    }
+
+    /// EQ 参数下拉：动态 id + 共享浮层（apply_dropdown 统一处理写入）。
     /// 设置变更后实时下发 EQ（播放中平滑交叉淡变；总开关关时下发全平坦配置）。
     fn sync_eq(&mut self) {
         let config = if self.settings.processing_enabled {
@@ -621,158 +1002,7 @@ impl RepriseApp {
         self.player.set_eq(config);
     }
 
-    /// 参数 EQ 编辑弹窗：Preamp + 16 段参数表（开关/频点/类型/增益/Q）。
-    pub fn render_eq_modal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let pal = self.pal();
-        let close = widgets::icon_button(
-            "eq-close",
-            "x-mark",
-            self.t("close"),
-            pal,
-            false,
-            false,
-            cx,
-            |this, _, cx| {
-                this.eq_modal = false;
-                cx.notify();
-            },
-        );
-
-        // Preamp：整数 dB 下拉（带标题，复用弹窗下拉）。
-        let preamp_current = format!("{}", self.settings.eq_preamp_db.round() as i64);
-        let preamp_row = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(pal.muted))
-                    .child(self.t("eq_preamp")),
-            )
-            .child(self.dropdown_owned_eq(
-                cx,
-                "eq_preamp".into(),
-                "preamp",
-                (-12i64..=12).map(|v| v.to_string()).collect::<Vec<_>>(),
-                &preamp_current,
-            ));
-
-        // 16 段参数表：单列 16 行（开关/频点/类型/增益/Q），弹窗内滚动。
-        let band_row = |this: &mut RepriseApp, cx: &mut Context<Self>, index: usize| {
-            let pal = this.pal();
-            let freq = eq_freq_key(this.settings.eq_band_freq[index]);
-            let gain = format!("{}", this.settings.eq_band_gain_db[index].round() as i64);
-            let q = eq_q_key(this.settings.eq_band_q[index]);
-            let kind = this.settings.eq_band_kind[index].clone();
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(widgets::checkbox(
-                    ("eq-band-check", index as u32),
-                    this.settings.eq_band_enabled[index],
-                    pal,
-                    cx,
-                    move |this, _, cx| {
-                        this.settings.eq_band_enabled[index] =
-                            !this.settings.eq_band_enabled[index];
-                        this.apply_settings(cx);
-                    },
-                ))
-                .child(this.dropdown_owned_eq(
-                    cx,
-                    format!("eq_freq_{index}").into(),
-                    "eq_freq",
-                    eq_freq_options(),
-                    &freq,
-                ))
-                .child(this.dropdown_owned_eq(
-                    cx,
-                    format!("eq_kind_{index}").into(),
-                    "eq_kind",
-                    vec!["lowshelf".to_owned(), "peaking".to_owned(), "highshelf".to_owned()],
-                    &kind,
-
-                ))
-                .child(this.dropdown_owned_eq(
-                    cx,
-                    format!("eq_gain_{index}").into(),
-                    "eq_gain",
-                    (-12i64..=12)
-                        .map(|v| v.to_string())
-                        .collect::<Vec<_>>(),
-                    &gain,
-                ))
-                .child(this.dropdown_owned_eq(
-                    cx,
-                    format!("eq_q_{index}").into(),
-                    "eq_q",
-                    eq_q_options(),
-                    &q,
-                ))
-        };
-        let mut rows = div().flex().flex_col().gap_2().child(preamp_row);
-        for index in 0..16 {
-            rows = rows.child(band_row(self, cx, index));
-        }
-        let restore = widgets::text_button(
-            "eq-restore",
-            None,
-            self.t("eq_restore"),
-            pal,
-            ButtonKind::Secondary,
-            false,
-            cx,
-            |this, _, cx| {
-                let defaults = crate::settings::Settings::default();
-                this.settings.eq_enabled = defaults.eq_enabled;
-                this.settings.eq_preamp_db = defaults.eq_preamp_db;
-                this.settings.eq_band_enabled = defaults.eq_band_enabled;
-                this.settings.eq_band_freq = defaults.eq_band_freq;
-                this.settings.eq_band_kind = defaults.eq_band_kind;
-                this.settings.eq_band_gain_db = defaults.eq_band_gain_db;
-                this.settings.eq_band_q = defaults.eq_band_q;
-                this.apply_settings(cx);
-            },
-        );
-        let done = widgets::text_button(
-            "eq-done",
-            Some("check"),
-            self.t("close"),
-            pal,
-            ButtonKind::Primary,
-            false,
-            cx,
-            |this, _, cx| {
-                this.eq_modal = false;
-                cx.notify();
-            },
-        );
-        let body = widgets::modal_body(
-            widgets::scroll("eq-modal-body").child(rows),
-        );
-        let panel = widgets::panel(pal)
-            .flex()
-            .flex_col()
-            .w(px(740.0))
-            .h(px(560.0))
-            .min_h_0()
-            .shadow_lg()
-            .child(widgets::modal_header(pal, self.t("eq_title"), close))
-            .child(body)
-            .child(widgets::modal_footer(pal, Some(restore), [done]));
-        widgets::modal_base(pal, &self.modal_focus, panel).on_key_down(
-            cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.eq_modal = false;
-                    cx.notify();
-                }
-            }),
-        )
-    }
-
-    /// 弹窗内下拉：动态 id + 共享浮层（apply_dropdown 统一处理写入）。
+    /// EQ 参数下拉：动态 id + 共享浮层（apply_dropdown 统一处理写入）。
     fn dropdown_owned_eq(
         &mut self,
         cx: &mut Context<Self>,
@@ -934,4 +1164,119 @@ fn eq_q_key(q: f64) -> String {
 
 fn eq_q_label(key: &str) -> String {
     key.to_string()
+}
+
+// ==================== 响应曲线编辑器辅助 ====================
+
+/// 曲线参考采样率：RBJ 形状与真实采样率仅差 Nyquist 折算，取常用 48k 即可。
+const EQ_CURVE_SAMPLE_RATE: f64 = 48_000.0;
+const EQ_FREQ_MIN: f64 = 20.0;
+const EQ_FREQ_MAX: f64 = 20_000.0;
+/// 曲线增益范围（±dB）。
+const EQ_GAIN_RANGE: f64 = 12.0;
+/// 网格竖线用 ISO 主刻度。
+const EQ_GRID_FREQS: [f64; 10] = [
+    20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
+];
+
+/// 曲线段数据快照（paint 闭包只能捕获所有权）。
+#[derive(Clone, Copy)]
+struct EqCurveBand {
+    freq: f64,
+    gain_db: f64,
+    kind: EqBandKind,
+    q: f64,
+    band_enabled: bool,
+    color: u32,
+    selected: bool,
+}
+
+/// 归一化横向坐标（0..1）→ 频率：20 Hz–20 kHz 三个十倍程对数轴。
+fn eq_curve_freq_at(ratio: f32) -> f64 {
+    let ratio = f64::from(ratio).clamp(0.0, 1.0);
+    EQ_FREQ_MIN * (EQ_FREQ_MAX / EQ_FREQ_MIN).powf(ratio)
+}
+
+/// 频率 → 归一化横向坐标。
+fn eq_curve_x(freq: f64, width: f32) -> f32 {
+    let ratio = ((freq.clamp(EQ_FREQ_MIN, EQ_FREQ_MAX) / EQ_FREQ_MIN).log10()) / 3.0;
+    (ratio as f32) * width
+}
+
+/// 归一化纵向坐标（0=顶部）→ 增益 dB（顶部 +12、底部 −12）。
+fn eq_curve_gain_at(ratio: f32) -> f64 {
+    (1.0 - 2.0 * f64::from(ratio).clamp(0.0, 1.0)) * EQ_GAIN_RANGE
+}
+
+/// 增益 dB → 归一化纵向坐标（0=顶部）。
+fn eq_curve_y(gain_db: f64, height: f32) -> f32 {
+    let ratio = (1.0 - gain_db.clamp(-EQ_GAIN_RANGE, EQ_GAIN_RANGE) / EQ_GAIN_RANGE) / 2.0;
+    (ratio as f32) * height
+}
+
+/// 双二阶解析幅度 |H(e^jw)|（dB）：EQ 曲线与测试共用同一公式口径。
+fn biquad_gain_db(coeffs: &BiquadCoeffs, freq: f64) -> f64 {
+    let w = 2.0 * std::f64::consts::PI * (freq / EQ_CURVE_SAMPLE_RATE).min(0.99);
+    let (sin_w, cos_w) = w.sin_cos();
+    let (sin_2w, cos_2w) = (2.0 * w).sin_cos();
+    let n_re = coeffs.b0 + coeffs.b1 * cos_w + coeffs.b2 * cos_2w;
+    let n_im = -(coeffs.b1 * sin_w + coeffs.b2 * sin_2w);
+    let d_re = 1.0 + coeffs.a1 * cos_w + coeffs.a2 * cos_2w;
+    let d_im = -(coeffs.a1 * sin_w + coeffs.a2 * sin_2w);
+    let ratio = (n_re * n_re + n_im * n_im) / (d_re * d_re + d_im * d_im).max(1e-30);
+    10.0 * ratio.max(1e-30).log10()
+}
+
+/// 段颜色：16 段均匀色相环（HSL 中等饱和度/亮度 → RGB）。
+fn eq_band_color(index: usize) -> u32 {
+    let hue = (index % 16) as f32 / 16.0;
+    let (r, g, b) = hsl_to_rgb(hue, 0.55, 0.55);
+    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    if s <= 0.0 {
+        let v = (l * 255.0).round() as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let channel = |t: f32| {
+        let mut t = t;
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        let v = if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        };
+        (v * 255.0).round() as u8
+    };
+    (
+        channel(h + 1.0 / 3.0),
+        channel(h),
+        channel(h - 1.0 / 3.0),
+    )
+}
+
+/// 频率刻度短标签（1k/2k/…）。
+fn eq_freq_label_short(freq: f64) -> &'static str {
+    match freq as u32 {
+        20 => "20",
+        100 => "100",
+        500 => "500",
+        1_000 => "1k",
+        2_000 => "2k",
+        5_000 => "5k",
+        10_000 => "10k",
+        _ => "20k",
+    }
 }

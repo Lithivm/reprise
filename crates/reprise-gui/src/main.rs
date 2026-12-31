@@ -460,8 +460,9 @@ pub struct RepriseApp {
     pub qr_polling: bool,
     /// 打开的下拉（模态并发/设置下拉共用一个槽）。
     pub open_drop: Option<widgets::Dropdown>,
-    /// 参数 EQ 编辑弹窗（设置页信号处理卡）。
-    pub eq_modal: bool,
+    /// 参数 EQ：当前选中段索引 + 拖拽中的段（拖拽期间不写盘，松手写盘）。
+    pub eq_selected: usize,
+    pub eq_drag: Option<usize>,
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
     #[cfg(windows)]
@@ -581,7 +582,8 @@ impl RepriseApp {
             devices: view_devices::DeviceAdminState::default(),
             update: view_update::UpdateState::default(),
             open_drop: None,
-            eq_modal: false,
+            eq_selected: 0,
+            eq_drag: None,
             library: view_library::LibraryUiState::new(cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),
@@ -2480,9 +2482,6 @@ impl Render for RepriseApp {
         }
         if self.modal.is_some() {
             root = root.child(self.render_modal(cx));
-        }
-        if self.eq_modal {
-            root = root.child(self.render_eq_modal(cx));
         }
         if let Some(modal) = self.render_library_edit_modal(cx) {
             root = root.child(modal);
