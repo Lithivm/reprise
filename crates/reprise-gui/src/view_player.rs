@@ -1364,6 +1364,16 @@ impl RepriseApp {
         self.player
             .player
             .set_downmix(self.settings.downmix_multichannel);
+        self.player
+            .player
+            .set_gapless(self.settings.processing_enabled && self.settings.processing_gapless);
+        self.player
+            .player
+            .set_fade_ms(if self.settings.processing_enabled {
+                self.settings.processing_fade_ms
+            } else {
+                0
+            });
         self.player.player.update_output(
             &self.settings.playback_endpoint_id,
             self.settings.playback_output,

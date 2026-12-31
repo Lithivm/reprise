@@ -61,6 +61,12 @@ pub struct Settings {
     pub replaygain_prevent_clipping: bool,
     /// 多声道源在设备不支持时按 ATSC Lo/Ro 自动下混（默认开）。
     pub downmix_multichannel: bool,
+    /// 信号处理组总开关（默认关）：关闭时全部 DSP 旁路，比特完美输出不受影响。
+    pub processing_enabled: bool,
+    /// 无缝衔接（SP-ENG-08）；fade>0 时引擎强制走重协商路径（与淡入淡出互斥）。
+    pub processing_gapless: bool,
+    /// 淡入淡出时长毫秒（0=禁用）。
+    pub processing_fade_ms: u32,
     /// 是否同时写 R128 标签（仅 FLAC/Ogg/Opus 生效）。
     pub replaygain_write_r128: bool,
     pub playback_endpoint_id: String,
@@ -106,6 +112,9 @@ impl Default for Settings {
             replaygain_preamp_db: 0.0,
             replaygain_prevent_clipping: true,
             downmix_multichannel: true,
+            processing_enabled: false,
+            processing_gapless: true,
+            processing_fade_ms: 0,
             replaygain_write_r128: false,
             playback_endpoint_id: String::new(),
             playback_endpoint_name: String::new(),
@@ -242,6 +251,9 @@ impl Settings {
             s.replaygain_write_r128 =
                 bool_val(gui, "replaygain_write_r128", s.replaygain_write_r128);
             s.downmix_multichannel = bool_val(gui, "downmix_multichannel", s.downmix_multichannel);
+            s.processing_enabled = bool_val(gui, "processing_enabled", s.processing_enabled);
+            s.processing_gapless = bool_val(gui, "processing_gapless", s.processing_gapless);
+            s.processing_fade_ms = num_val(gui, "processing_fade_ms", s.processing_fade_ms);
             s.track_sort = str_val(gui, "track_sort", &s.track_sort);
             s.log_sort_desc = bool_val(gui, "log_sort_desc", s.log_sort_desc);
             s.playback_endpoint_id = str_val(gui, "playback_endpoint_id", "");
@@ -398,6 +410,18 @@ impl Settings {
         gui.insert(
             "downmix_multichannel".into(),
             toml::Value::Boolean(self.downmix_multichannel),
+        );
+        gui.insert(
+            "processing_enabled".into(),
+            toml::Value::Boolean(self.processing_enabled),
+        );
+        gui.insert(
+            "processing_gapless".into(),
+            toml::Value::Boolean(self.processing_gapless),
+        );
+        gui.insert(
+            "processing_fade_ms".into(),
+            toml::Value::Integer(self.processing_fade_ms as i64),
         );
         gui.insert(
             "replaygain_write_r128".into(),

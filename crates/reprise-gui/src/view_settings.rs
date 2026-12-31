@@ -234,6 +234,38 @@ impl RepriseApp {
                     self.settings.downmix_multichannel,
                 )),
             );
+        // 信号处理（SP-EXT-01）：总开关默认关，关闭时全部 DSP 旁路、比特完美输出不受影响；
+        // 淡入淡出与 gapless 在引擎层互斥（fade>0 强制重协商衔接）。
+        let fade_opt = self.settings.processing_fade_ms.to_string();
+        let processing = self
+            .settings_group("processing_group", "processing_hint")
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.toggle(
+                        cx,
+                        8,
+                        self.t("processing_enable"),
+                        self.settings.processing_enabled,
+                    ))
+                    .child(self.toggle(
+                        cx,
+                        9,
+                        self.t("processing_gapless"),
+                        self.settings.processing_enabled && self.settings.processing_gapless,
+                    )),
+            )
+            .child(
+                div().flex().flex_wrap().gap_3().child(self.dropdown(
+                    cx,
+                    "set_processing_fade",
+                    self.t("processing_fade"),
+                    processing_fade_options(),
+                    &fade_opt,
+                )),
+            );
         // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）；三开关并排一行。
         // 无卡片壳：与其他页的平铺区段一致（标题 + 提示 + 开关行）。
         let mut search_sources = div()
@@ -284,7 +316,8 @@ impl RepriseApp {
         if let Some(playback) = playback {
             content = content
                 .child(playback)
-                .child(downmix);
+                .child(downmix)
+                .child(processing);
         }
         content = content
             .child(files)
@@ -421,6 +454,8 @@ impl RepriseApp {
             ("set_netease_source", "official") => self.t("netease_source_official").to_owned(),
             ("set_netease_source", "gd") => self.t("netease_source_gd").to_owned(),
             ("set_replaygain_mode", "off") => self.t("replaygain_off").to_owned(),
+            ("set_processing_fade", "0") => self.t("processing_fade_off").to_owned(),
+            ("set_processing_fade", value) => format!("{} ms", value),
             ("set_replaygain_mode", "track") => self.t("replaygain_track").to_owned(),
             ("set_replaygain_mode", "album") => self.t("replaygain_album").to_owned(),
             ("set_replaygain_preamp", value) => {
@@ -527,6 +562,8 @@ impl RepriseApp {
                             !this.settings.replaygain_prevent_clipping
                     }
                     4 => this.settings.downmix_multichannel = !this.settings.downmix_multichannel,
+                    8 => this.settings.processing_enabled = !this.settings.processing_enabled,
+                    9 => this.settings.processing_gapless = !this.settings.processing_gapless,
                     5 | 6 | 7 => {
                         // 跨源搜索源开关：与搜索页共享同一份状态，走搜索态持久化。
                         let index = which - 5;
@@ -556,6 +593,9 @@ fn apply_dropdown(this: &mut RepriseApp, cx: &mut Context<RepriseApp>, id: &str,
         "set_qobuz_quality" => this.settings.chain_qobuz = vec![opt.to_owned()],
         "set_netease_source" => this.settings.netease_source = opt.to_owned(),
         "set_replaygain_mode" => this.settings.replaygain_mode = opt.to_owned(),
+        "set_processing_fade" => {
+            this.settings.processing_fade_ms = opt.parse().unwrap_or(0);
+        }
         "set_replaygain_preamp" => {
             this.settings.replaygain_preamp_db = opt.parse().unwrap_or(0.0);
         }
@@ -576,4 +616,8 @@ fn replaygain_preamp_options() -> &'static [&'static str] {
         "-12", "-11", "-10", "-9", "-8", "-7", "-6", "-5", "-4", "-3", "-2", "-1", "0", "1", "2",
         "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
     ]
+}
+
+fn processing_fade_options() -> &'static [&'static str] {
+    &["0", "50", "100", "250", "500"]
 }
