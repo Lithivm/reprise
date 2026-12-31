@@ -260,7 +260,7 @@ impl RepriseApp {
                         cx,
                         9,
                         self.t("processing_gapless"),
-                        self.settings.processing_enabled && self.settings.processing_gapless,
+                        self.settings.processing_gapless,
                     )),
             )
             .child(
@@ -738,8 +738,10 @@ impl RepriseApp {
                             pixel += 2.0;
                         }
                         if let Ok(path) = builder.build() {
-                            let color = if enabled { curve_color } else { grid_color };
-                            window.paint_path(path, rgba(((u32::from(color)) << 8) | 0xB0));
+                            // 曲线用 muted 色低透明度：只是节点的连线辅助，
+                            // 不喧兵夺主盖过节点（全 0 增益时亮白直线尤其刺眼）。
+                            let color = if enabled { zero_color } else { grid_color };
+                            window.paint_path(path, rgba(((u32::from(color)) << 8) | 0x66));
                         }
                         // 段圆点（禁用段暗淡；选中段外圈加亮）
                         for band in &paint_bands {

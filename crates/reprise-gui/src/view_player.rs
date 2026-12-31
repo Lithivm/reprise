@@ -1371,9 +1371,11 @@ impl RepriseApp {
         self.player
             .player
             .set_downmix(self.settings.downmix_multichannel);
+        // 无缝衔接只影响是否重开流，不动样本，与总开关（DSP 旁路）无关；
+        // 与 fade 的互斥由引擎侧 fade>0 判定（总开关关时 fade 强制 0）。
         self.player
             .player
-            .set_gapless(self.settings.processing_enabled && self.settings.processing_gapless);
+            .set_gapless(self.settings.processing_gapless);
         self.player
             .player
             .set_fade_ms(if self.settings.processing_enabled {
