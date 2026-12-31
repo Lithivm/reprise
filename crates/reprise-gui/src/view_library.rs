@@ -525,8 +525,28 @@ impl RepriseApp {
     }
 
     /// 专辑墙虚拟列表的第 row 行（每行 album_cols 张卡片，经 entity.update 回到视图上下文）。
+    /// 最后一行是统计行，跟内容一起滚动。
     fn render_album_row(&mut self, row: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let cols = self.library.album_cols;
+        let rows = self.library.albums_view.len().div_ceil(cols);
+        if row >= rows {
+            let pal = self.pal();
+            return div()
+                .flex()
+                .justify_center()
+                .pt_2()
+                .text_sm()
+                .text_color(rgb(pal.muted))
+                .child(format!(
+                    "{} {} · {} {} · {}",
+                    self.library.stats.albums,
+                    self.t("lib_album_unit"),
+                    self.library.stats.tracks,
+                    self.t("lib_track_unit"),
+                    fmt_total_duration(self.library.stats.duration_ms)
+                ))
+                .into_any_element();
+        }
         let card_width = self.library.album_card_w;
         let start = row * cols;
         let end = (start + cols).min(self.library.albums_view.len());
@@ -2867,7 +2887,8 @@ impl RepriseApp {
                 self.library.albums_view = Arc::from(albums.as_slice());
                 self.library.album_cols = cols;
                 self.library.album_card_w = card_width;
-                let rows = albums.len().div_ceil(cols);
+                // 最后一项是统计行：跟内容一起滚动，滚到墙底才可见（与原设计一致）。
+                let rows = albums.len().div_ceil(cols) + 1;
                 if self.library.album_list_state.item_count() != rows {
                     self.library.album_list_state.reset(rows);
                 }
@@ -3034,15 +3055,17 @@ impl RepriseApp {
                 fmt_total_duration(self.library.stats.duration_ms)
             ));
         if let Some(list) = album_list {
-            // 专辑墙虚拟化：列表自带滚动，不经通用滚动容器；统计行固定底部。
+            // 专辑墙虚拟化：列表自带滚动，不经通用滚动容器；统计行是列表最后一项。
+            // wrapper 必须 overflow_hidden：list 内容高度超过可视区时会被裁剪，
+            // 否则会溢出盖住下方内容（list 内部滚动仍正常）。
             return page.child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(list)
-                    .child(stats),
+                    .overflow_hidden()
+                    .child(list),
             );
         }
         page.child(
