@@ -111,17 +111,18 @@ impl RepriseApp {
             .flex_col()
             .items_start()
             .justify_center()
-            .gap_2()
-            .w(px(220.0))
+            .gap_3()
+            .w(px(280.0))
             .flex_shrink_0()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(crate::branding::provider(source, 44.0))
+                    .child(crate::branding::provider(source, 64.0))
                     .child(
                         div()
+                            .text_size(px(18.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(widgets::source_name(self, source)),
                     ),
