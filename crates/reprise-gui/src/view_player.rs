@@ -1212,7 +1212,7 @@ impl RepriseApp {
                 .inset_0()
                 .occlude()
                 .track_focus(&self.modal_focus)
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         this.close_fullscreen_player(window, cx);
                         cx.stop_propagation();
@@ -1222,18 +1222,6 @@ impl RepriseApp {
                     } else if event.keystroke.key == "]" {
                         this.adjust_lyrics_offset(50, cx);
                         cx.stop_propagation();
-                    } else if matches!(event.keystroke.key.as_str(), "left" | "right") {
-                        // gpui-kit slider 键盘规范：←/→ 步进进度（5%）。
-                        let step = if event.keystroke.key == "left" { -0.05 } else { 0.05 };
-                        if let Some(duration) = duration {
-                            let fraction = ((progress + step).clamp(0.0, 1.0)
-                                * duration as f32) as u64;
-                            this.player.player.seek(fraction);
-                            this.player.fs_seek_preview = None;
-                            this.player.fs_progress_drag = None;
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
                     }
                 }))
                 .child(background)
@@ -1429,17 +1417,6 @@ impl RepriseApp {
             false,
             seekable.is_some(),
             palette,
-            seekable.map(|_| SliderKeys {
-                focus: self.progress_focus.clone(),
-                step: 0.05,
-                on_step: std::rc::Rc::new(move |this, fraction| {
-                    if let Some(duration) = seekable {
-                        this.player
-                            .player
-                            .seek((duration as f64 * f64::from(fraction)).round() as u64);
-                    }
-                }),
-            }),
             cx,
             move |this, fraction| {
                 if let Some(duration) = seekable {
@@ -1636,14 +1613,6 @@ impl RepriseApp {
             true,
             true,
             palette,
-            Some(SliderKeys {
-                focus: self.volume_focus.clone(),
-                step: 0.01,
-                on_step: std::rc::Rc::new(|this, fraction| {
-                    this.set_playback_volume((fraction * 100.0).round() as u8);
-                    this.save_playback_settings();
-                }),
-            }),
             cx,
             |this, fraction| {
                 this.set_playback_volume((fraction * 100.0).round() as u8);
@@ -3312,7 +3281,21 @@ fn fullscreen_progress_slider(
         .flex()
         .items_center()
         .when(enabled, |el| el.cursor_pointer())
-        .child(widgets::slider_bar(fraction, 4.0 * scale, None, 0xffff_ff33, 0xffff_ffee))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(4.0 * scale))
+                .rounded_full()
+                .bg(rgba(0xffffff33))
+                .child(
+                    div()
+                        .w(relative(fraction))
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(0xffffffee)),
+                ),
+        )
         .child(
             canvas(
                 move |track, _, _| measure_bounds.set(track),
@@ -3366,20 +3349,12 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 
-/// 滑杆键盘步进配置（gpui-kit slider 规范：←/→ 步进、Home/End 端点、PageUp/Down 大步）。
-struct SliderKeys {
-    focus: gpui::FocusHandle,
-    step: f32,
-    on_step: std::rc::Rc<dyn Fn(&mut RepriseApp, f32)>,
-}
-
 fn player_slider(
     id: &'static str,
     fraction: f32,
     thumb: bool,
     enabled: bool,
     palette: crate::Palette,
-    keys: Option<SliderKeys>,
     cx: &mut Context<RepriseApp>,
     change: impl Fn(&mut RepriseApp, f32) + 'static,
 ) -> Stateful<Div> {
@@ -3437,7 +3412,7 @@ fn player_slider(
         })
     };
     let measure = bounds.clone();
-    let mut slider = div()
+    div()
         .id(id)
         .relative()
         .h(px(if thumb { 24.0 } else { 7.0 }))
@@ -3446,88 +3421,68 @@ fn player_slider(
         .items_center()
         .when(!thumb, |el| el.items_end())
         .when(thumb, |el| el.px(px(6.0)).occlude())
-        .when(enabled, |el| el.cursor_pointer());
-    let mut keys_for_down: Option<std::rc::Rc<SliderKeys>> = None;
-    if let Some(keys) = keys {
-        let keys = std::rc::Rc::new(keys);
-        let focus = keys.focus.clone();
-        keys_for_down = Some(keys.clone());
-        slider = slider
-            .track_focus(&focus)
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                // gpui-kit slider 键盘规范：←/→ 步进、Home/End 端点、PageUp/Down 大步。
-                let current = this.player.progress_drag.unwrap_or(fraction);
-                let next = match event.keystroke.key.as_str() {
-                    "left" => Some(current - keys.step),
-                    "right" => Some(current + keys.step),
-                    "pageup" => Some(current + keys.step * 10.0),
-                    "pagedown" => Some(current - keys.step * 10.0),
-                    "home" => Some(0.0),
-                    "end" => Some(1.0),
-                    _ => None,
-                };
-                if let Some(next) = next {
-                    (keys.on_step)(this, next.clamp(0.0, 1.0));
+        .when(enabled, |el| el.cursor_pointer())
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(3.0))
+                .bg(rgb(palette.border))
+                .child(div().w(relative(fraction)).h_full().bg(rgb(palette.muted)))
+                .when(thumb, |el| {
+                    el.rounded_full().child(
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .top(px(-4.0))
+                            .ml(px(-5.5))
+                            .size(px(11.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(palette.muted))
+                            .bg(rgb(palette.card_hover)),
+                    )
+                })
+                .child(
+                    canvas(
+                        move |bounds, _, _| measure.set(bounds),
+                        move |_, _, window, _| {
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        move_slider(event, window, cx);
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        release_slider(event, window, cx);
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if enabled {
+                    if thumb {
+                        this.player.volume_drag_start = Some(this.settings.playback_volume);
+                        apply(this, bounds.get(), event.position.x);
+                    } else {
+                        // 进度条拖动期间只预览位置，松手时才 seek（避免每帧重建播放线程）。
+                        this.player.progress_drag = fraction_at(bounds.get(), event.position.x);
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }
-            }));
-    }
-    slider = slider
-        .child(widgets::slider_bar(
-            fraction,
-            3.0,
-            thumb.then_some((palette.muted, palette.card_hover)),
-            palette.border,
-            palette.muted,
-        )
-        .child(
-            canvas(
-                move |bounds, _, _| measure.set(bounds),
-                move |_, _, window, _| {
-                    window.on_mouse_event(
-                        move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                move_slider(event, window, cx);
-                            }
-                        },
-                    );
-                    window.on_mouse_event(
-                        move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
-                                release_slider(event, window, cx);
-                            }
-                        },
-                    );
-                },
-            )
-            .absolute()
-            .inset_0(),
-        ))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener({
-                let keys_for_down = keys_for_down.clone();
-                move |this, event: &MouseDownEvent, window, cx| {
-                    if enabled {
-                        if let Some(keys) = &keys_for_down {
-                            keys.focus.focus(window, cx);
-                        }
-                        if thumb {
-                            this.player.volume_drag_start = Some(this.settings.playback_volume);
-                            apply(this, bounds.get(), event.position.x);
-                        } else {
-                            // 进度条拖动期间只预览位置，松手时才 seek（避免每帧重建播放线程）。
-                            this.player.progress_drag =
-                                fraction_at(bounds.get(), event.position.x);
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }
             }),
-        );
-    slider
+        )
 }
 
 impl RepriseApp {
