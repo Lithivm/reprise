@@ -38,6 +38,9 @@ pub struct LibraryUiState {
     /// 目录下拉展开态与锚点 bounds（与 open_drop 同模式）。
     pub roots_menu_open: bool,
     pub roots_menu_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    /// 专辑排序菜单展开态与锚点 bounds。
+    pub sort_menu_open: bool,
+    pub sort_menu_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub stats: LibraryStats,
     pub sort: LibrarySort,
     pub manual_order: Vec<String>,
@@ -228,6 +231,8 @@ impl LibraryUiState {
             selected_roots: Vec::new(),
             roots_menu_open: false,
             roots_menu_bounds: None,
+            sort_menu_open: false,
+            sort_menu_bounds: None,
             stats: LibraryStats::default(),
             sort: LibrarySort::TitleAsc,
             manual_order: Vec::new(),
@@ -646,6 +651,68 @@ impl RepriseApp {
                 this.library_pick_root(cx);
             }),
         });
+        let panel = self.render_menu_panel(entries, pal, cx);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .child(
+                    anchored()
+                        .attach(bounds, gpui::Anchor::BottomLeft)
+                        .offset(gpui::point(px(0.0), px(metrics::XS)))
+                        .child(widgets::swallow(panel)),
+                ),
+        )
+    }
+
+    /// 专辑排序菜单覆盖层：标题升/降/手动三选一，勾选当前，选中后关闭。
+    pub fn render_sort_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.library.sort_menu_open {
+            return None;
+        }
+        let pal = self.pal();
+        let bounds = self.library.sort_menu_bounds?;
+        let current = self.library.sort;
+        let options = [
+            ("lib-sort-asc", "lib_sort_asc", LibrarySort::TitleAsc, "arrow-up"),
+            (
+                "lib-sort-desc",
+                "lib_sort_desc",
+                LibrarySort::TitleDesc,
+                "arrow-down",
+            ),
+            (
+                "lib-sort-manual",
+                "lib_sort_manual",
+                LibrarySort::Manual,
+                "arrows-up-down",
+            ),
+        ];
+        let entries = options
+            .into_iter()
+            .map(|(id, label_key, sort, icon_name)| MenuEntry {
+                id,
+                icon_name,
+                label: self.t(label_key).to_owned(),
+                danger: false,
+                sep_before: false,
+                checked: current == sort,
+                keep_open: false,
+                on_remove: None,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.set_library_sort(sort, cx);
+                }),
+            })
+            .collect();
         let panel = self.render_menu_panel(entries, pal, cx);
         Some(
             div()
@@ -2535,7 +2602,7 @@ impl RepriseApp {
                 .rounded_md()
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(pal.card_hover)))
-                .child(crate::icons::icon("player-volume-high", pal.muted, 16.0))
+                .child(crate::icons::icon("signal", pal.muted, 16.0))
                 .child(
                     gpui::canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
                         .absolute()
@@ -2637,21 +2704,36 @@ impl RepriseApp {
             .border_color(rgb(pal.border))
             .child(div().flex_1())
             .when(!track_mode, |el| {
-                el.child(widgets::icon_button(
-                    ("lib-sort", 0u32),
-                    sort_icon,
-                    sort_label,
-                    pal,
-                    false,
-                    false,
+                // 排序：与设备/目录/刷新一致的无边框纯图标钮。
+                let sort_bounds =
+                    std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+                let sort_capture = sort_bounds.clone();
+                let sort_icon_button = div()
+                    .id("lib-sort")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(32.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(pal.card_hover)))
+                    .child(crate::icons::icon(sort_icon, pal.muted, 16.0))
+                    .child(
+                        gpui::canvas(move |b, _, _| sort_capture.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    );
+                let sort_bounds_for_open = sort_bounds.clone();
+                el.child(widgets::click(
+                    widgets::attach_tooltip(sort_icon_button, sort_label, pal),
                     cx,
-                    |this, _, cx| {
-                        let next = match this.library.sort {
-                            LibrarySort::TitleAsc => LibrarySort::TitleDesc,
-                            LibrarySort::TitleDesc => LibrarySort::Manual,
-                            LibrarySort::Manual => LibrarySort::TitleAsc,
-                        };
-                        this.set_library_sort(next, cx);
+                    move |this, window, cx| {
+                        this.library.sort_menu_open = true;
+                        this.library.sort_menu_bounds = Some(sort_bounds_for_open.get());
+                        this.menu_highlight = 0;
+                        this.menu_focus.focus(window, cx);
+                        cx.notify();
                     },
                 ))
             })
@@ -4091,6 +4173,7 @@ impl RepriseApp {
         self.library.album_menu_open = false;
         self.library.track_menu = None;
         self.library.roots_menu_open = false;
+        self.library.sort_menu_open = false;
         self.log_filter_menu_open = false;
         self.device_menu_open = false;
         if self.modal.is_some() {
