@@ -47,6 +47,9 @@ pub struct PlaybackSnapshot {
     pub ring_capacity: u64,
     /// Prefill target (three device buffers); 100% monitor reference.
     pub ring_target: u64,
+    /// 已生效的原地 seek 次数（render 每处理完一次请求递增）；上层用它判断
+    /// seek 是否落地，落地前保持显示目标位置，避免进度条先跳回旧位置。
+    pub seek_applied: u64,
     /// Smoothed audible output energy (0..=1) for visual reactivity.
     pub output_energy: f32,
 }
@@ -82,6 +85,7 @@ struct Status {
     ring_filled: AtomicU64,
     ring_capacity: AtomicU64,
     ring_target: AtomicU64,
+    seek_applied: AtomicU64,
     output_energy_bits: std::sync::atomic::AtomicU32,
 }
 
@@ -310,6 +314,7 @@ impl Playback {
         snapshot.ring_filled = self.status.ring_filled.load(Ordering::Relaxed);
         snapshot.ring_capacity = self.status.ring_capacity.load(Ordering::Relaxed);
         snapshot.ring_target = self.status.ring_target.load(Ordering::Relaxed);
+        snapshot.seek_applied = self.status.seek_applied.load(Ordering::Relaxed);
         if thread_finished && !snapshot.finished {
             snapshot.finished = true;
             snapshot.error = Some("播放线程意外退出".into());
@@ -339,6 +344,11 @@ impl Playback {
         }
         self.status.seek.0.lock().unwrap().request = Some(frame);
         true
+    }
+
+    /// 当前已生效的原地 seek 次数（供上层判断请求何时落地）。
+    pub fn seek_applied(&self) -> u64 {
+        self.status.seek_applied.load(Ordering::Relaxed)
     }
 
     pub fn set_volume(&self, volume: u8) {
@@ -919,6 +929,7 @@ fn render(
             last_device = 0;
             clock_progress = Instant::now();
             status.position.store(frame, Ordering::Relaxed);
+            status.seek_applied.fetch_add(1, Ordering::Relaxed);
             awaiting_start = true;
             continue;
         }

@@ -97,6 +97,10 @@ pub struct Player {
     fade_ms: u32,
     /// 参数 EQ 配置（实时更新，不重建流）。
     eq: EqConfig,
+    /// 原地 seek 未落地期间保持显示的目标帧：(期望 seek_applied 序号, 目标帧)。
+    /// seek 请求发出后 worker 快照的 position 仍停在旧值，直接覆盖会让进度条
+    /// 先跳回旧位置再跳回目标（闪烁）；落地后（序号达标）恢复快照位置。
+    seek_hold: Option<(u64, u64)>,
 }
 
 impl Default for Player {
@@ -119,6 +123,7 @@ impl Default for Player {
             gapless: true,
             fade_ms: 0,
             eq: EqConfig::default(),
+            seek_hold: None,
         }
     }
 }
@@ -312,6 +317,7 @@ impl Player {
             self.pausing = true;
         }
         self.pending = None;
+        self.seek_hold = None;
     }
 
     pub fn resume(&mut self) {
@@ -330,6 +336,7 @@ impl Player {
         self.paused = false;
         self.pausing = false;
         self.pending = None;
+        self.seek_hold = None;
         self.last = PlaybackSnapshot::default();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -351,6 +358,10 @@ impl Player {
                 self.last.position = frame;
                 self.generation = self.generation.wrapping_add(1);
                 self.last.generation = self.generation;
+                self.seek_hold = Some((
+                    self.worker.as_ref().unwrap().seek_applied() + 1,
+                    frame,
+                ));
             } else {
                 self.restart(frame);
             }
@@ -446,6 +457,15 @@ impl Player {
             worker.set_volume(volume);
             let mut snapshot = worker.snapshot();
             snapshot.generation = self.generation;
+            if let Some((seq, frame)) = self.seek_hold {
+                if snapshot.seek_applied >= seq {
+                    // seek 已落地：恢复快照位置（decoder 实际落点可能与请求帧略有差异）。
+                    self.seek_hold = None;
+                } else {
+                    // 未落地：保持显示目标帧，避免进度条先跳回旧位置。
+                    snapshot.position = frame;
+                }
+            }
             if self.selected.is_some() && self.pending.is_none() {
                 self.selected = Some(snapshot.track_index);
                 self.last = snapshot.clone();
@@ -459,6 +479,7 @@ impl Player {
                 }
             }
             self.worker = None;
+            self.seek_hold = None;
             self.paused = self.selected.is_some()
                 && (self.pausing || (snapshot.error.is_some() && !snapshot.decode_error));
             self.pausing = false;
