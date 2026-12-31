@@ -1618,7 +1618,7 @@ impl RepriseApp {
                                 )
                                 .child(oversample_chips),
                         )
-                        .child(widgets::chip(
+                        .child(widgets::switch(
                             ("loudness-r128", 0u32),
                             self.t("loudness_write_r128"),
                             self.settings.replaygain_write_r128,

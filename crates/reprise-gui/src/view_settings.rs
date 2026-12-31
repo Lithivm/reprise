@@ -489,7 +489,7 @@ impl RepriseApp {
         on: bool,
     ) -> gpui::Stateful<gpui::Div> {
         let pal = self.pal();
-        widgets::chip(
+        widgets::switch(
             ("settings-toggle", which),
             label.to_owned(),
             on,

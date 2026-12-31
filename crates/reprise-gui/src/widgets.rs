@@ -2,9 +2,10 @@
 //! 图标按钮（tooltip/禁用态）、toggle chip、质量链拖拽编辑器、tooltip 视图。
 
 use gpui::{
-    Animation, AnimationExt, AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative, rgb, rgba, size,
+    Animation, AnimationExt, AnyView, Context, Div, ElementId, Half, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative, rgb, rgba,
+    size,
 };
 
 use crate::RepriseApp;
@@ -543,6 +544,81 @@ pub enum ButtonKind {
 }
 
 /// 文字按钮（可带图标 / 禁用态），用于登录、弹窗确认等主要操作。
+/// gpui-kit switch 规范的药丸开关（36×20 轨道 + 16px 滑块，label 左置）。
+/// 已知偏差：无 150ms 平滑动画（直接跳变）、Tab 多停靠点未做（共享焦点）。
+pub fn switch(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    pal: Palette,
+    cx: &mut Context<RepriseApp>,
+    handler: impl Fn(&mut RepriseApp, &mut Window, &mut Context<RepriseApp>) + 'static,
+) -> Stateful<Div> {
+    let (track_w, track_h, knob) = (36.0, 20.0, 16.0);
+    let label: SharedString = label.into();
+    let focus = cx.entity().read(cx).switch_focus.clone();
+    let handler = std::rc::Rc::new(handler);
+    let key_handler = handler.clone();
+    let key_focus = focus.clone();
+    click(
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_sm()
+            .child(label)
+            .track_focus(&focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                // gpui-kit switch 键盘规范：Space/Enter 切换。
+                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                    key_focus.focus(window, cx);
+                    key_handler(this, window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(track_w))
+                    .h(px(track_h))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if checked {
+                        pal.accent
+                    } else {
+                        pal.control_border()
+                    }))
+                    .bg(rgb(if checked { pal.accent } else { pal.card }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(if checked {
+                                track_w - knob - 2.0
+                            } else {
+                                2.0
+                            }))
+                            .top(px(2.0))
+                            .size(px(knob))
+                            .rounded_full()
+                            .bg(rgb(if checked {
+                                pal.accent_fg
+                            } else {
+                                pal.muted
+                            })),
+                    ),
+            ),
+        cx,
+        move |this, window, cx| {
+            focus.focus(window, cx);
+            handler(this, window, cx);
+        },
+    )
+}
+
 pub fn text_button(
     id: impl Into<ElementId>,
     icon_name: Option<&'static str>,

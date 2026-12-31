@@ -70,15 +70,16 @@ impl RepriseApp {
                 .child(self.t("sources")),
         );
         for (index, source) in PROVIDERS.into_iter().enumerate() {
-            sources = sources.child(widgets::chip(
+            sources = sources.child(widgets::switch(
                 ("search-source", index),
                 widgets::source_name(self, source),
                 self.sources[index],
                 pal,
                 cx,
-                move |this, _, _| {
+                move |this, _, cx| {
                     this.sources[index] = !this.sources[index];
                     this.persist_search_state();
+                    cx.notify();
                 },
             ));
         }
