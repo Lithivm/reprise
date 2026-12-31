@@ -207,7 +207,8 @@ pub struct BatchEditModalState {
 const COVER_MAX_EDGE: u32 = 640;
 
 /// 同时在飞的封面解码线程上限（专辑墙非虚拟列表，请求量等于全库专辑数）。
-const COVER_MAX_INFLIGHT: usize = 8;
+/// 弱机 8 核：上限过高会把 UI 线程饿到首帧都画不出（透明窗口卡住），留出余量。
+const COVER_MAX_INFLIGHT: usize = 3;
 
 /// 每帧同步解码缓存封面的预算：专辑墙非虚拟化会把全库专辑都建进 DOM，
 /// 首帧若全部同步解码会造成秒级白屏；超出预算转异步（磁盘小图很快回填）。
@@ -266,6 +267,21 @@ fn scaled_cover_path(source: &str) -> std::path::PathBuf {
     Path::new(STATE_DIR)
         .join("library_cache/covers_scaled")
         .join(format!("{:016x}.jpg", hasher.finish()))
+}
+
+/// 解码线程降优先级（仅 Windows）：避免批量解码把 UI 线程饿到首帧画不出。
+fn cover_set_thread_low_priority() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::SetThreadPriority;
+        use windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL;
+        unsafe {
+            let _ = SetThreadPriority(
+                windows::Win32::System::Threading::GetCurrentThread(),
+                THREAD_PRIORITY_BELOW_NORMAL,
+            );
+        }
+    }
 }
 
 /// 完整加载链路：优先命中持久缩放缓存（小 JPEG，毫秒级），
@@ -700,6 +716,7 @@ impl RepriseApp {
             }
         };
         std::thread::spawn(move || {
+            cover_set_thread_low_priority();
             let image = load_cover(&path);
             let _ = done_tx.send((path, image));
         });
