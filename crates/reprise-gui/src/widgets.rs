@@ -296,6 +296,36 @@ pub fn divider(pal: Palette) -> Div {
         .bg(rgb(pal.border))
 }
 
+/// 单选圆点（gpui-kit radio 规范）：16px 圆形轨道，选中时内实心圆点；label 右置。
+/// 配色用中性灰白（与 switch 一致，不用 accent）。
+pub fn radio(
+    label: impl Into<SharedString>,
+    checked: bool,
+    pal: Palette,
+) -> Div {
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .child(label)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if checked { pal.fg } else { pal.control_border() }))
+                .when(checked, |el| {
+                    el.child(div().size(px(8.0)).rounded_full().bg(rgb(pal.fg)))
+                }),
+        )
+}
+
 pub fn panel(pal: Palette) -> Div {
     div()
         .bg(rgb(pal.card))

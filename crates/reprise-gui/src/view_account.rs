@@ -17,7 +17,6 @@ use std::sync::atomic::Ordering;
 use reprise_net::http::HttpGet;
 use reprise_runtime::sources::netease::ResolveSource;
 
-use crate::icons::icon;
 use crate::settings::CONFIG_PATH;
 use crate::search_input::TextInput;
 use crate::view_download::PROVIDERS;
@@ -506,16 +505,6 @@ impl RepriseApp {
     ) -> impl gpui::IntoElement + use<> {
         let pal = self.pal();
         let active = self.netease_effective_source() == target;
-        let boxed = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.0))
-            .rounded(px(3.0))
-            .border_1()
-            .border_color(rgb(pal.control_border()))
-            .when(active, |el| el.bg(rgb(pal.accent_soft)))
-            .when(active, |el| el.child(icon("check", pal.accent_text, 12.0)));
         let row = div()
             .id((
                 "netease-source",
@@ -528,8 +517,11 @@ impl RepriseApp {
             .rounded_md()
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(pal.card_hover)))
-            .child(boxed)
-            .child(div().text_sm().child(self.t(label_key)));
+            .child(widgets::radio(
+                self.t(label_key),
+                active,
+                pal,
+            ));
         widgets::click(row, cx, move |this, _, cx| {
             this.select_netease_source(target, cx)
         })
