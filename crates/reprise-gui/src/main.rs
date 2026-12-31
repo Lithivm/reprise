@@ -465,6 +465,8 @@ pub struct RepriseApp {
     pub eq_drag: Option<usize>,
     /// 拖拽起点：按下后移动超过阈值才算拖拽，否则只是点选 band。
     pub eq_drag_origin: Option<gpui::Point<gpui::Pixels>>,
+    /// 网易云取流源折叠段展开状态：[Official, GD]，默认两段都折叠。
+    pub netease_open: [bool; 2],
     /// 资料库页状态。
     pub library: view_library::LibraryUiState,
     #[cfg(windows)]
@@ -587,6 +589,7 @@ impl RepriseApp {
             eq_selected: 0,
             eq_drag: None,
             eq_drag_origin: None,
+            netease_open: [false, false],
             library: view_library::LibraryUiState::new(cx),
             #[cfg(windows)]
             player: view_player::PlayerUi::default(),

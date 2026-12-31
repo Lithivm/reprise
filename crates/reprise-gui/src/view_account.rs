@@ -139,14 +139,20 @@ impl RepriseApp {
             )
             .child(widgets::badge(pal.card_hover, badge_fg, badge_text));
 
-        // 右栏：状态行 + 表单 + 测试连接。
+        // 右栏：网易云折叠态顶部对齐（向下伸展）；其他源在右栏范围内垂直居中
+        //（self_stretch 撑满行高，justify_center 才生效）。
         let mut right = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .justify_center()
+            .self_stretch()
             .gap_3();
+        if idx == 2 {
+            // 网易云：内容向下堆叠。
+        } else {
+            right = right.justify_center();
+        }
 
         if let Some(msg) = status {
             let (color, bg) = match msg.kind {
@@ -472,8 +478,8 @@ impl RepriseApp {
             .child(self.netease_accordion(ResolveSource::GdStudio, "netease_source_gd", cx))
     }
 
-    /// 网易云取流源折叠段：标题行（箭头 + 标题）选中可展开；
-    /// 展开体：Official = 扫码登录，GD = 免登录说明。
+    /// 网易云取流源折叠段：独立展开/收起（默认都折叠，可同时展开）；
+    /// 点标题选中该源并切换展开状态。展开体：Official = 扫码登录，GD = 免登录说明。
     fn netease_accordion(
         &mut self,
         target: ResolveSource,
@@ -481,8 +487,10 @@ impl RepriseApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let pal = self.pal();
+        let which = usize::from(target == ResolveSource::GdStudio);
         let active = self.netease_effective_source() == target;
-        let (chevron, head_bg) = if active {
+        let open = self.netease_open[which];
+        let (chevron, head_bg) = if open {
             ("chevron-up", pal.card_hover)
         } else {
             ("chevron-down", pal.card)
@@ -492,14 +500,14 @@ impl RepriseApp {
             .flex_col()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if active {
+            .border_color(rgb(if open {
                 pal.control_border()
             } else {
                 pal.border
             }))
             .overflow_hidden();
         let header = div()
-            .id(("netease-source", usize::from(target == ResolveSource::GdStudio)))
+            .id(("netease-source", which))
             .flex()
             .items_center()
             .justify_between()
@@ -510,16 +518,17 @@ impl RepriseApp {
             .hover(move |style| style.bg(rgb(pal.card_hover)))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(widgets::radio(self.t(label_key), active, pal)),
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(if active { pal.fg } else { pal.muted }))
+                    .child(self.t(label_key)),
             )
             .child(crate::icons::icon(chevron, pal.muted, 14.0));
         section = section.child(widgets::click(header, cx, move |this, _, cx| {
-            this.select_netease_source(target, cx)
+            this.netease_open[which] = !this.netease_open[which];
+            this.select_netease_source(target, cx);
         }));
-        if active {
+        if open {
             let body = if target == ResolveSource::GdStudio {
                 div()
                     .flex()
