@@ -97,6 +97,13 @@
 - **主题与对齐修复**（`20f6df3` / `4f1753f`）：播放队列浮层去掉 `for_theme("dark")` 与硬编码深色，随 `self.pal()`；专辑详情顶部显式 `pt(24)` 与左右一致。
 - 验收：`cargo test -p reprise-gui` 25 passed；`cargo check --workspace` 0 警告。
 
+## 信号处理（SP-EXT-01 第一批：淡入淡出 + gapless 开关）
+
+- **引擎**（`ba8f342`）：`Player` 新增 `set_gapless`/`set_fade_ms`；`Status` 新增 `gapless`/`fade_ms`/`fade_active` 原子量；decode 线程在 decode_frames 逐帧应用线性包络（轨头淡入 + 轨尾淡出，仅 PCM；DoP/DSD 位流直通不应用，SP-DSD-04）；fade>0 或 gapless 关闭时 decode_queue 不无缝衔接、结束当前流走上层重协商路径（与 SP-ENG-08 互斥规则一致）；`OutputPath.fade_applied` + `OutputReason::FadeApplied` 纳入 bit-perfect 推导与 reasons（SP-SIG-03）。
+- **GUI**（`b93b260`）：设置页播放分类新增「信号处理」卡（命名定为「信号处理」而非「音效增强」）：总开关（默认关）+ 无缝衔接开关 + 淡入淡出时长下拉（关/50/100/250/500 ms）；`Settings` 新增 `processing_enabled`/`processing_gapless`/`processing_fade_ms`（TOML gui 段持久化，旧配置缺省回默认）；播放轮询接线 set_gapless/set_fade_ms，总开关关闭时全部旁路。
+- 测试：`cargo test -p reprise-runtime` 249 passed（新增 `fade_envelope_attenuates_track_head_and_marks_status`：包络首帧为 0 + fade_active 标记 + fade 与 gapless 互斥不推第二轨）；`cargo test -p reprise-gui` 27 passed。
+- 待真机验收：淡入淡出听感与轨间衔接（本机仅双声道 WASAPI；ASIO 通道偏移 SP-EXT-02 遇到多声道设备再处理）。
+
 ## 最新全量验收快照
 
 - `cargo test --workspace --lib` 255 passed / 1 ignored；`cargo test -p reprise-gui` 25 passed；`dsd_container` 9、`dsd_dop` 3、`player_wasapi` 2 passed / 8 ignored；`player_p0::asio_gui_playback_smoke` 两驱动通过；`cargo build -p reprise-gui` 通过、GUI 启动无 panic；真机 DSD 双驱动 Native/DoP 复核 `underruns=0`。
