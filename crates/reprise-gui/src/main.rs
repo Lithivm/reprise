@@ -2206,12 +2206,6 @@ impl Render for RepriseApp {
             let handle = self.acct.apple_2fa.read(cx).focus_handle(cx);
             handle.focus(window, cx);
         }
-        // 封面请求发生在本帧子元素构建阶段（update_player 之后），若此刻已有
-        // 后台任务在途，需再请求下一帧收割 worker 结果，否则封面永不上屏。
-        #[cfg(windows)]
-        if !self.library.cover_pending.is_empty() {
-            window.request_animation_frame();
-        }
 
         let pal = self.pal();
         let mut tab_bar = div()

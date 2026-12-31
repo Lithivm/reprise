@@ -25,7 +25,7 @@ type Endpoints = Result<(Vec<Endpoint>, Option<String>), OutputError>;
 #[derive(Clone)]
 pub struct PlayerTrackInfo {
     pub subtitle: String,
-    pub cover: Option<Arc<gpui::RenderImage>>,
+    pub cover: Option<Arc<Image>>,
     pub cover_path: Option<String>,
 }
 
@@ -1334,9 +1334,6 @@ impl RepriseApp {
     }
 
     pub fn update_player(&mut self) -> bool {
-        self.drain_cover_prefetch();
-        // 新帧开始：重置本帧同步解码预算（见 COVER_SYNC_BUDGET）。
-        self.library.cover_sync_used = 0;
         if let Some(scan) = &self.player.scanning {
             let result = match scan.try_recv() {
                 Ok(result) => Some(result),
@@ -1405,8 +1402,6 @@ impl RepriseApp {
         self.player.scanning.is_some()
             || self.player.asio_panel.is_some()
             || self.player.player.busy()
-            // 封面后台加载未收尾时持续请求重绘帧，否则空闲下结果到了也没人触发重绘。
-            || (self.library.cover_rx.is_some() && !self.library.cover_pending.is_empty())
     }
 
     pub fn sidebar_player_state(&self) -> (PlaybackSnapshot, Option<String>, bool) {

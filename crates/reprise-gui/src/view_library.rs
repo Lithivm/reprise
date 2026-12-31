@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, anchored, div, img, prelude::*, px, relative,
+    MouseMoveEvent, ObjectFit, Pixels, Point, Image, Window, anchored, div, img, prelude::*, px, relative,
     rgb, rgba,
 };
 use reprise_runtime::library::{
@@ -53,20 +53,8 @@ pub struct LibraryUiState {
     pub errors: Vec<ScanError>,
     pub scan_error: Option<String>,
     pub picking_root: bool,
-    pub cover_cache: HashMap<String, Arc<RenderImage>>,
+    pub cover_cache: HashMap<String, Arc<Image>>,
     pub cover_failed: HashSet<String>,
-    /// 已提交后台加载、尚未回结果的封面路径（防重复提交）。
-    pub cover_pending: HashSet<String>,
-    /// 本帧已同步解码的缓存封面数（render 开头重置，见 COVER_SYNC_BUDGET）。
-    pub cover_sync_used: usize,
-    /// 在飞解码线程数（限流：专辑墙非虚拟列表，全库专辑一帧内都会请求）。
-    pub cover_inflight: usize,
-    /// 超出并发上限后排队的封面路径。
-    pub cover_queue: std::collections::VecDeque<String>,
-    /// 后台封面加载的结果发送端（与 cover_rx 配对，每张封面一个并行线程）。
-    pub cover_done_tx: Option<std::sync::mpsc::Sender<(String, Option<Arc<RenderImage>>)>>,
-    /// 后台封面 worker 的结果流（读盘+解码+缩放均在后台线程）。
-    pub cover_rx: Option<std::sync::mpsc::Receiver<(String, Option<Arc<RenderImage>>)>>,
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
     pub edit_modal: Option<EditModalState>,
@@ -200,117 +188,6 @@ pub struct BatchEditModalState {
     pub paths: Vec<String>,
     pub entries: Vec<(BatchField, bool, Entity<TextInput>)>,
 }
-
-/// 封面上屏前预缩放的最长边：gpui 按原图尺寸上传 GPU 纹理，专辑封面常见
-/// 1400–3000px（解码后数十 MB/张），批量首屏会卡顿；界面显示最大约 300 逻辑
-/// 像素，640px 在 2x 缩放下仍清晰，纹理缩小到 MB 级。
-const COVER_MAX_EDGE: u32 = 640;
-
-/// 同时在飞的封面解码线程上限（专辑墙非虚拟列表，请求量等于全库专辑数）。
-/// 弱机 8 核：上限过高会把 UI 线程饿到首帧都画不出（透明窗口卡住），留出余量。
-const COVER_MAX_INFLIGHT: usize = 3;
-
-/// 每帧同步解码缓存封面的预算：专辑墙非虚拟化会把全库专辑都建进 DOM，
-/// 首帧若全部同步解码会造成秒级白屏；超出预算转异步（磁盘小图很快回填）。
-const COVER_SYNC_BUDGET: usize = 24;
-
-/// 持久化缩放封面的编码质量（JPEG）。启动后首次加载即命中，不再读原图解码。
-const COVER_SCALED_QUALITY: u8 = 85;
-
-/// 解码封面并缩到 COVER_MAX_EDGE，产出 RGBA 缓冲（未做 R/B 交换）。
-fn decode_cover_rgba(bytes: &[u8]) -> Option<image::ImageBuffer<image::Rgba<u8>, Vec<u8>>> {
-    use image::ImageDecoder as _;
-    let format = image::guess_format(bytes).ok()?;
-    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-        .into_decoder()
-        .ok()?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
-    img.apply_orientation(orientation);
-    if img.width().max(img.height()) > COVER_MAX_EDGE {
-        img = img.resize(
-            COVER_MAX_EDGE,
-            COVER_MAX_EDGE,
-            image::imageops::FilterType::Triangle,
-        );
-    }
-    Some(img.into_rgba8())
-}
-
-/// 解码封面并缩到 COVER_MAX_EDGE，直接产出 RenderImage（BGRA），
-/// 上屏时不再由 gpui 重新解码原图。
-fn decode_cover(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
-    let mut rgba = decode_cover_rgba(&bytes)?;
-    for pixel in rgba.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
-}
-
-/// 缩放封面的持久缓存路径：键 = 源路径 + 修改时间 + 长度的哈希，
-/// 源文件变化后自动生成新键（旧条目残留但不影响正确性）。
-fn scaled_cover_path(source: &str) -> std::path::PathBuf {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    source.hash(&mut hasher);
-    if let Ok(metadata) = std::fs::metadata(source) {
-        metadata
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .hash(&mut hasher);
-        metadata.len().hash(&mut hasher);
-    }
-    Path::new(STATE_DIR)
-        .join("library_cache/covers_scaled")
-        .join(format!("{:016x}.jpg", hasher.finish()))
-}
-
-/// 解码线程降优先级（仅 Windows）：避免批量解码把 UI 线程饿到首帧画不出。
-fn cover_set_thread_low_priority() {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::Threading::SetThreadPriority;
-        use windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL;
-        unsafe {
-            let _ = SetThreadPriority(
-                windows::Win32::System::Threading::GetCurrentThread(),
-                THREAD_PRIORITY_BELOW_NORMAL,
-            );
-        }
-    }
-}
-
-/// 完整加载链路：优先命中持久缩放缓存（小 JPEG，毫秒级），
-/// 未命中则读原图解码缩放并把小图写回缓存。
-fn load_cover(source: &str) -> Option<Arc<RenderImage>> {
-    let scaled = scaled_cover_path(source);
-    if let Some(image) = std::fs::read(&scaled).ok().and_then(decode_cover) {
-        return Some(image);
-    }
-    let bytes = std::fs::read(source).ok()?;
-    let rgba = decode_cover_rgba(&bytes)?;
-    // 写回持久缓存：RGBA 转 RGB 后编码 JPEG（编码/写盘失败不影响上屏）。
-    if let Some(parent) = scaled.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let rgb = image::DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
-    let mut encoded = Vec::new();
-    let mut encoder =
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, COVER_SCALED_QUALITY);
-    if encoder.encode_image(&image::DynamicImage::ImageRgb8(rgb)).is_ok() {
-        let _ = std::fs::write(&scaled, encoded);
-    }
-    let mut bgra = rgba;
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)])))
-}
-
 fn parse_opt_i32(raw: &str) -> Result<Option<i32>, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -367,14 +244,6 @@ impl LibraryUiState {
             errors: Vec::new(),
             scan_error: None,
             picking_root: false,
-            cover_cache: HashMap::new(),
-            cover_failed: HashSet::new(),
-            cover_pending: HashSet::new(),
-            cover_sync_used: 0,
-            cover_inflight: 0,
-            cover_queue: std::collections::VecDeque::new(),
-            cover_done_tx: None,
-            cover_rx: None,
             expanded_track: None,
             album_menu_open: false,
             edit_modal: None,
@@ -383,6 +252,8 @@ impl LibraryUiState {
             selected_tracks: HashSet::new(),
             track_menu: None,
             hovered_cover: None,
+            cover_cache: HashMap::new(),
+            cover_failed: HashSet::new(),
             loudness_scanning: false,
             loudness_cancel: None,
             loudness_modal: None,
@@ -668,99 +539,10 @@ impl RepriseApp {
                 .as_ref()
                 .is_some_and(|d| d.tracks.iter().any(|t| t.id == *id))
         });
-        self.prefetch_covers();
     }
-
-    /// 预载排序头部 N 个封面（走后台 worker，主线程不做任何读盘/解码）。
-    fn prefetch_covers(&mut self) {
-        const COVER_PREFETCH: usize = 64;
-        let mut seen = HashSet::new();
-        let paths: Vec<String> = self
-            .library
-            .tracks
-            .iter()
-            .filter_map(|track| track.cover_path.clone())
-            .filter(|path| seen.insert(path.clone()))
-            .take(COVER_PREFETCH)
-            .collect();
-        for path in paths {
-            self.cover_request(path);
-        }
-    }
-
-    /// 提交封面后台加载（限流并发，其余排队；每张一个线程：读盘+解码+缩放）。
-    fn cover_request(&mut self, path: String) {
-        if self.library.cover_pending.contains(&path)
-            || self.library.cover_failed.contains(&path)
-            || self.library.cover_cache.contains_key(&path)
-        {
-            return;
-        }
-        self.library.cover_pending.insert(path.clone());
-        if self.library.cover_inflight >= COVER_MAX_INFLIGHT {
-            self.library.cover_queue.push_back(path);
-            return;
-        }
-        self.cover_spawn(path);
-    }
-
-    fn cover_spawn(&mut self, path: String) {
-        self.library.cover_inflight += 1;
-        let done_tx = match &self.library.cover_done_tx {
-            Some(done_tx) => done_tx.clone(),
-            None => {
-                let (done_tx, done_rx) = std::sync::mpsc::channel();
-                self.library.cover_done_tx = Some(done_tx.clone());
-                self.library.cover_rx = Some(done_rx);
-                done_tx
-            }
-        };
-        std::thread::spawn(move || {
-            cover_set_thread_low_priority();
-            let image = load_cover(&path);
-            let _ = done_tx.send((path, image));
-        });
-    }
-
-    /// 每帧吸收 worker 结果并并入缓存；结果处理完不再请求动画帧。
-    pub fn drain_cover_prefetch(&mut self) {
-        let Some(rx) = &self.library.cover_rx else {
-            return;
-        };
-        let mut results = Vec::new();
-        loop {
-            match rx.try_recv() {
-                Ok(result) => results.push(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.library.cover_rx = None;
-                    break;
-                }
-            }
-        }
-        for (path, image) in results {
-            self.library.cover_pending.remove(&path);
-            self.library.cover_inflight -= 1;
-            match image {
-                Some(image) => {
-                    self.library.cover_cache.insert(path, image);
-                }
-                None => {
-                    self.library.cover_failed.insert(path);
-                }
-            }
-        }
-        // 空出的并发名额补位队列中的任务。
-        while self.library.cover_inflight < COVER_MAX_INFLIGHT {
-            let Some(path) = self.library.cover_queue.pop_front() else {
-                break;
-            };
-            self.cover_spawn(path);
-        }
-    }
-
     /// 同步根目录监听：根目录列表变化时重建 watcher。
     pub fn library_sync_watcher(&mut self, _cx: &mut Context<Self>) {
+
         let roots = LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).roots;
         if self.library_watched_roots == roots
             && (self.library_watcher.is_some() || roots.is_empty())
@@ -1080,28 +862,30 @@ impl RepriseApp {
         cx.notify();
     }
 
-    fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<RenderImage>> {
+    fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<Image>> {
         let path = path?;
         if let Some(image) = self.library.cover_cache.get(path) {
             return Some(image.clone());
         }
-        // 磁盘缩放缓存命中：小 JPEG 同步解码仅几毫秒，当帧上屏避免占位符闪烁。
-        // 每帧限额 COVER_SYNC_BUDGET，超出转异步，防止首帧全部同步解码造成白屏。
-        let scaled = scaled_cover_path(path);
-        if scaled.is_file()
-            && self.library.cover_sync_used < COVER_SYNC_BUDGET
-        {
-            if let Some(image) = std::fs::read(&scaled).ok().and_then(decode_cover) {
-                self.library.cover_sync_used += 1;
-                self.library
-                    .cover_cache
-                    .insert(path.to_owned(), image.clone());
-                return Some(image);
-            }
+        if self.library.cover_failed.contains(path) {
+            return None;
         }
-        // 原图解码耗时大：一律异步加载，避免主线程卡顿。
-        self.cover_request(path.to_owned());
-        None
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                self.library.cover_failed.insert(path.to_owned());
+                return None;
+            }
+        };
+        let Some(format) = crate::detect_image_format(&bytes) else {
+            self.library.cover_failed.insert(path.to_owned());
+            return None;
+        };
+        let image = Arc::new(Image::from_bytes(format, bytes));
+        self.library
+            .cover_cache
+            .insert(path.to_owned(), image.clone());
+        Some(image)
     }
 
     fn edit_input(&mut self, value: &str, cx: &mut Context<Self>) -> Entity<TextInput> {
@@ -3806,7 +3590,7 @@ impl RepriseApp {
         id: gpui::ElementId,
         tag: u64,
         key: String,
-        image: Option<Arc<RenderImage>>,
+        image: Option<Arc<Image>>,
         size: f32,
         large: bool,
         target: CoverTarget,
@@ -4701,28 +4485,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod cover_decode_tests {
-    use super::*;
-
-    #[test]
-    fn decode_cover_produces_render_image() {
-        let img = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_fn(64, 64, |x, y| {
-            image::Rgba([x as u8, y as u8, 128, 255])
-        }));
-        let mut png = Vec::new();
-        image::DynamicImage::write_to(&img, &mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let decoded = decode_cover(png).expect("decode_cover 失败");
-        assert_eq!(decoded.size(0).width, 64.into());
-        assert_eq!(decoded.size(0).height, 64.into());
-        // 超大图缩到 COVER_MAX_EDGE
-        let big = image::DynamicImage::new_rgb8(2000, 1000);
-        let mut png = Vec::new();
-        image::DynamicImage::write_to(&big, &mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let decoded = decode_cover(png).expect("decode_cover(大图) 失败");
-        assert_eq!(decoded.size(0).width, COVER_MAX_EDGE.into());
-        assert_eq!(decoded.size(0).height, (COVER_MAX_EDGE / 2).into());
-    }
-}
