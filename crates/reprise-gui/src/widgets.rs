@@ -460,6 +460,38 @@ pub fn progress_bar(
     }
 }
 
+/// gpui-kit slider 规范的轨道/填充/滑块渲染原语：宽度/高度/位置由调用方布局
+/// 决定，只提供条本身（轨道 + 填充 + 可选圆点滑块）；颜色为 0xRRGGBBAA。
+pub fn slider_bar(
+    fraction: f32,
+    height: f32,
+    thumb: Option<(u32, u32)>, // Some((边框色, 底色)) 显示圆点滑块
+    track: u32,
+    fill: u32,
+) -> Div {
+    let fraction = fraction.clamp(0.0, 1.0);
+    div()
+        .relative()
+        .w_full()
+        .h(px(height))
+        .bg(rgba(track))
+        .child(div().w(relative(fraction)).h_full().bg(rgba(fill)))
+        .when_some(thumb, |el, (border, bg)| {
+            el.rounded_full().child(
+                div()
+                    .absolute()
+                    .left(relative(fraction))
+                    .top(px(-4.0))
+                    .ml(px(-5.5))
+                    .size(px(11.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(border))
+                    .bg(rgb(bg)),
+            )
+        })
+}
+
 pub fn source_name(app: &RepriseApp, source: reprise_runtime::sources::Source) -> &'static str {
     use reprise_runtime::sources::Source;
     match source {

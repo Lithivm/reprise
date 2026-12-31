@@ -408,6 +408,9 @@ pub struct RepriseApp {
     /// 弹出菜单（专辑「更多」/单曲右键）的键盘导航焦点与高亮行（gpui-kit menu 规范）。
     menu_focus: gpui::FocusHandle,
     menu_highlight: usize,
+    /// 播放栏音量/进度滑杆的键盘焦点（gpui-kit slider 规范）。
+    volume_focus: gpui::FocusHandle,
+    progress_focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
     pub toasts: feedback::ToastCenter,
     pub dialog: Option<feedback::DialogState>,
@@ -509,6 +512,8 @@ impl RepriseApp {
             dropdown_focus: cx.focus_handle(),
             menu_focus: cx.focus_handle(),
             menu_highlight: 0,
+            volume_focus: cx.focus_handle(),
+            progress_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             toasts: feedback::ToastCenter::default(),
             dialog: None,
