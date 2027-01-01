@@ -167,8 +167,7 @@ impl RepriseApp {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .flex_1()
-            .child(div().flex_1())
+            .flex_shrink_0()
             .child(
                 div()
                     .w(px(220.0))
@@ -197,24 +196,71 @@ impl RepriseApp {
                 }
             },
         );
-        let mut page = widgets::page()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .pb(px(12.0))
-                    .border_b_1()
-                    .border_color(rgb(pal.border))
-                    .items_center()
-                    .child(controls)
-                    .child(widgets::badge(
-                        pal.card_hover,
-                        pal.muted,
-                        format!("{shown} / {}", self.logs.len()),
-                    ))
-                    .when(shown > 0, |el| el.child(copy))
-                    .child(clear),
-            );
+        let sort_desc = self.settings.log_sort_desc;
+        // 控件与表头合并为一行：列标签 + 右侧计数/复制/清空/搜索/筛选。
+        let mut page = widgets::page().child(
+            div()
+                .flex()
+                .gap_3()
+                .pb(px(12.0))
+                .border_b_1()
+                .border_color(rgb(pal.border))
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(4.0))
+                        .h(px(28.0))
+                        .text_xs()
+                        .text_color(rgb(pal.muted))
+                        .flex_1()
+                        .min_w_0()
+                        .child(widgets::click(
+                            div()
+                                .w(px(64.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_color(rgb(if sort_desc { pal.fg } else { pal.muted }))
+                                .child(self.t("log_col_time"))
+                                // DataTable 排序指示器语义：明确的方向箭头（降序向下、升序向上）。
+                                .child(crate::icons::icon(
+                                    if sort_desc {
+                                        "bars-arrow-down"
+                                    } else {
+                                        "bars-arrow-up"
+                                    },
+                                    pal.fg,
+                                    11.0,
+                                )),
+                            cx,
+                            |this, _, cx| {
+                                this.settings.log_sort_desc = !this.settings.log_sort_desc;
+                                if let Err(error) = this
+                                    .settings
+                                    .save(std::path::Path::new(crate::settings::CONFIG_PATH))
+                                {
+                                    this.toast_error(this.t("save_failed"), error.to_string());
+                                }
+                                cx.notify();
+                            },
+                        ))
+                        .child(div().w(px(46.0)).flex_shrink_0().child(self.t("log_level")))
+                        .child(div().w(px(150.0)).flex_shrink_0().child(self.t("log_col_module")))
+                        .child(self.t("log_col_message")),
+                )
+                .child(widgets::badge(
+                    pal.card_hover,
+                    pal.muted,
+                    format!("{shown} / {}", self.logs.len()),
+                ))
+                .when(shown > 0, |el| el.child(copy))
+                .child(clear)
+                .child(controls),
+        );
         if shown == 0 {
             page = page.child(widgets::empty(
                 pal,
@@ -231,52 +277,6 @@ impl RepriseApp {
             if !self.settings.log_sort_desc && near_bottom {
                 self.log_scroll.scroll_to_bottom();
             }
-            // 表头：时间/级别/模块/消息；时间列点击切换升/降序（持久化 log_sort_desc）。
-            let sort_desc = self.settings.log_sort_desc;
-            let header = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(4.0))
-                .h(px(28.0))
-                .text_xs()
-                .text_color(rgb(pal.muted))
-                .border_b_1()
-                .border_color(rgb(pal.border))
-                .child(widgets::click(
-                    div()
-                        .w(px(64.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_color(rgb(if sort_desc { pal.fg } else { pal.muted }))
-                        .child(self.t("log_col_time"))
-                        // DataTable 排序指示器语义：明确的方向箭头（降序向下、升序向上）。
-                        .child(crate::icons::icon(
-                            if sort_desc {
-                                "bars-arrow-down"
-                            } else {
-                                "bars-arrow-up"
-                            },
-                            pal.fg,
-                            11.0,
-                        )),
-                    cx,
-                    |this, _, cx| {
-                        this.settings.log_sort_desc = !this.settings.log_sort_desc;
-                        if let Err(error) = this
-                            .settings
-                            .save(std::path::Path::new(crate::settings::CONFIG_PATH))
-                        {
-                            this.toast_error(this.t("save_failed"), error.to_string());
-                        }
-                        cx.notify();
-                    },
-                ))
-                .child(div().w(px(46.0)).flex_shrink_0().child(self.t("log_level")))
-                .child(div().w(px(150.0)).flex_shrink_0().child(self.t("log_col_module")))
-                .child(self.t("log_col_message"));
             let mut records: Vec<&LogRecord> = self.visible_logs(&query).collect();
             if sort_desc {
                 records.reverse();
@@ -345,7 +345,6 @@ impl RepriseApp {
                             )
                     }),
             );
-            page = page.child(header);
             page = page.child(
                 widgets::scroll("logs-scroll")
                     .track_scroll(&self.log_scroll)

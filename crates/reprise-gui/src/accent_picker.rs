@@ -20,6 +20,28 @@ pub const PRESETS: &[u32] = &[
 /// 色相条渐变分段的端点色相（0°..360°，6 段每段 60°）。
 pub const HUE_SEGMENTS: usize = 6;
 
+/// 可逐项覆盖的 Palette token：
+/// （字段名、i18n key 后缀、分组）分组：surface=表面色，accent=主题色系，status=状态色，其他=杂项。
+/// 顺序即设置页网格展示顺序。
+pub const TOKENS: &[(&str, &str)] = &[
+    ("bg", "bg"),
+    ("sidebar", "sidebar"),
+    ("card", "card"),
+    ("card_hover", "card_hover"),
+    ("border", "border"),
+    ("fg", "fg"),
+    ("muted", "muted"),
+    ("accent", "accent"),
+    ("accent_fg", "accent_fg"),
+    ("accent_soft", "accent_soft"),
+    ("accent_text", "accent_text"),
+    ("bar", "bar"),
+    ("ok", "ok"),
+    ("warn", "warn"),
+    ("danger", "danger"),
+    ("danger_bg", "danger_bg"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AccentPicker {
     pub hue: f32, // 0..360

@@ -185,6 +185,38 @@ impl Palette {
         self
     }
 
+    /// 应用逐 token 覆盖（键 = 字段名）；未覆盖的字段保持派生/预设值。
+    /// 在 with_custom_accent 之后调用：显式覆盖优先于派生。
+    pub fn apply_overrides(mut self, overrides: &std::collections::BTreeMap<String, u32>) -> Self {
+        for (key, value) in overrides {
+            let value = value & 0xffffff;
+            match key.as_str() {
+                "bg" => self.bg = value,
+                "sidebar" => self.sidebar = value,
+                "card" => self.card = value,
+                "card_hover" => self.card_hover = value,
+                "border" => self.border = value,
+                "fg" => self.fg = value,
+                "muted" => self.muted = value,
+                "accent" => {
+                    self.accent = value;
+                    self.bar = value;
+                }
+                "accent_fg" => self.accent_fg = value,
+                "accent_soft" => self.accent_soft = value,
+                "accent_text" => self.accent_text = value,
+                "ok" => self.ok = value,
+                "warn" => self.warn = value,
+                "danger" => self.danger = value,
+                "danger_bg" => self.danger_bg = value,
+                "bar" => self.bar = value,
+                "overlay" => self.overlay = (self.overlay & 0xff) | (value << 24),
+                _ => {}
+            }
+        }
+        self
+    }
+
     pub fn resolve(theme: &str, appearance: gpui::WindowAppearance) -> Self {
         Self::for_theme(if theme == "system" {
             match appearance {
@@ -423,6 +455,19 @@ mod tests {
             let untouched = base;
             assert_eq!(untouched.with_custom_accent(None).accent, untouched.accent);
         }
+    }
+
+    #[test]
+    fn apply_overrides_sets_matching_fields() {
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("fg".to_owned(), 0x112233);
+        overrides.insert("accent".to_owned(), 0x445566);
+        overrides.insert("unknown_key".to_owned(), 0x000000);
+        let pal = Palette::for_theme("dark").apply_overrides(&overrides);
+        assert_eq!(pal.fg, 0x112233);
+        assert_eq!(pal.accent, 0x445566);
+        assert_eq!(pal.bar, 0x445566);
+        assert_eq!(pal.bg, Palette::for_theme("dark").bg);
     }
 
     fn all_palettes() -> Vec<(String, Palette)> {

@@ -361,17 +361,23 @@ impl RepriseApp {
             )
     }
 
-    // ---- 自定义主题色（自绘取色器，交互形态参考 gpui-kit ColorPicker）----
+    // ---- 整套配色编辑器（自绘取色器，交互形态参考 gpui-kit ColorPicker 演示卡）----
 
-    /// 主题色区块：预设色圆行 + 当前色圆（展开取色卡）+ 重置；卡展开时附大卡。
+    /// 配色区块：主题色快捷色圆行 + 逐 token 卡片网格 + 展开的取色卡 + 全部重置。
     fn accent_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        let current = self.settings.custom_accent.unwrap_or(pal.accent);
-        let mut group = self.settings_group("accent_color", "accent_hint");
+        let mut group = self.settings_group("palette", "palette_hint");
+        // 主题色快捷色圆行：直接写 overrides["accent"]。
         let mut row = div().flex().flex_wrap().items_center().gap_2();
+        let accent_current = self
+            .settings
+            .palette_overrides
+            .get("accent")
+            .copied()
+            .unwrap_or(pal.accent);
         for (index, preset) in crate::accent_picker::PRESETS.iter().enumerate() {
             let color = *preset;
-            let selected = self.settings.custom_accent == Some(color);
+            let selected = accent_current == color;
             row = row.child(widgets::click(
                 div()
                     .id(("accent-preset", index))
@@ -383,31 +389,30 @@ impl RepriseApp {
                     .border_color(rgb(if selected { pal.fg } else { pal.card }))
                     .when(selected, |el| el.shadow_sm()),
                 cx,
-                move |this, _, cx| this.set_accent_rgb(color, cx),
+                move |this, _, cx| this.set_palette_token("accent".to_owned(), color, cx),
             ));
         }
-        // 当前色圆：未自定义时展示预设色；点击展开/收起取色卡。
         row = row.child(widgets::click(
             div()
                 .id("accent-current")
                 .w(px(26.0))
                 .h(px(26.0))
                 .rounded_full()
-                .bg(rgb(current))
+                .bg(rgb(accent_current))
                 .border_2()
-                .border_color(rgb(if self.accent_picker.is_some() {
+                .border_color(rgb(if self.palette_picker.is_some() {
                     pal.fg
                 } else {
                     pal.card
                 }))
                 .shadow_sm(),
             cx,
-            |this, _, cx| this.toggle_accent_picker(cx),
+            |this, _, cx| this.toggle_palette_picker("accent".to_owned(), cx),
         ));
-        if self.settings.custom_accent.is_some() {
+        if !self.settings.palette_overrides.is_empty() {
             row = row.child(widgets::click(
                 div()
-                    .id("accent-reset")
+                    .id("palette-reset-all")
                     .flex()
                     .items_center()
                     .px(px(10.0))
@@ -416,21 +421,77 @@ impl RepriseApp {
                     .text_sm()
                     .text_color(rgb(pal.accent_text))
                     .bg(rgb(pal.accent_soft))
-                    .child(self.t("accent_reset")),
+                    .child(self.t("palette_reset_all")),
                 cx,
-                |this, _, cx| this.reset_accent(cx),
+                |this, _, cx| {
+                    this.settings.palette_overrides.clear();
+                    this.palette_picker = None;
+                    this.apply_settings(cx);
+                    this.refresh_input_styles(cx);
+                },
             ));
         }
         group = group.child(row);
-        if let Some(picker) = self.accent_picker {
-            group = group.child(self.accent_card(picker, cx));
+        // 逐 token 卡片网格：名称 + 色块（色块展示当前生效值）。
+        let effective = pal;
+        let mut grid = div().flex().flex_wrap().gap_2();
+        for (index, (key, _)) in crate::accent_picker::TOKENS.iter().enumerate() {
+            let color = palette_field(&effective, key);
+            let selected = self
+                .palette_picker
+                .as_ref()
+                .is_some_and(|(selected_key, _)| selected_key == key);
+            grid = grid.child(widgets::click(
+                div()
+                    .id(("palette-token", index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(10.0))
+                    .h(px(30.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(if selected { effective.fg } else { effective.border }))
+                    .bg(rgb(if selected {
+                        effective.card_hover
+                    } else {
+                        effective.card
+                    }))
+                    .text_sm()
+                    .text_color(rgb(effective.fg))
+                    .child(self.t(&format!("pal_{key}")))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(color))
+                            .border_1()
+                            .border_color(rgb(effective.border)),
+                    ),
+                cx,
+                move |this, _, cx| this.toggle_palette_picker((*key).to_owned(), cx),
+            ));
+        }
+        group = group.child(grid);
+        // 取色卡：绑定到当前选中的 token（gpui-kit 演示卡形态：大色块 + hex 行）。
+        if let Some((key, picker)) = self.palette_picker.clone() {
+            group = group.child(self.accent_card(&key, picker, cx));
         }
         group
     }
 
-    /// 取色卡：SV 大卡 + 色相条 + hex 读数 + 完成按钮。
-    fn accent_card(&mut self, picker: crate::accent_picker::AccentPicker, cx: &mut Context<Self>) -> gpui::Div {
+    /// 取色卡：SV 大卡 + 色相条 + hex 读数 + 重置此项 + 完成。
+    fn accent_card(
+        &mut self,
+        key: &str,
+        picker: crate::accent_picker::AccentPicker,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let pal = self.pal();
+        let (r, g, b) = crate::accent_picker::hsv_to_rgb(picker.hue, picker.sat, picker.val);
+        let color_hex = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        let key_for_reset = key.to_owned();
         div()
             .flex()
             .flex_col()
@@ -445,6 +506,15 @@ impl RepriseApp {
             .child(self.accent_hue_area(picker, cx))
             .child(
                 div()
+                    .w_full()
+                    .h(px(64.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(color_hex))
+                    .border_1()
+                    .border_color(rgb(pal.border)),
+            )
+            .child(
+                div()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -454,21 +524,47 @@ impl RepriseApp {
                             .text_color(rgb(pal.muted))
                             .child(format!("#{}", picker.hex())),
                     )
-                    .child(widgets::click(
+                    .child(
                         div()
-                            .id("accent-close")
                             .flex()
                             .items_center()
-                            .px(px(10.0))
-                            .h(px(24.0))
-                            .rounded(px(12.0))
-                            .text_sm()
-                            .text_color(rgb(pal.accent_fg))
-                            .bg(rgb(pal.accent))
-                            .child(self.t("accent_close")),
-                        cx,
-                        |this, _, cx| this.toggle_accent_picker(cx),
-                    )),
+                            .gap_2()
+                            .child(widgets::click(
+                                div()
+                                    .id("palette-reset-item")
+                                    .flex()
+                                    .items_center()
+                                    .px(px(10.0))
+                                    .h(px(24.0))
+                                    .rounded(px(12.0))
+                                    .text_sm()
+                                    .text_color(rgb(pal.muted))
+                                    .bg(rgb(pal.card_hover))
+                                    .child(self.t("palette_reset_item")),
+                                cx,
+                                move |this, _, cx| {
+                                    this.settings.palette_overrides.remove(&key_for_reset);
+                                    this.palette_picker = None;
+                                    this.apply_settings(cx);
+                                    this.refresh_input_styles(cx);
+                                },
+                            ))
+                            .child(widgets::click(
+                                div()
+                                    .id("accent-close")
+                                    .flex()
+                                    .items_center()
+                                    .px(px(10.0))
+                                    .h(px(24.0))
+                                    .rounded(px(12.0))
+                                    .text_sm()
+                                    .text_color(rgb(pal.accent_fg))
+                                    .bg(rgb(pal.accent))
+                                    .child(self.t("accent_close")),
+                                cx,
+                                |this, _, cx| this.toggle_palette_picker(String::new(), cx),
+                            )),
+                    ),
             )
     }
 
@@ -633,7 +729,7 @@ impl RepriseApp {
     }
 
     fn accent_sv_pick(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(picker) = self.accent_picker.as_mut() else {
+        let Some((key, picker)) = self.palette_picker.as_mut() else {
             return;
         };
         let Some(bounds) = *self.accent_sv_bounds.borrow() else {
@@ -643,12 +739,14 @@ impl RepriseApp {
         picker.sat = (f32::from(local.x) / f32::from(bounds.size.width).max(1.0)).clamp(0.0, 1.0);
         picker.val =
             1.0 - (f32::from(local.y) / f32::from(bounds.size.height).max(1.0)).clamp(0.0, 1.0);
-        self.settings.custom_accent = Some(picker.rgb());
+        self.settings
+            .palette_overrides
+            .insert(key.clone(), picker.rgb());
         cx.notify();
     }
 
     fn accent_hue_pick(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(picker) = self.accent_picker.as_mut() else {
+        let Some((key, picker)) = self.palette_picker.as_mut() else {
             return;
         };
         let Some(bounds) = *self.accent_hue_bounds.borrow() else {
@@ -657,16 +755,17 @@ impl RepriseApp {
         let local = position - bounds.origin;
         picker.hue =
             (f32::from(local.x) / f32::from(bounds.size.width).max(1.0)).clamp(0.0, 0.9999) * 360.0;
-        self.settings.custom_accent = Some(picker.rgb());
+        self.settings
+            .palette_overrides
+            .insert(key.clone(), picker.rgb());
         cx.notify();
     }
 
-    /// 预设色圆点击：立即切换并持久化。
-    fn set_accent_rgb(&mut self, rgb_value: u32, cx: &mut Context<Self>) {
-        self.settings.custom_accent = Some(rgb_value & 0xffffff);
-        if let Some(picker) = self.accent_picker.as_mut() {
-            *picker = crate::accent_picker::AccentPicker::from_rgb(rgb_value);
-        }
+    /// 写单个 token 覆盖并持久化（色圆/预设点击路径）。
+    fn set_palette_token(&mut self, key: String, rgb_value: u32, cx: &mut Context<Self>) {
+        self.settings
+            .palette_overrides
+            .insert(key, rgb_value & 0xffffff);
         self.apply_settings(cx);
         self.refresh_input_styles(cx);
     }
@@ -677,24 +776,29 @@ impl RepriseApp {
         self.refresh_input_styles(cx);
     }
 
-    fn toggle_accent_picker(&mut self, cx: &mut Context<Self>) {
-        if self.accent_picker.take().is_some() {
+    /// 展开/收起取色卡；传不同 token 切换目标，传相同 token 收起。
+    fn toggle_palette_picker(&mut self, key: String, cx: &mut Context<Self>) {
+        if let Some((open_key, _)) = self.palette_picker.as_ref() {
+            if *open_key == key {
+                self.palette_picker = None;
+                self.persist_accent(cx);
+                return;
+            }
+        }
+        if key.is_empty() {
+            self.palette_picker = None;
             self.persist_accent(cx);
             return;
         }
+        let effective = self.pal();
         let seed = self
             .settings
-            .custom_accent
-            .unwrap_or_else(|| self.pal().accent);
-        self.accent_picker = Some(crate::accent_picker::AccentPicker::from_rgb(seed));
+            .palette_overrides
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| palette_field(&effective, &key));
+        self.palette_picker = Some((key, crate::accent_picker::AccentPicker::from_rgb(seed)));
         cx.notify();
-    }
-
-    fn reset_accent(&mut self, cx: &mut Context<Self>) {
-        self.settings.custom_accent = None;
-        self.accent_picker = None;
-        self.apply_settings(cx);
-        self.refresh_input_styles(cx);
     }
 
     /// 设置变更后立即写盘生效；输入框内容随取随存，无草稿/保存按钮。
@@ -1545,6 +1649,30 @@ fn apply_dropdown(this: &mut RepriseApp, cx: &mut Context<RepriseApp>, id: &str,
     this.apply_settings(cx);
     if theme_changed {
         this.refresh_input_styles(cx);
+    }
+}
+
+/// 取 Palette 当前生效的 token 值（含预设派生与覆盖）。
+fn palette_field(pal: &crate::theme::Palette, key: &str) -> u32 {
+    match key {
+        "bg" => pal.bg,
+        "sidebar" => pal.sidebar,
+        "card" => pal.card,
+        "card_hover" => pal.card_hover,
+        "border" => pal.border,
+        "fg" => pal.fg,
+        "muted" => pal.muted,
+        "accent" => pal.accent,
+        "accent_fg" => pal.accent_fg,
+        "accent_soft" => pal.accent_soft,
+        "accent_text" => pal.accent_text,
+        "ok" => pal.ok,
+        "warn" => pal.warn,
+        "danger" => pal.danger,
+        "danger_bg" => pal.danger_bg,
+        "bar" => pal.bar,
+        "overlay" => pal.overlay >> 24,
+        _ => 0,
     }
 }
 
