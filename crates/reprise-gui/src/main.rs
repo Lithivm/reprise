@@ -26,6 +26,7 @@ mod view_logs;
 mod view_player;
 mod view_queue;
 mod view_settings;
+mod view_stats;
 mod view_update;
 mod widgets;
 
@@ -78,6 +79,7 @@ pub enum Tab {
     DownloadTasks,
     DownloadSources,
     Logs,
+    Stats,
     Settings,
 }
 
@@ -91,6 +93,7 @@ impl Tab {
             Tab::DownloadTasks => "tab_download_tasks",
             Tab::DownloadSources => "tab_download_sources",
             Tab::Logs => "tab_logs",
+            Tab::Stats => "tab_stats",
             Tab::Settings => "tab_settings",
         }
     }
@@ -120,6 +123,10 @@ pub const NAV: &[NavNode] = &[
     NavNode::Leaf {
         tab: Tab::Logs,
         icon: "document-text",
+    },
+    NavNode::Leaf {
+        tab: Tab::Stats,
+        icon: "chart-bar",
     },
     NavNode::Leaf {
         tab: Tab::Settings,
@@ -2480,6 +2487,7 @@ impl Render for RepriseApp {
             Tab::DownloadTasks => self.view_queue(window, cx),
             Tab::DownloadSources => self.view_account(window, cx),
             Tab::Logs => self.view_logs(cx),
+            Tab::Stats => self.view_stats(cx),
             Tab::Settings => self.view_settings(cx),
         };
 

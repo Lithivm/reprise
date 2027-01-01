@@ -405,8 +405,10 @@ impl RepriseApp {
         let pal = self.pal();
         let ui = (viewport_height / FS_BASE_HEIGHT).clamp(1.0, 3.0);
         // 歌词行缩放（参考 AMLL 字号公式 max(5vh, 2.5vw)：宽或高谁富余听谁，
-        // 宽屏/小窗不再被高度主导钳小）；下限 0.7 对应 AMLL 的绝对下限，防小窗不可读。
-        let lyric_ui = (viewport_height.max(viewport_width * 0.5) / FS_BASE_HEIGHT).clamp(0.7, 3.0);
+        // 宽屏/小窗不再被高度主导钳小）；真机实测取 AMLL 公式 ×1.4（2.0×0.7），
+        // 下限 0.7 对应 AMLL 的绝对下限。
+        let lyric_ui =
+            (viewport_height.max(viewport_width * 0.5) / FS_BASE_HEIGHT).clamp(0.7, 3.0) * 1.4;
         let snapshot = self.player.player.snapshot();
         let current = self.player.player.current().cloned();
         let info = current
@@ -939,7 +941,7 @@ impl RepriseApp {
         });
         let interlude = lyrics_opt
             .as_ref()
-            .and_then(|lyrics| lyrics.interlude_at_with_lead(position_ms, 700));
+            .and_then(|lyrics| lyrics.interlude_at_with_lead(position_ms, 2_500));
         let interlude_active = lyrics_opt
             .as_ref()
             .and_then(|lyrics| lyrics.interlude_at(position_ms));
@@ -1150,6 +1152,7 @@ impl RepriseApp {
                     lyrics,
                     rows,
                     highlight,
+                    display_active,
                     focus,
                     scroll,
                     position_ms,
@@ -1174,7 +1177,7 @@ impl RepriseApp {
                 .child(self.t("player_lyrics_none"))
         };
         let side_content = if self.player.queue_open {
-            self.view_playback_queue(cx)
+            self.view_playback_queue(lyric_ui, cx)
         } else {
             div().flex().flex_col().h_full().child(lyrics_pane)
         };
@@ -1749,7 +1752,7 @@ impl RepriseApp {
         let panel_width = (viewport_height * 0.5)
             .clamp(260.0, 400.0)
             .min((viewport_width - 240.0).max(260.0));
-        let body = self.view_playback_queue(cx);
+        let body = self.view_playback_queue(1.0, cx);
         Some(
             div()
                 .absolute()
@@ -1837,7 +1840,9 @@ impl RepriseApp {
         )
     }
 
-    fn view_playback_queue(&mut self, cx: &mut Context<Self>) -> Div {
+    /// `scale`：全屏下传 lyric_ui（参考 AMLL NowPlaylistCard 随视口缩放），非全屏 1.0
+    fn view_playback_queue(&mut self, scale: f32, cx: &mut Context<Self>) -> Div {
+        let s = scale;
         let palette = self.pal();
         let tracks = self.player.player.queue();
         let selected = self.player.player.selected();
@@ -1859,7 +1864,7 @@ impl RepriseApp {
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(8.0));
+            .px(px(8.0 * s));
         for (display_index, &index) in order.iter().enumerate() {
             let Some(track) = tracks.get(index) else {
                 continue;
@@ -1869,12 +1874,12 @@ impl RepriseApp {
             let subtitle = info.map(|info| info.subtitle.clone()).unwrap_or_default();
             let cover = match info.and_then(|info| info.cover.clone()) {
                 Some(image) => div()
-                    .size(px(42.0))
+                    .size(px(42.0 * s))
                     .flex_shrink_0()
                     .rounded_md()
                     .overflow_hidden()
                     .child(img(image).size_full().object_fit(ObjectFit::Cover)),
-                None => widgets::cover(palette, "musical-note", 42.0),
+                None => widgets::cover(palette, "musical-note", 42.0 * s),
             };
             let group: SharedString = format!("player-queue-row-{display_index}").into();
             let group_hover = group.clone();
@@ -1884,13 +1889,13 @@ impl RepriseApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.0))
+                    .size(px(24.0 * s))
                     .rounded_md()
                     .hover(move |style| style.bg(rgb(palette.card_hover)))
                     .child(crate::icons::icon(
                         "chevron-up",
                         if index == 0 { palette.muted } else { palette.fg },
-                        14.0,
+                        14.0 * s,
                     )),
                 cx,
                 move |this, _, cx| {
@@ -1906,7 +1911,7 @@ impl RepriseApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.0))
+                    .size(px(24.0 * s))
                     .rounded_md()
                     .hover(move |style| style.bg(rgb(palette.card_hover)))
                     .child(crate::icons::icon(
@@ -1916,7 +1921,7 @@ impl RepriseApp {
                         } else {
                             palette.fg
                         },
-                        14.0,
+                        14.0 * s,
                     )),
                 cx,
                 move |this, _, cx| {
@@ -1932,10 +1937,10 @@ impl RepriseApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.0))
+                    .size(px(24.0 * s))
                     .rounded_md()
                     .hover(move |style| style.bg(rgb(palette.card_hover)))
-                    .child(crate::icons::icon("x-mark", palette.muted, 14.0)),
+                    .child(crate::icons::icon("x-mark", palette.muted, 14.0 * s)),
                 cx,
                 move |this, _, cx| {
                     this.player.player.remove(index);
@@ -1959,11 +1964,11 @@ impl RepriseApp {
                 .group(row_group)
                 .relative()
                 .w_full()
-                .h(px(56.0))
+                .h(px(56.0 * s))
                 .flex()
                 .items_center()
-                .gap_3()
-                .px(px(8.0))
+                .gap(px(12.0 * s))
+                .px(px(8.0 * s))
                 .rounded_md()
                 .cursor_pointer()
                 .when(current, |el| el.bg(rgb(palette.card_hover)))
@@ -1974,7 +1979,7 @@ impl RepriseApp {
                             .absolute().inset_0().rounded_md()
                             .bg(rgba(palette.overlay))
                             .flex().items_center().justify_center()
-                            .child(crate::icons::icon("player-play", palette.fg, 15.0)))
+                            .child(crate::icons::icon("player-play", palette.fg, 15.0 * s)))
                     }),
                 )
                 .child(
@@ -1987,7 +1992,7 @@ impl RepriseApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_sm()
+                                .text_size(px(14.0 * s))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.fg))
                                 .child(track.title.clone()),
@@ -1995,7 +2000,7 @@ impl RepriseApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.0))
+                                .text_size(px(12.0 * s))
                                 .text_color(rgb(palette.muted))
                                 .child(subtitle),
                         ),
@@ -2020,12 +2025,12 @@ impl RepriseApp {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .px(px(16.0 * s))
+                    .py(px(12.0 * s))
                     .flex_shrink_0()
                     .child(
                         div()
-                            .text_size(px(20.0))
+                            .text_size(px(20.0 * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.fg))
                             .child(self.t("player_queue")),
@@ -2033,7 +2038,7 @@ impl RepriseApp {
                     .child(
                         player_icon_button(
                             "player-queue-close", "x-mark", self.t("close"),
-                            16.0, false, false, palette, cx, Self::toggle_playback_queue,
+                            16.0 * s, false, false, palette, cx, Self::toggle_playback_queue,
                         ),
                     ),
             )
@@ -2044,7 +2049,7 @@ impl RepriseApp {
                         .flex_1()
                         .items_center()
                         .justify_center()
-                        .text_sm()
+                        .text_size(px(14.0 * s))
                         .text_color(rgb(palette.muted))
                         .child(self.t("player_queue_empty")),
                 )
@@ -2801,6 +2806,9 @@ fn lyrics_canvas(
     lyrics: Lyrics,
     rows: Vec<LyricVisualRow>,
     active: Option<usize>,
+    // 未来行距离基准：用 display_active（间奏期间仍指向上一句），
+    // 避免 highlight=None 时 distance 归零、下一句字号突降到最小档。
+    distance_active: Option<usize>,
     focus: f32,
     scroll: f32,
     position_ms: u64,
@@ -2879,7 +2887,7 @@ fn lyrics_canvas(
                     let alpha = (smooth_alpha.clamp(0.08, 1.0) * 255.0) as u32;
                     0xffffff00 | alpha.min(255)
                 };
-                let future_distance = active
+                let future_distance = distance_active
                     .map(|active| row.source.saturating_sub(active))
                     .unwrap_or(0);
                 let row_focus = line_focus.get(row.source).copied().unwrap_or(0.0);
@@ -2897,12 +2905,11 @@ fn lyrics_canvas(
                     // 进入间奏时随 line_focus 平滑回落，避免字号从 34 直接跳到 24。
                     (24.0 + 10.0 * row_focus) * scale
                 };
-                let weight = if highlight_active {
-                    FontWeight::BOLD
-                } else if is_future {
+                // 字重随 line_focus 连续插值（gpui FontWeight 是 f32），与字号同步平滑过渡
+                let weight = if is_future {
                     FontWeight::SEMIBOLD
                 } else {
-                    FontWeight::NORMAL
+                    FontWeight(400.0 + 300.0 * row_focus.clamp(0.0, 1.0))
                 };
                 let is_last_source_row = rows
                     .get(row_index + 1)
@@ -2973,7 +2980,7 @@ fn lyrics_canvas(
                         let shaped = shape_lyric_text(
                             text.into(),
                             active_font_size * scale,
-                            FontWeight::BOLD,
+                            weight,
                             0xffffffff,
                             window,
                         );
@@ -3243,14 +3250,15 @@ fn lyrics_canvas(
                 }
             }
             if let Some((start, end)) = interlude {
-                let appear_start = start.saturating_sub(650);
+                // 呼吸点提前约 2.2s 淡入（真机实测偏好），淡入拉长更柔和
+                let appear_start = start.saturating_sub(2_200);
                 if position_ms >= appear_start && position_ms < end {
                     let center_y = bounds.top() + bounds.size.height * 0.5;
                     let smooth = |t: f32| {
                         let t = t.clamp(0.0, 1.0);
                         t * t * (3.0 - 2.0 * t)
                     };
-                    let fade_in = smooth((position_ms.saturating_sub(appear_start) as f32) / 650.0);
+                    let fade_in = smooth((position_ms.saturating_sub(appear_start) as f32) / 2_200.0);
                     let fade_out = smooth((end.saturating_sub(position_ms) as f32) / 350.0);
                     let fade = fade_in * fade_out;
                     let elapsed = position_ms.saturating_sub(appear_start) as f32 / 1000.0;
