@@ -285,7 +285,7 @@ impl RepriseApp {
         };
         // 跨源搜索启用的平台（过滤条件在搜索页设置，此处只管源开关）；三开关并排一行。
         // 与其他设置项一致包卡片壳。
-        let mut search_sources = self.settings_group("search_sources_group", "search_sources_hint")
+        let search_sources = self.settings_group("search_sources_group", "search_sources_hint")
             // 三个源开关横向并排（窄窗口可换行）。
             .child(
                 {
@@ -649,7 +649,6 @@ impl RepriseApp {
                     .unwrap_or(EqBandKind::Peaking),
                 q: self.settings.eq_band_q[index],
                 band_enabled: self.settings.eq_band_enabled[index],
-                color: eq_band_color(index),
                 selected: index == selected,
             })
             .collect();
@@ -1296,7 +1295,6 @@ struct EqCurveBand {
     kind: EqBandKind,
     q: f64,
     band_enabled: bool,
-    color: u32,
     selected: bool,
 }
 
@@ -1334,46 +1332,6 @@ fn biquad_gain_db(coeffs: &BiquadCoeffs, freq: f64) -> f64 {
     let d_im = -(coeffs.a1 * sin_w + coeffs.a2 * sin_2w);
     let ratio = (n_re * n_re + n_im * n_im) / (d_re * d_re + d_im * d_im).max(1e-30);
     10.0 * ratio.max(1e-30).log10()
-}
-
-/// 段颜色：16 段均匀色相环（HSL 中等饱和度/亮度 → RGB）。
-fn eq_band_color(index: usize) -> u32 {
-    let hue = (index % 16) as f32 / 16.0;
-    let (r, g, b) = hsl_to_rgb(hue, 0.55, 0.55);
-    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
-    if s <= 0.0 {
-        let v = (l * 255.0).round() as u8;
-        return (v, v, v);
-    }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    let p = 2.0 * l - q;
-    let channel = |t: f32| {
-        let mut t = t;
-        if t < 0.0 {
-            t += 1.0;
-        }
-        if t > 1.0 {
-            t -= 1.0;
-        }
-        let v = if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        };
-        (v * 255.0).round() as u8
-    };
-    (
-        channel(h + 1.0 / 3.0),
-        channel(h),
-        channel(h - 1.0 / 3.0),
-    )
 }
 
 /// 频率刻度短标签（1k/2k/…）。

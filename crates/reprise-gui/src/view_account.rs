@@ -455,7 +455,6 @@ impl RepriseApp {
         test: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let effective = self.netease_effective_source();
         // 两个可展开段（手风琴）：选中哪个展开哪个，右栏向下伸展不破布局。
         div()
             .flex()
