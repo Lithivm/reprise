@@ -404,6 +404,9 @@ impl RepriseApp {
         self.sync_fullscreen();
         let pal = self.pal();
         let ui = (viewport_height / FS_BASE_HEIGHT).clamp(1.0, 3.0);
+        // 歌词行缩放（参考 AMLL 字号公式 max(5vh, 2.5vw)：宽或高谁富余听谁，
+        // 宽屏/小窗不再被高度主导钳小）；下限 0.7 对应 AMLL 的绝对下限，防小窗不可读。
+        let lyric_ui = (viewport_height.max(viewport_width * 0.5) / FS_BASE_HEIGHT).clamp(0.7, 3.0);
         let snapshot = self.player.player.snapshot();
         let current = self.player.player.current().cloned();
         let info = current
@@ -1007,18 +1010,18 @@ impl RepriseApp {
             *value += (target - *value) * smoothing;
         }
         let line_focus = self.player.fs_line_focus.clone();
-        let row_heights = lyric_row_heights(&rows, &line_focus, ui);
+        let row_heights = lyric_row_heights(&rows, &line_focus, lyric_ui);
         let row_tops = lyric_row_tops(&row_heights);
         let first_center = row_tops
             .first()
             .zip(row_heights.first())
             .map(|(top, height)| top + height * 0.5)
-            .unwrap_or(FS_LINE_HEIGHT * ui * 0.5);
+            .unwrap_or(FS_LINE_HEIGHT * lyric_ui * 0.5);
         let last_center = row_tops
             .last()
             .zip(row_heights.last())
             .map(|(top, height)| top + height * 0.5)
-            .unwrap_or(FS_LINE_HEIGHT * ui * 0.5);
+            .unwrap_or(FS_LINE_HEIGHT * lyric_ui * 0.5);
         let min_scroll = first_center - pane_height * 0.5 - 4.0;
         let max_scroll = (last_center - pane_height * 0.5 + 4.0).max(min_scroll);
         let target_scroll = if near_end && !rows.is_empty() {
@@ -1087,7 +1090,7 @@ impl RepriseApp {
                         let scroll = this.player.fs_spring.value;
                         let local_y =
                             f32::from(event.position.y - area.top()) + scroll;
-                        let heights = lyric_row_heights(&click_rows, &click_focus, ui);
+                        let heights = lyric_row_heights(&click_rows, &click_focus, lyric_ui);
                         let tops = lyric_row_tops(&heights);
                         let Some(row_index) = tops
                             .iter()
@@ -1124,7 +1127,7 @@ impl RepriseApp {
                 )
                 .on_scroll(cx.listener(
                     move |this, event: &gpui::ScrollEvent, _, cx| {
-                        let delta = event.delta.pixel_delta(px(FS_LINE_HEIGHT * ui));
+                        let delta = event.delta.pixel_delta(px(FS_LINE_HEIGHT * lyric_ui));
                         let dy = f32::from(delta.y);
                         if dy == 0.0 {
                             return;
@@ -1154,7 +1157,7 @@ impl RepriseApp {
                     line_alphas,
                     line_focus,
                     bounds,
-                    ui,
+                    lyric_ui,
                 ))
         } else {
             // 无歌词的简约空态：低调图标 + 一行提示（全屏暗色版式）。
