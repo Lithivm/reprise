@@ -62,6 +62,8 @@ pub struct LibraryUiState {
     /// 封面缩略图缓存：LRU，上限 64 张（512px 内缩略图，不存原图）
     pub cover_cache: HashMap<String, Arc<Image>>,
     pub cover_cache_order: Vec<String>,
+    /// 后台正在生成缩略图的封面路径
+    pub thumb_pending: HashSet<String>,
     pub cover_failed: HashSet<String>,
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
@@ -266,6 +268,7 @@ impl LibraryUiState {
             hovered_cover: None,
             cover_cache: HashMap::new(),
             cover_cache_order: Vec::new(),
+            thumb_pending: HashSet::new(),
             cover_failed: HashSet::new(),
             loudness_scanning: false,
             loudness_cancel: None,
@@ -922,6 +925,7 @@ impl RepriseApp {
     }
 
     const LIBRARY_COVER_CACHE_CAP: usize = 64;
+    /// 磁盘缩略图最长边（px）
     const COVER_THUMB_MAX: u32 = 512;
 
     fn library_cover_cache_touch(&mut self, path: &str) {
@@ -931,59 +935,86 @@ impl RepriseApp {
         }
     }
 
-    fn cover_cache_insert(&mut self, path: String, image: Arc<Image>) {
+    fn cover_cache_insert(&mut self, path: String, image: Arc<Image>, cx: &mut Context<Self>) {
         self.library.cover_cache.insert(path.clone(), image);
         self.library.cover_cache_order.push(path);
         while self.library.cover_cache_order.len() > Self::LIBRARY_COVER_CACHE_CAP {
             let evicted = self.library.cover_cache_order.remove(0);
-            self.library.cover_cache.remove(&evicted);
+            if let Some(image) = self.library.cover_cache.remove(&evicted) {
+                // 同步从 GPUI asset 缓存摘掉解码结果，避免纹理滞留显存
+                image.remove_asset(cx);
+            }
         }
     }
 
-    /// 加载封面为最长边 ≤512px 的缩略图，避免整张原图解码进内存/显存
-    fn cover_thumbnail(bytes: &[u8]) -> Option<(gpui::ImageFormat, Vec<u8>)> {
-        let img = image::load_from_memory(bytes).ok()?;
-        let thumb = img.resize(
+    /// 磁盘缩略图路径：FNV-1a 源路径哈希命名（稳定，重扫不变）
+    fn library_cover_thumb_path(path: &str) -> std::path::PathBuf {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in path.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        Path::new(STATE_DIR)
+            .join("library")
+            .join("thumbs")
+            .join(format!("{hash:016x}.jpg"))
+    }
+
+    fn cover_image_from_bytes(bytes: &[u8]) -> Option<Arc<Image>> {
+        let format = crate::detect_image_format(bytes)?;
+        Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+    }
+
+    /// 后台线程：读原图 → 解码 → 缩到 ≤512px → JPEG q80 落盘
+    fn generate_cover_thumb(src: &Path, thumb: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
+        let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+        let resized = img.resize(
             Self::COVER_THUMB_MAX,
             Self::COVER_THUMB_MAX,
             image::imageops::FilterType::Triangle,
         );
+        if let Some(parent) = thumb.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let mut out = Vec::new();
-        thumb
-            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-            .ok()?;
-        Some((gpui::ImageFormat::Png, out))
+        resized
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut out, 80,
+            ))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(thumb, out).map_err(|e| e.to_string())
     }
 
-    fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<Image>> {
+    /// 封面加载：内存 LRU → 磁盘缩略图 → 后台生成（UI 先显示占位符）。
+    /// 原「UI 线程同步解码原图」是滚动卡帧的根源，已移到后台线程。
+    pub fn library_cover(&mut self, path: Option<&str>, cx: &mut Context<Self>) -> Option<Arc<Image>> {
         let path = path?;
         if self.library.cover_cache.contains_key(path) {
             self.library_cover_cache_touch(path);
             let image = self.library.cover_cache.get(path).expect("just checked");
             return Some(image.clone());
         }
-        if self.library.cover_failed.contains(path) {
+        if self.library.cover_failed.contains(path) || self.library.thumb_pending.contains(path) {
             return None;
         }
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                self.library.cover_failed.insert(path.to_owned());
-                return None;
+        let thumb_path = Self::library_cover_thumb_path(path);
+        if let Ok(bytes) = std::fs::read(&thumb_path) {
+            if let Some(image) = Self::cover_image_from_bytes(&bytes) {
+                self.cover_cache_insert(path.to_owned(), image.clone(), cx);
+                return Some(image);
             }
-        };
-        let Some(format) = crate::detect_image_format(&bytes) else {
-            self.library.cover_failed.insert(path.to_owned());
-            return None;
-        };
-        let (format, bytes) = match Self::cover_thumbnail(&bytes) {
-            Some((fmt, thumb)) => (fmt, thumb),
-            // 缩略图生成失败（罕见），回退为原图直用
-            None => (format, bytes),
-        };
-        let image = Arc::new(Image::from_bytes(format, bytes));
-        self.cover_cache_insert(path.to_owned(), image.clone());
-        Some(image)
+            // 缓存文件损坏：删除后走重新生成
+            let _ = std::fs::remove_file(&thumb_path);
+        }
+        self.library.thumb_pending.insert(path.to_owned());
+        let src = path.to_owned();
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let ok = RepriseApp::generate_cover_thumb(Path::new(&src), &thumb_path).is_ok();
+            let _ = tx.send(crate::UiEvent::LibraryThumbReady { path: src, ok });
+        });
+        None
     }
 
     fn edit_input(&mut self, value: &str, cx: &mut Context<Self>) -> Entity<TextInput> {
@@ -3154,7 +3185,7 @@ impl RepriseApp {
         let playback: std::sync::Arc<[(reprise_runtime::player::QueueTrack, crate::view_player::PlayerTrackInfo)]> =
             rows.iter()
                 .map(|track| {
-                    let cover = self.library_cover(track.cover_path.as_deref());
+                    let cover = self.library_cover(track.cover_path.as_deref(), cx);
                     (
                         reprise_runtime::player::QueueTrack {
                             path: track.path.clone().into(),
@@ -3584,7 +3615,7 @@ impl RepriseApp {
         } else {
             album.title.clone()
         };
-        let cover = match self.library_cover(album.cover_path.as_deref()) {
+        let cover = match self.library_cover(album.cover_path.as_deref(), cx) {
             Some(image) => img(image)
                 .size(px(card_width))
                 .rounded_lg()
@@ -3811,7 +3842,7 @@ impl RepriseApp {
         } else {
             album.title.clone()
         };
-        let album_cover_image = self.library_cover(album.cover_path.as_deref());
+        let album_cover_image = self.library_cover(album.cover_path.as_deref(), cx);
         let cover = self.render_editable_cover(
             ("lib-cover-edit-album", 0u32).into(),
             0,
@@ -4477,7 +4508,7 @@ impl RepriseApp {
     ) -> Div {
         let pal = self.pal();
         let cover_path = track.cover_path.as_deref().or(album_cover);
-        let cover_image = self.library_cover(cover_path);
+        let cover_image = self.library_cover(cover_path, cx);
         let cover = self.render_editable_cover(
             ("lib-cover-edit-track", track.id as u64).into(),
             track.id as u64,
@@ -4591,6 +4622,15 @@ impl RepriseApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_thumb_path_is_stable_and_unique_per_path() {
+        let a = RepriseApp::library_cover_thumb_path("D:/music/album1/cover.jpg");
+        let b = RepriseApp::library_cover_thumb_path("D:/music/album2/cover.jpg");
+        assert_ne!(a, b);
+        assert_eq!(a, RepriseApp::library_cover_thumb_path("D:/music/album1/cover.jpg"));
+        assert!(a.extension().is_some_and(|e| e == "jpg"));
+    }
 
     #[test]
     fn album_card_width_uses_five_or_eight_columns_by_window_state() {

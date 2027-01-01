@@ -307,6 +307,8 @@ pub enum UiEvent {
         url: String,
         bytes: Option<Vec<u8>>,
     },
+    /// 资料库封面缩略图后台生成完成（ok=false 表示原图不可解码）
+    LibraryThumbReady { path: String, ok: bool },
     #[cfg(windows)]
     /// 全屏背景素材后台生成完成。
     FsCoverVisualReady {
@@ -738,6 +740,7 @@ impl RepriseApp {
             || self.devices.loading
             || self.devices.unbinding
             || !self.cover_pending.is_empty()
+            || !self.library.thumb_pending.is_empty()
             || self
                 .modal
                 .as_ref()
@@ -1026,12 +1029,25 @@ impl RepriseApp {
                         self.cover_cache_order.push(url);
                         while self.cover_cache_order.len() > Self::COVER_CACHE_CAP {
                             let evicted = self.cover_cache_order.remove(0);
-                            self.cover_cache.remove(&evicted);
+                            if let Some(image) = self.cover_cache.remove(&evicted) {
+                                // 同步从 GPUI asset 缓存摘掉解码结果，避免纹理滞留显存
+                                image.remove_asset(cx);
+                            }
                         }
                         return;
                     }
                 }
                 self.cover_failed.insert(url);
+            }
+            UiEvent::LibraryThumbReady { path, ok } => {
+                self.library.thumb_pending.remove(&path);
+                if ok {
+                    // 缩略图已落盘，走正常加载路径入缓存
+                    self.library_cover(Some(&path), cx);
+                } else {
+                    self.library.cover_failed.insert(path);
+                }
+                cx.notify();
             }
             #[cfg(windows)]
             UiEvent::FsCoverVisualReady { key, visual } => {
@@ -1299,6 +1315,7 @@ impl RepriseApp {
                         self.library.scan_error = None;
                         self.library.cover_cache.clear();
                         self.library.cover_failed.clear();
+                        self.library.thumb_pending.clear();
                         self.library_reload(cx);
                     }
                     Err(error) => {
