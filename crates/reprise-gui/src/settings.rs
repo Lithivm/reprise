@@ -26,10 +26,6 @@ pub struct Settings {
     pub language: Option<crate::i18n::Lang>,
     pub theme: String,
     pub theme_family: String,
-    /// 自定义主题色（accent）；None 跟随主题族预设。存 [gui] accent = "rrggbb"。
-    /// 整套配色的逐 token 覆盖存 [gui.palette]（键 = Palette 字段名，值 = "rrggbb"）。
-    pub custom_accent: Option<u32>,
-    pub palette_overrides: std::collections::BTreeMap<String, u32>,
     pub out_dir: String,
     pub proxy: String,
     pub concurrency: u32,
@@ -102,8 +98,6 @@ impl Default for Settings {
             language: None,
             theme: "system".into(),
             theme_family: "nethub".into(),
-            custom_accent: None,
-            palette_overrides: std::collections::BTreeMap::new(),
             out_dir: "downloads".into(),
             proxy: String::new(),
             concurrency: 4,
@@ -284,21 +278,6 @@ impl Settings {
             };
             s.theme = str_val(gui, "theme", &s.theme);
             s.theme_family = str_val(gui, "theme_family", &s.theme_family);
-            s.custom_accent = gui
-                .get("accent")
-                .and_then(toml::Value::as_str)
-                .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok())
-                .map(|rgb| rgb & 0xffffff);
-            if let Some(palette) = gui.get("palette").and_then(toml::Value::as_table) {
-                for (key, value) in palette {
-                    if let Some(rgb) = value
-                        .as_str()
-                        .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok())
-                    {
-                        s.palette_overrides.insert(key.clone(), rgb & 0xffffff);
-                    }
-                }
-            }
             s.embed_cover = bool_val(gui, "embed_cover", s.embed_cover);
             s.fetch_lyrics = bool_val(gui, "fetch_lyrics", s.fetch_lyrics);
             s.chain_apple = str_list(gui, "chain_apple", s.chain_apple);
@@ -514,26 +493,6 @@ impl Settings {
             "theme_family".into(),
             toml::Value::String(self.theme_family.clone()),
         );
-        if let Some(accent) = self.custom_accent {
-            gui.insert(
-                "accent".into(),
-                toml::Value::String(format!("{accent:06x}")),
-            );
-        } else {
-            gui.remove("accent");
-        }
-        if self.palette_overrides.is_empty() {
-            gui.remove("palette");
-        } else {
-            let mut palette = toml::map::Map::new();
-            for (key, rgb_value) in &self.palette_overrides {
-                palette.insert(
-                    key.clone(),
-                    toml::Value::String(format!("{rgb_value:06x}")),
-                );
-            }
-            gui.insert("palette".into(), toml::Value::Table(palette));
-        }
         gui.insert(
             "netease_source".into(),
             toml::Value::String(self.netease_source.clone()),
