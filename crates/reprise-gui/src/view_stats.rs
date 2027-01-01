@@ -93,20 +93,12 @@ impl RepriseApp {
         }
 
         let trend_card = self.stats_trend_card(&trend, cx);
-        let top_card = self.stats_top_card(&top);
+        let top_card = self.stats_top_card(&top, cx);
 
-        let mut page = widgets::page().child(card_row).child(trend_card);
-        if top.is_empty() {
-            page = page.child(widgets::empty(
-                pal,
-                "player-play",
-                self.t("stats_empty"),
-                self.t("stats_empty_hint"),
-            ));
-        } else {
-            page = page.child(top_card);
-        }
-        page
+        widgets::page()
+            .child(card_row)
+            .child(trend_card)
+            .child(top_card)
     }
 
     /// 播放趋势卡：plot 的 Area（填充）+ Line（描边）canvas 自绘，y 刻度用 div 叠加。
@@ -188,8 +180,8 @@ impl RepriseApp {
             )
     }
 
-    /// 最常播放 Top 10 列表。
-    fn stats_top_card(&mut self, top: &[(String, String, i64)]) -> gpui::Div {
+    /// 最常播放 Top 10 列表；无数据时在卡内显示空态提示。
+    fn stats_top_card(&mut self, top: &[(String, String, i64)], cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
         let max_count = top.iter().map(|(_, _, count)| *count).max().unwrap_or(1);
         let mut rows = div().flex().flex_col().gap_1();
@@ -254,6 +246,19 @@ impl RepriseApp {
                     ),
             );
         }
+        let mut body = div().flex().flex_col();
+        if top.is_empty() {
+            body = body.child(
+                div()
+                    .py(px(20.0))
+                    .text_center()
+                    .text_sm()
+                    .text_color(rgb(pal.muted))
+                    .child(self.t("stats_empty_hint")),
+            );
+        } else {
+            body = body.child(rows);
+        }
         widgets::panel(pal)
             .flex()
             .flex_col()
@@ -265,7 +270,7 @@ impl RepriseApp {
                     .text_color(rgb(pal.fg))
                     .child(self.t("stats_top")),
             )
-            .child(rows)
+            .child(body)
     }
 }
 

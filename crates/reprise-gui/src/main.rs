@@ -117,6 +117,10 @@ pub const NAV: &[NavNode] = &[
         icon: "musical-note",
         children: &[Tab::LibraryAlbums, Tab::LibraryTracks],
     },
+    NavNode::Leaf {
+        tab: Tab::Stats,
+        icon: "chart-bar",
+    },
     NavNode::Parent {
         icon: "arrow-down-tray",
         children: &[Tab::DownloadSearch, Tab::DownloadTasks, Tab::DownloadSources],
@@ -124,10 +128,6 @@ pub const NAV: &[NavNode] = &[
     NavNode::Leaf {
         tab: Tab::Logs,
         icon: "document-text",
-    },
-    NavNode::Leaf {
-        tab: Tab::Stats,
-        icon: "chart-bar",
     },
     NavNode::Leaf {
         tab: Tab::Settings,
