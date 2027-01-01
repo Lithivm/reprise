@@ -287,24 +287,57 @@ impl RenderStream {
         let native = Self::open_native(id, source, preference);
         let stream = match native {
             Ok(stream) => stream,
-            Err(OutputError::UnsupportedFormat) if allow_downmix && can_downmix(source) => {
-                let stereo = SourceFormat {
-                    signal: symphonia::core::audio::SignalSpec {
-                        channels: Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
-                        ..source.signal
-                    },
-                    ..source
-                };
-                let mut fallback = Self::open_native(id, stereo, preference)?;
-                fallback.set_downmixed(source);
-                fallback
+            Err(error) => {
+                reprise_net::log::get_logger("player").warning(&format!(
+                    "输出打开失败: device={id:?} mode={preference:?} error={error}"
+                ));
+                match error {
+                    OutputError::UnsupportedFormat if allow_downmix && can_downmix(source) => {
+                        let stereo = SourceFormat {
+                            signal: symphonia::core::audio::SignalSpec {
+                                channels: Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
+                                ..source.signal
+                            },
+                            ..source
+                        };
+                        reprise_net::log::get_logger("player").warning(
+                            "声道数超出设备能力，已下混为立体声（非 bit-perfect）",
+                        );
+                        let mut fallback = Self::open_native(id, stereo, preference)?;
+                        fallback.set_downmixed(source);
+                        fallback
+                    }
+                    _ => return Err(error),
+                }
             }
-            Err(error) => return Err(error),
         };
         // 共享模式 negotiate 出的 mix 声道数可能少于源：仅当允许下混时按 Lo/Ro 折叠。
         if !allow_downmix && stream.path().downmixed {
             return Err(OutputError::UnsupportedFormat);
         }
+        // 输出打开成功：记录协商结果（模式/格式/位深/回退），排障关键点
+        let path = stream.path();
+        let log = reprise_net::log::get_logger("player");
+        let rate = match path.mode {
+            OutputMode::Shared => {
+                format!("{}Hz(混音)", path.shared_mix_rate.unwrap_or_default())
+            }
+            OutputMode::Exclusive => format!("{}Hz", source.signal.rate),
+            OutputMode::Asio => format!("{}Hz", source.signal.rate),
+        };
+        let mut msg = format!(
+            "输出已打开: mode={:?} codec={} format={} bits={} downmixed={} dop={}",
+            path.mode,
+            source.codec_label(),
+            rate,
+            path.container_bits,
+            path.downmixed,
+            source.dop,
+        );
+        if let Some(reason) = &path.fallback {
+            msg.push_str(&format!(" fallback={reason}"));
+        }
+        log.info(&msg);
         Ok(stream)
     }
 

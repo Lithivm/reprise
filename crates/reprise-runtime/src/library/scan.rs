@@ -104,6 +104,12 @@ pub fn scan(
     roots: &[PathBuf],
     options: &ScanOptions<'_>,
 ) -> Result<ScanReport> {
+    let scan_log = reprise_net::log::get_logger("library");
+    let started = std::time::Instant::now();
+    scan_log.info(&format!(
+        "资料库扫描开始: {} 个根目录",
+        roots.len()
+    ));
     db.sync_roots(roots)?;
     let now = now_unix();
     let covers_dir = db.covers_dir();
@@ -141,6 +147,7 @@ pub fn scan(
         let mut files: Vec<PathBuf> = Vec::new();
         let walk_result = collect_files(root, root, options.cancel, &mut files, &mut report, &mut progress, &emit);
         if let Err(error) = walk_result {
+            scan_log.warning(&format!("目录遍历失败: {root_str}: {error}"));
             report.errors.push(ScanError {
                 path: root_str.clone(),
                 message: error.to_string(),
@@ -213,6 +220,7 @@ pub fn scan(
                     &mut dir_covers,
                 );
                 if let Some(message) = sidecar_error {
+                    scan_log.warning(&format!("封面/歌词提取失败: {path_str}: {message}"));
                     report.errors.push(ScanError {
                         path: path_str.clone(),
                         message,
@@ -355,6 +363,14 @@ pub fn scan(
 
     db.refresh_albums()?;
     emit(&progress);
+    scan_log.info(&format!(
+        "资料库扫描完成: {}s，新增/更新 {}、跳过 {}、标记缺失 {}、错误 {}",
+        started.elapsed().as_secs_f32() as u64,
+        report.processed,
+        report.skipped,
+        report.missing_marked,
+        report.errors.len(),
+    ));
     Ok(report)
 }
 

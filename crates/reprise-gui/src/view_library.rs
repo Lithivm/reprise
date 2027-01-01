@@ -967,8 +967,22 @@ impl RepriseApp {
 
     /// 后台线程：读原图 → 解码 → 缩到 ≤512px → JPEG q80 落盘
     fn generate_cover_thumb(src: &Path, thumb: &Path) -> Result<(), String> {
-        let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
-        let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+        let log = reprise_net::log::get_logger("library");
+        let fail = |stage: &str, error: String| {
+            log.warning(&format!(
+                "封面缩略图生成失败（{stage}）: {}: {error}",
+                src.display()
+            ));
+            Err(error)
+        };
+        let bytes = match std::fs::read(src) {
+            Ok(bytes) => bytes,
+            Err(error) => return fail("读取原图", error.to_string()),
+        };
+        let img = match image::load_from_memory(&bytes) {
+            Ok(img) => img,
+            Err(error) => return fail("解码原图", error.to_string()),
+        };
         let resized = img.resize(
             Self::COVER_THUMB_MAX,
             Self::COVER_THUMB_MAX,
@@ -978,12 +992,15 @@ impl RepriseApp {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut out = Vec::new();
-        resized
-            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
-                &mut out, 80,
-            ))
-            .map_err(|e| e.to_string())?;
-        std::fs::write(thumb, out).map_err(|e| e.to_string())
+        if let Err(error) = resized.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut out, 80,
+        )) {
+            return fail("JPEG 编码", error.to_string());
+        }
+        if let Err(error) = std::fs::write(thumb, out) {
+            return fail("落盘", error.to_string());
+        }
+        Ok(())
     }
 
     /// 封面加载：内存 LRU → 磁盘缩略图 → 后台生成（UI 先显示占位符）。
@@ -1005,6 +1022,9 @@ impl RepriseApp {
                 return Some(image);
             }
             // 缓存文件损坏：删除后走重新生成
+            reprise_net::log::get_logger("library").warning(&format!(
+                "封面缩略图缓存损坏，已删除待重生成: {thumb_path:?}"
+            ));
             let _ = std::fs::remove_file(&thumb_path);
         }
         self.library.thumb_pending.insert(path.to_owned());
@@ -1560,6 +1580,12 @@ impl RepriseApp {
         let album_key = modal.album_key.clone();
         let oversample = modal.oversample;
         std::thread::spawn(move || {
+            let log = reprise_net::log::get_logger("library");
+            log.info(&format!(
+                "响度扫描开始: 专辑 {album_key}，{} 首，过采样 {}x",
+                tracks.len(),
+                oversample
+            ));
             let progress_tx = tx.clone();
             let progress = move |index: usize, total: usize, title: &str| {
                 let _ = progress_tx.send(crate::UiEvent::LibraryLoudnessProgress {
@@ -1575,6 +1601,10 @@ impl RepriseApp {
                 Some(&progress),
             )
             .map_err(|e| e.to_string());
+            match &result {
+                Ok(_) => log.info("响度扫描完成"),
+                Err(error) => log.error(&format!("响度扫描失败: {error}")),
+            }
             let _ = tx.send(crate::UiEvent::LibraryLoudnessDone {
                 album_key,
                 tracks,

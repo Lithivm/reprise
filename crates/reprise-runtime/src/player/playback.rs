@@ -610,6 +610,13 @@ fn decode_frames(
     // 链序：ReplayGain → EQ → 淡入淡出。
     let (eq_config, eq_rev_seen) = status.eq_config();
     let mut eq = EqRuntime::new(&eq_config, source.signal.rate, 30);
+    let mut last_rg_log: Option<(f64, bool)> = None;
+    if eq.is_active() {
+        reprise_net::log::get_logger("player").info(&format!(
+            "EQ 已启用（{} 段），信号链 ReplayGain → EQ → 淡入淡出",
+            eq_config.bands.len()
+        ));
+    }
 
     // 计算轨内第 `pos` 帧的包络增益（0..1]，并标注本流已应用。
     let envelope = |pos: u64| -> f64 {
@@ -643,6 +650,10 @@ fn decode_frames(
         // EQ 配置在线更新：检测修订号变化，进入双链交叉淡变（~30ms 等功率）。
         if status.eq_rev.load(Ordering::Relaxed) != eq_rev_seen {
             let (config, rev) = status.eq_config();
+            reprise_net::log::get_logger("player").info(&format!(
+                "EQ 配置在线更新（{} 段），交叉淡变约 30ms",
+                config.bands.len()
+            ));
             eq.begin_transition(&config, source.signal.rate);
             let _ = rev;
         }
@@ -655,9 +666,22 @@ fn decode_frames(
         let gain_db = if bitstream {
             None
         } else {
-            let gain = compute_playback_gain(tags, &settings).map(|gain| gain.gain_db);
-            status.set_gain_db(gain);
-            gain
+            let gain = compute_playback_gain(tags, &settings);
+            status.set_gain_db(gain.as_ref().map(|g| g.gain_db));
+            // ReplayGain 变更时记日志（应用值 + 防削波触发），排障关键点
+            let applied = gain.as_ref().map(|g| (g.gain_db, g.clipping_limited));
+            if last_rg_log != applied {
+                last_rg_log = applied;
+                let log = reprise_net::log::get_logger("player");
+                match applied {
+                    Some((db, limited)) => log.info(&format!(
+                        "ReplayGain 已应用: {db:+.2} dB{}",
+                        if limited { "（防削波限幅）" } else { "" }
+                    )),
+                    None => log.info("ReplayGain 未应用（off 或无标签）"),
+                }
+            }
+            applied.map(|(db, _)| db)
         };
         let factor = gain_db.map_or(1.0, |db| 10f64.powf(db / 20.0));
         match block.samples {
@@ -946,6 +970,9 @@ fn render(
             let extra = stream.take_underruns();
             if extra > 0 {
                 status.underruns.fetch_add(extra, Ordering::Relaxed);
+                reprise_net::log::get_logger("player").warning(&format!(
+                    "检测到输出欠载（underrun ×{extra}）"
+                ));
             };
             let device = stream
                 .frames_consumed()?

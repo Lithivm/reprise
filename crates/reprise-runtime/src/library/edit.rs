@@ -271,7 +271,12 @@ pub fn edit_tracks(
         }
         match write_track_patch(Path::new(path), patch) {
             Ok(()) => report.updated += 1,
-            Err(error) => report.failures.push((path.clone(), error.to_string())),
+            Err(error) => {
+                reprise_net::log::get_logger("library").warning(&format!(
+                    "元数据写回失败: {path}: {error}"
+                ));
+                report.failures.push((path.clone(), error.to_string()));
+            }
         }
         if let Some(callback) = options.progress {
             callback(&BatchEditProgress {
@@ -384,6 +389,9 @@ pub fn write_album_cover(paths: &[String], image: &[u8]) -> Result<Vec<(String, 
     for path in paths {
         let p = Path::new(path);
         if let Err(error) = write_track_cover(p, image) {
+            reprise_net::log::get_logger("library").warning(&format!(
+                "封面写回失败: {path}: {error}"
+            ));
             failures.push((path.clone(), error.to_string()));
         }
         if let Some(dir) = p.parent() {
@@ -394,6 +402,10 @@ pub fn write_album_cover(paths: &[String], image: &[u8]) -> Result<Vec<(String, 
     }
     for dir in dirs {
         if let Err(error) = super::cover::replace_external_cover(&dir, image) {
+            reprise_net::log::get_logger("library").warning(&format!(
+                "外置封面替换失败: {}: {error}",
+                dir.display()
+            ));
             failures.push((dir.to_string_lossy().into_owned(), error.to_string()));
         }
     }
