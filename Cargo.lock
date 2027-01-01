@@ -4496,6 +4496,8 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "itertools",
+ "num-traits",
  "qrcode",
  "raw-window-handle",
  "reprise-net",
@@ -4541,6 +4543,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "symphonia",
+ "time",
  "toml 0.8.23",
  "wasapi",
 ]

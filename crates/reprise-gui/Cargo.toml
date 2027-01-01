@@ -9,6 +9,8 @@ license.workspace = true
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = "0.3.0"
 reprise-net = { path = "../reprise-net" }
+itertools = "0.14"
+num-traits = "0.2"
 reprise-runtime = { path = "../reprise-runtime", features = ["asio"] }
 unicode-segmentation = "1"
 qrcode = "0.14"

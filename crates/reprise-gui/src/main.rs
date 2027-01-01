@@ -13,6 +13,7 @@
 mod branding;
 mod feedback;
 mod i18n;
+mod plot;
 mod icons;
 mod search_input;
 mod settings;

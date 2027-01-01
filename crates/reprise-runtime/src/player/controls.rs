@@ -86,6 +86,8 @@ pub struct Player {
     reopen: bool,
     order: QueueOrder,
     generation: u64,
+    /// 每次选定曲目（select）自增：GUI 统计页以此识别「新一轨开始播放」。
+    tracks_started: u64,
     edited_track: Option<usize>,
     replaygain: ReplayGainSettings,
     dsd_mode: DsdMode,
@@ -116,6 +118,7 @@ impl Default for Player {
             reopen: false,
             order: QueueOrder::default(),
             generation: 0,
+            tracks_started: 0,
             edited_track: None,
             replaygain: ReplayGainSettings::default(),
             dsd_mode: DsdMode::default(),
@@ -161,6 +164,7 @@ impl Player {
     pub fn select(&mut self, index: usize) {
         if index < self.queue.len() {
             self.selected = Some(index);
+            self.tracks_started = self.tracks_started.wrapping_add(1);
             self.restart(0);
         }
     }
@@ -457,6 +461,7 @@ impl Player {
             worker.set_volume(volume);
             let mut snapshot = worker.snapshot();
             snapshot.generation = self.generation;
+            snapshot.tracks_started = self.tracks_started;
             if let Some((seq, frame)) = self.seek_hold {
                 if snapshot.seek_applied >= seq {
                     // seek 已落地：恢复快照位置（decoder 实际落点可能与请求帧略有差异）。
@@ -500,6 +505,7 @@ impl Player {
             self.last = PlaybackSnapshot {
                 position: frame,
                 generation: self.generation,
+                tracks_started: self.tracks_started,
                 track_index: index,
                 ..Default::default()
             };

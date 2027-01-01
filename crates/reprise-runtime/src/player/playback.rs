@@ -28,6 +28,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Clone, Default)]
 pub struct PlaybackSnapshot {
     pub generation: u64,
+    /// 每次选定曲目自增（含自动换轨/重播）：GUI 播放统计据此识别换轨。
+    pub tracks_started: u64,
     pub active: bool,
     pub track_index: usize,
     pub decode_error: bool,

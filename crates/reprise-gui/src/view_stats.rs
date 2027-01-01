@@ -1,28 +1,66 @@
-//! 统计页：下载趋势折线 + 来源分布柱状 + 汇总卡片（当前为模拟数据）。
-//! 绘制模仿 gpui-kit plot 的思路：数据域线性映射到像素域（ScaleLinear）+
-//! 折线/数据点（canvas paint API）；柱状图直接用 div 高度百分比。
+//! 统计页：播放统计（折线趋势 + 最常播放 + 汇总卡）。
+//! 图表用 `plot/`（移植自 gpui-base，Apache-2.0）的 ScaleLinear/Line/Area 自绘。
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, ParentElement, PathBuilder, Pixels, Styled, div, fill, point, px,
-    relative, rgb, rgba, size,
+    Context, FontWeight, InteractiveElement, ParentElement, Pixels, Styled, div, fill, point, px,
+    relative, rgb, size,
 };
+use gpui::prelude::FluentBuilder;
 
+use crate::plot::{
+    scale::Scale, shape::Line, Curve, ScaleLinear,
+};
 use crate::{RepriseApp, widgets};
 
-/// 模拟数据：近 14 天下载曲目数。
-const TREND: &[usize] = &[6, 11, 4, 9, 14, 7, 12, 18, 9, 15, 22, 13, 8, 17];
-/// 模拟数据：各来源近 30 天下载量。
-const BY_SOURCE: &[(&str, usize)] = &[("apple", 86), ("qobuz", 41), ("netease", 63)];
+/// 折线/面积图数据点。
+struct TrendPoint {
+    label: String,
+    count: f64,
+}
 
 impl RepriseApp {
     pub fn view_stats(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        // 汇总卡片（模拟数据）。
+        let db = crate::view_library::open_library_db();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let total = db.as_ref().and_then(|db| db.play_count_total().ok()).unwrap_or(0);
+        let week = db
+            .as_ref()
+            .and_then(|db| db.play_count_since(now - 7 * 86400).ok())
+            .unwrap_or(0);
+        let month = db
+            .as_ref()
+            .and_then(|db| db.play_count_since(now - 30 * 86400).ok())
+            .unwrap_or(0);
+        let lib_tracks = db.as_ref().and_then(|db| db.track_count().ok()).unwrap_or(0);
+        let trend: Vec<TrendPoint> = db
+            .as_ref()
+            .and_then(|db| db.play_trend_days(14).ok())
+            .map(|days| {
+                days.into_iter()
+                    .map(|(label, count)| TrendPoint {
+                        label,
+                        count: count as f64,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let top = db
+            .as_ref()
+            .and_then(|db| db.top_played_tracks(10).ok())
+            .unwrap_or_default();
+
+        // 汇总卡片。
         let cards: [(&str, String, &str); 4] = [
-            ("stats_total", "214".into(), "arrow-down-tray"),
-            ("stats_month", "63".into(), "bars-arrow-up"),
-            ("stats_tracks", "1284".into(), "musical-note"),
-            ("stats_success", "97%".into(), "check"),
+            ("stats_total", total.to_string(), "player-play"),
+            ("stats_week", week.to_string(), "bars-arrow-up"),
+            ("stats_month", month.to_string(), "arrow-down-tray"),
+            ("stats_tracks", lib_tracks.to_string(), "musical-note"),
         ];
         let mut card_row = div().flex().flex_wrap().gap_3();
         for (key, value, icon) in cards {
@@ -54,26 +92,42 @@ impl RepriseApp {
             );
         }
 
-        let trend = self.stats_trend_card(cx);
-        let source = self.stats_source_card();
+        let trend_card = self.stats_trend_card(&trend, cx);
+        let top_card = self.stats_top_card(&top);
 
-        widgets::page()
-            .child(card_row)
-            .child(trend)
-            .child(source)
+        let mut page = widgets::page().child(card_row).child(trend_card);
+        if top.is_empty() {
+            page = page.child(widgets::empty(
+                pal,
+                "player-play",
+                self.t("stats_empty"),
+                self.t("stats_empty_hint"),
+            ));
+        } else {
+            page = page.child(top_card);
+        }
+        page
     }
 
-    /// 折线卡片：标题 + 绘图区（canvas 网格/折线 + div 叠加 y 刻度）+ 底部日期刻度。
-    fn stats_trend_card(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    /// 播放趋势卡：plot 的 Area（填充）+ Line（描边）canvas 自绘，y 刻度用 div 叠加。
+    fn stats_trend_card(&mut self, trend: &[TrendPoint], cx: &mut Context<Self>) -> gpui::Div {
         let pal = self.pal();
-        let data: Vec<usize> = TREND.to_vec();
-        let accent = pal.accent;
-        let border = pal.border;
-        let max = data.iter().max().copied().unwrap_or(1).max(1) as f32 * 1.2;
+        let data: Vec<(f64, f64)> = trend
+            .iter()
+            .enumerate()
+            .map(|(index, point)| (index as f64, point.count))
+            .collect();
+        let max = trend
+            .iter()
+            .map(|point| point.count)
+            .fold(1.0f64, f64::max)
+            * 1.2;
         let y_labels: Vec<String> = (0..=4)
             .rev()
-            .map(|step| format!("{}", (max * step as f32 / 4.0).round() as usize))
+            .map(|step| format!("{}", (max * f64::from(step) / 4.0).round() as i64))
             .collect();
+        let accent = pal.accent;
+        let border = pal.border;
         widgets::panel(pal)
             .flex()
             .flex_col()
@@ -91,7 +145,7 @@ impl RepriseApp {
                     .gap_1()
                     .h(px(200.0))
                     .child(
-                        // y 轴刻度（div 文本，不进 canvas）
+                        // y 轴刻度（div 文本）
                         div()
                             .flex()
                             .flex_col()
@@ -112,7 +166,7 @@ impl RepriseApp {
                             .child(gpui::canvas(
                                 move |_, _, _| {},
                                 move |bounds, _, window, _| {
-                                    draw_line_chart(&data, accent, border, bounds, window);
+                                    draw_trend_chart(&data, max, accent, border, bounds, window);
                                 },
                             )),
                     ),
@@ -124,44 +178,79 @@ impl RepriseApp {
                     .pl(px(30.0))
                     .text_xs()
                     .text_color(rgb(pal.muted))
-                    .children(["-14d", "-7d", "today"].map(|l| div().child(l))),
+                    .children(
+                        trend
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| index % 4 == 0 || index + 1 == trend.len())
+                            .map(|(_, point)| div().child(point.label.clone())),
+                    ),
             )
     }
 
-    /// 来源分布柱状图：柱体用 div 高度百分比（无需 canvas）。
-    fn stats_source_card(&mut self) -> gpui::Div {
+    /// 最常播放 Top 10 列表。
+    fn stats_top_card(&mut self, top: &[(String, String, i64)]) -> gpui::Div {
         let pal = self.pal();
-        let max = BY_SOURCE.iter().map(|(_, v)| *v).max().unwrap_or(1);
-        let mut bars = div().flex().items_end().gap_4().h(px(160.0)).px(px(8.0));
-        for (key, value) in BY_SOURCE {
-            let height = relative(*value as f32 / max as f32);
-            bars = bars.child(
+        let max_count = top.iter().map(|(_, _, count)| *count).max().unwrap_or(1);
+        let mut rows = div().flex().flex_col().gap_1();
+        for (index, (title, artist, count)) in top.iter().enumerate() {
+            let width = relative(*count as f32 / max_count as f32);
+            rows = rows.child(
                 div()
                     .flex()
-                    .flex_col()
                     .items_center()
-                    .gap_1()
-                    .flex_1()
-                    .h_full()
-                    .justify_end()
+                    .gap_3()
+                    .px(px(4.0))
+                    .h(px(28.0))
+                    .rounded(px(6.0))
+                    .when(index % 2 == 1, |el| el.bg(rgb(pal.card_hover)))
                     .child(
                         div()
-                            .text_xs()
+                            .w(px(20.0))
+                            .text_center()
+                            .text_sm()
                             .text_color(rgb(pal.muted))
-                            .child(format!("{value}")),
+                            .child(format!("{}", index + 1)),
                     )
                     .child(
                         div()
-                            .w(px(48.0))
-                            .h(height)
-                            .rounded_t(px(4.0))
-                            .bg(rgb(pal.accent)),
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(pal.fg))
+                                    .truncate()
+                                    .child(title.clone()),
+                            )
+                            .when(!artist.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(pal.muted))
+                                        .truncate()
+                                        .child(artist.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        // 播放次数条（div 宽度百分比）
+                        div()
+                            .w(px(120.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(pal.card_hover))
+                            .child(div().h_full().w(width).rounded_full().bg(rgb(pal.accent))),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .w(px(32.0))
+                            .text_right()
+                            .text_sm()
                             .text_color(rgb(pal.muted))
-                            .child(self.t(&format!("src_{key}"))),
+                            .child(format!("{count}")),
                     ),
             );
         }
@@ -174,16 +263,16 @@ impl RepriseApp {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(pal.fg))
-                    .child(self.t("stats_by_source")),
+                    .child(self.t("stats_top")),
             )
-            .child(bars)
+            .child(rows)
     }
 }
 
-/// 折线图：横向网格 + 折线（PathBuilder stroke）+ 数据点（paint_quad 圆点）。
-/// 坐标映射即 ScaleLinear 思路：domain [0, max] → range [bottom, top]。
-fn draw_line_chart(
-    data: &[usize],
+/// 播放趋势图：横向网格 + Area 填充 + Line 描边（plot 移植形状）。
+fn draw_trend_chart(
+    data: &[(f64, f64)],
+    max: f64,
     accent: u32,
     border: u32,
     bounds: gpui::Bounds<Pixels>,
@@ -197,51 +286,31 @@ fn draw_line_chart(
     let pad = 8.0;
     let inner_w = width - pad * 2.0;
     let inner_h = height - pad * 2.0;
-    let max = data.iter().max().copied().unwrap_or(1).max(1) as f32 * 1.2;
-    let y = |v: f32| pad + inner_h * (1.0 - v / max);
-    let x = |i: usize| pad + inner_w * (i as f32 / (data.len() - 1) as f32);
+    // ScaleLinear：数据域 → 像素域（y 反转，大值在上）。
+    let x_scale = ScaleLinear::new(vec![0.0, (data.len() - 1) as f64], [0.0, inner_w]);
+    let y_scale = ScaleLinear::new(vec![0.0, max], [inner_h, 0.0]);
 
     // 横向网格（5 条，含顶/底）
-    let grid = rgba(((border & 0xffffff) << 8) | 0x66);
+    let grid = gpui::rgba(((border & 0xffffff) << 8) | 0x66);
     for step in 0..=4u32 {
-        let gy = y(max * step as f32 / 4.0);
+        let gy = y_scale.tick(&(max * f64::from(step) / 4.0)).unwrap_or(0.0);
         window.paint_quad(fill(
             gpui::Bounds::new(
-                point(bounds.origin.x + px(pad), bounds.origin.y + px(gy)),
+                point(bounds.origin.x + px(pad), bounds.origin.y + px(gy + pad)),
                 size(px(inner_w), px(1.0)),
             ),
             grid,
         ));
     }
 
-    let accent = rgba(((accent & 0xffffff) << 8) | 0xE6);
-    let mut builder = PathBuilder::stroke(px(2.0));
-    for (index, value) in data.iter().enumerate() {
-        let px_x = bounds.origin.x + px(x(index));
-        let px_y = bounds.origin.y + px(y(*value as f32));
-        if index == 0 {
-            builder.move_to(point(px_x, px_y));
-        } else {
-            builder.line_to(point(px_x, px_y));
-        }
-    }
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, accent);
-    }
-    for (index, value) in data.iter().enumerate() {
-        let radius = 3.0;
-        window.paint_quad(
-            fill(
-                gpui::Bounds::new(
-                    point(
-                        bounds.origin.x + px(x(index) - radius),
-                        bounds.origin.y + px(y(*value as f32) - radius),
-                    ),
-                    size(px(radius * 2.0), px(radius * 2.0)),
-                ),
-                accent,
-            )
-            .corner_radii(px(radius)),
-        );
-    }
+    let accent_stroke: gpui::Background = gpui::rgb(accent).into();
+    let line = Line::new()
+        .data(data.iter().cloned())
+        .x(move |(x, _)| x_scale.tick(x).map(|v| v + pad))
+        .y(move |(_, y)| y_scale.tick(y).map(|v| v + pad))
+        .stroke(accent_stroke)
+        .stroke_width(px(2.0))
+        .curve(Curve::Linear)
+        .dot();
+    line.paint(&bounds, window);
 }

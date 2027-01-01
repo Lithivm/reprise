@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS tracks (
 
 CREATE INDEX IF NOT EXISTS idx_tracks_album_key ON tracks(album_key);
 CREATE INDEX IF NOT EXISTS idx_tracks_root ON tracks(root);
+
+-- 播放历史（每次完整收听≥30s 记一行）；schema 版本升级的 DROP 名单不含它，跨重建保留。
+CREATE TABLE IF NOT EXISTS play_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    played_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_play_history_time ON play_history(played_at);
+CREATE INDEX IF NOT EXISTS idx_play_history_path ON play_history(path);
 "#;
 
 fn sql_err(context: &str, error: rusqlite::Error) -> Error {
@@ -317,6 +326,126 @@ impl LibraryDb {
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
+
+    // ---- 播放统计（play_history）----
+
+    /// 记一次播放（GUI 在每轨收听结算时调用）。
+    pub fn record_play(&self, path: &str, played_at: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO play_history(path, played_at) VALUES (?1, ?2)",
+                params![path, played_at],
+            )
+            .map_err(|e| sql_err("insert play_history", e))?;
+        Ok(())
+    }
+
+    /// 播放总次数。
+    pub fn play_count_total(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM play_history", [], |row| row.get(0))
+            .map_err(|e| sql_err("count play_history", e))
+    }
+
+    /// 曲库内有效曲目数。
+    pub fn track_count(&self) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM tracks WHERE missing_since IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| sql_err("count tracks", e))
+    }
+
+    /// 自 `since`（unix 秒）以来的播放次数。
+    pub fn play_count_since(&self, since: i64) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM play_history WHERE played_at >= ?1",
+                params![since],
+                |row| row.get(0),
+            )
+            .map_err(|e| sql_err("count play_history since", e))
+    }
+
+    /// 逐日播放次数（近 `days` 天，含今天；缺数日补 0）。
+    pub fn play_trend_days(&self, days: usize) -> Result<Vec<(String, i64)>> {
+        let start = day_start_unix(days as i64 - 1);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT played_at / 86400 AS day, COUNT(*) FROM play_history
+                 WHERE played_at >= ?1 GROUP BY day",
+            )
+            .map_err(|e| sql_err("prepare play trend", e))?;
+        let mut counts: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+        let rows = stmt
+            .query_map(params![start], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| sql_err("query play trend", e))?;
+        for row in rows {
+            let (day, count) = row.map_err(|e| sql_err("read play trend", e))?;
+            counts.insert(day, count);
+        }
+        let today = day_start_unix(0);
+        Ok((0..days)
+            .map(|offset| {
+                let day = today / 86400 - (days as i64 - 1 - offset as i64);
+                (day_date_label(day * 86400), counts.get(&day).copied().unwrap_or(0))
+            })
+            .collect())
+    }
+
+    /// 最常播放曲目（按播放次数降序，最多 `limit` 条；未入曲库的路径按文件名显示）。
+    pub fn top_played_tracks(&self, limit: usize) -> Result<Vec<(String, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT COALESCE(NULLIF(t.title, ''), REPLACE(p.path, RTRIM(p.path, REPLACE(p.path, '/', '')), '')),
+                        COALESCE(NULLIF(t.artist, ''), ''), COUNT(*)
+                 FROM play_history p
+                 LEFT JOIN tracks t ON t.path = p.path
+                 GROUP BY p.path ORDER BY COUNT(*) DESC, MAX(p.played_at) DESC LIMIT ?1",
+            )
+            .map_err(|e| sql_err("prepare top played", e))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|e| sql_err("query top played", e))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| sql_err("read top played", e))
+    }
+}
+
+/// `days` 天前的当地零点（unix 秒，按本地时区日历日）。
+fn day_start_unix(days_ago: i64) -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let offset = local_utc_offset_secs();
+    let local_day = (now + offset) / 86400 - days_ago;
+    local_day * 86400 - offset
+}
+
+/// unix 秒 → `MM-DD` 标签（本地时区）。
+fn day_date_label(unix: i64) -> String {
+    let offset = local_utc_offset_secs();
+    let local = time::OffsetDateTime::from_unix_timestamp(unix + offset)
+        .unwrap_or_else(|_| time::OffsetDateTime::from_unix_timestamp(0).unwrap())
+        .to_offset(time::UtcOffset::UTC);
+    format!("{:02}-{:02}", u32::from(local.month() as u8), local.day())
+}
+
+fn local_utc_offset_secs() -> i64 {
+    i64::from(
+        time::UtcOffset::current_local_offset()
+            .unwrap_or(time::UtcOffset::UTC)
+            .whole_seconds(),
+    )
 }
 
 #[cfg(test)]
