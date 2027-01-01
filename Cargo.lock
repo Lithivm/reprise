@@ -4448,7 +4448,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "reprise-auth"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "num-bigint",
@@ -4464,7 +4464,7 @@ dependencies = [
 
 [[package]]
 name = "reprise-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clap",
  "reprise-auth",
@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "reprise-crypto"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes 0.8.4",
  "base64",
@@ -4491,7 +4491,7 @@ dependencies = [
 
 [[package]]
 name = "reprise-gui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4513,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "reprise-net"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "plist",
@@ -4525,7 +4525,7 @@ dependencies = [
 
 [[package]]
 name = "reprise-runtime"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "cc",
