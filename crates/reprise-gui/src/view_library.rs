@@ -59,7 +59,9 @@ pub struct LibraryUiState {
     pub errors: Vec<ScanError>,
     pub scan_error: Option<String>,
     pub picking_root: bool,
+    /// 封面缩略图缓存：LRU，上限 64 张（512px 内缩略图，不存原图）
     pub cover_cache: HashMap<String, Arc<Image>>,
+    pub cover_cache_order: Vec<String>,
     pub cover_failed: HashSet<String>,
     pub expanded_track: Option<i64>,
     pub album_menu_open: bool,
@@ -263,6 +265,7 @@ impl LibraryUiState {
             track_menu: None,
             hovered_cover: None,
             cover_cache: HashMap::new(),
+            cover_cache_order: Vec::new(),
             cover_failed: HashSet::new(),
             loudness_scanning: false,
             loudness_cancel: None,
@@ -918,9 +921,45 @@ impl RepriseApp {
         cx.notify();
     }
 
+    const COVER_CACHE_CAP: usize = 64;
+    const COVER_THUMB_MAX: u32 = 512;
+
+    fn cover_cache_touch(&mut self, path: &str) {
+        if let Some(pos) = self.library.cover_cache_order.iter().position(|p| p == path) {
+            let key = self.library.cover_cache_order.remove(pos);
+            self.library.cover_cache_order.push(key);
+        }
+    }
+
+    fn cover_cache_insert(&mut self, path: String, image: Arc<Image>) {
+        self.library.cover_cache.insert(path.clone(), image);
+        self.library.cover_cache_order.push(path);
+        while self.library.cover_cache_order.len() > Self::COVER_CACHE_CAP {
+            let evicted = self.library.cover_cache_order.remove(0);
+            self.library.cover_cache.remove(&evicted);
+        }
+    }
+
+    /// 加载封面为最长边 ≤512px 的缩略图，避免整张原图解码进内存/显存
+    fn cover_thumbnail(bytes: &[u8]) -> Option<(gpui::ImageFormat, Vec<u8>)> {
+        let img = image::load_from_memory(bytes).ok()?;
+        let thumb = img.resize(
+            Self::COVER_THUMB_MAX,
+            Self::COVER_THUMB_MAX,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut out = Vec::new();
+        thumb
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+        Some((gpui::ImageFormat::Png, out))
+    }
+
     fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<Image>> {
         let path = path?;
-        if let Some(image) = self.library.cover_cache.get(path) {
+        if self.library.cover_cache.contains_key(path) {
+            self.cover_cache_touch(path);
+            let image = self.library.cover_cache.get(path).expect("just checked");
             return Some(image.clone());
         }
         if self.library.cover_failed.contains(path) {
@@ -937,10 +976,13 @@ impl RepriseApp {
             self.library.cover_failed.insert(path.to_owned());
             return None;
         };
+        let (format, bytes) = match Self::cover_thumbnail(&bytes) {
+            Some((fmt, thumb)) => (fmt, thumb),
+            // 缩略图生成失败（罕见），回退为原图直用
+            None => (format, bytes),
+        };
         let image = Arc::new(Image::from_bytes(format, bytes));
-        self.library
-            .cover_cache
-            .insert(path.to_owned(), image.clone());
+        self.cover_cache_insert(path.to_owned(), image.clone());
         Some(image)
     }
 
