@@ -153,6 +153,38 @@ impl Palette {
         palette
     }
 
+    /// 覆盖主题色（自定义 accent）并派生相关 token；None 原样返回。
+    /// accent_fg/soft/text/bar 由 accent 与当前表面色重新派生，不沿用预设。
+    pub fn with_custom_accent(mut self, accent: Option<u32>) -> Self {
+        let Some(accent) = accent else {
+            return self;
+        };
+        self.accent = accent & 0xffffff;
+        self.bar = self.accent;
+        // accent_fg：accent 底上的文字色，选黑/白中对比度更高的一侧
+        self.accent_fg = {
+            const DARK: u32 = 0x1c1d21;
+            const LIGHT: u32 = 0xffffff;
+            if contrast_ratio(DARK, self.accent) >= contrast_ratio(LIGHT, self.accent) {
+                DARK
+            } else {
+                LIGHT
+            }
+        };
+        // accent_text：普通文本底上可读的 accent 文字色，朝黑/白迭代到 ≥4.5 对比度
+        // accent_soft：card 底色上 tinted 高亮底。扫混合比例，取第一个同时满足
+        // fg 可读（≥4.5）且与 accent 拉开明度（≥1.5）的比例，避免 soft 变成第二个 accent。
+        self.accent_soft = (50..=950)
+            .step_by(5)
+            .map(|i| mix_hex(self.accent, self.card, i as f64 / 1000.0))
+            .find(|c| {
+                contrast_ratio(self.fg, *c) >= 4.5 && contrast_ratio(self.accent, *c) >= 1.5
+            })
+            .unwrap_or_else(|| mix_hex(self.accent, self.card, 0.14));
+        self.accent_text = ensure_contrast(self.accent, &[self.card, self.accent_soft], 4.5);
+        self
+    }
+
     pub fn resolve(theme: &str, appearance: gpui::WindowAppearance) -> Self {
         Self::for_theme(if theme == "system" {
             match appearance {
@@ -242,6 +274,16 @@ impl Palette {
             masked,
         }
     }
+}
+
+/// 线性混合两个 hex 颜色（t 为 b 的占比）。
+fn mix_hex(a: u32, b: u32, t: f64) -> u32 {
+    let channel = |shift| {
+        let from = f64::from((a >> shift) & 0xffu32);
+        let to = f64::from((b >> shift) & 0xffu32);
+        (((from + (to - from) * t).round() as u32) & 0xff) << shift
+    };
+    channel(16) | channel(8) | channel(0)
 }
 
 /// WCAG 1.4.11 非文本对比度下限。
@@ -361,6 +403,25 @@ mod tests {
                 );
             }
             assert!(contrast(pal.accent_fg, pal.accent) >= 3.0, "{theme}");
+        }
+    }
+
+    #[test]
+    fn custom_accent_overrides_and_derives_tokens() {
+        for theme in ["light", "dark"] {
+            let base = Palette::for_theme(theme);
+            let pal = base
+                .clone()
+                .with_custom_accent(Some(0xff6b35));
+            assert_eq!(pal.accent, 0xff6b35);
+            assert_eq!(pal.bar, pal.accent);
+            assert_ne!(pal.accent_soft, base.accent_soft);
+            assert!(contrast(pal.accent_fg, pal.accent) >= 3.0, "{theme}: accent_fg on accent");
+            assert!(contrast(pal.accent_text, pal.card) >= 4.5, "{theme}: accent_text on card");
+            assert!(contrast(pal.fg, pal.accent_soft) >= 4.5, "{theme}");
+            assert_ne!(pal.accent_soft, pal.accent);
+            let untouched = base;
+            assert_eq!(untouched.with_custom_accent(None).accent, untouched.accent);
         }
     }
 

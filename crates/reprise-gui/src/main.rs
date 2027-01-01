@@ -11,6 +11,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod branding;
+mod accent_picker;
 mod feedback;
 mod i18n;
 mod icons;
@@ -433,6 +434,10 @@ pub struct RepriseApp {
     pub copied_error: Option<String>,
     /// 原生目录选择器打开中（保持动画帧以轮询结果）。
     pub picking_dir: bool,
+    /// 自定义主题色选择卡展开态与 SV/色相条的元素 bounds（鼠标坐标换算用）。
+    pub accent_picker: Option<accent_picker::AccentPicker>,
+    pub accent_sv_bounds: std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    pub accent_hue_bounds: std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// 设置页字符串字段的编辑实体（内容变更即写盘生效）。
     pub edit_out: Entity<TextInput>,
     pub edit_proxy: Entity<TextInput>,
@@ -542,6 +547,9 @@ impl RepriseApp {
             settings: settings.clone(),
             copied_error: None,
             picking_dir: false,
+            accent_picker: None,
+            accent_sv_bounds: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            accent_hue_bounds: std::rc::Rc::new(std::cell::RefCell::new(None)),
             edit_out: cx.new(|cx| {
                 let mut t = TextInput::new(cx);
                 t.set_content(&settings.out_dir);
@@ -762,6 +770,7 @@ impl RepriseApp {
             &self.settings.theme,
             self.appearance,
         )
+        .with_custom_accent(self.settings.custom_accent)
     }
 
     pub fn start_search(&mut self, cx: &mut Context<Self>) {

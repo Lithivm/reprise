@@ -7,7 +7,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, DispatchPhase, Edges, FontWeight, InteractiveElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    SharedString, Styled, div, fill, point, px, relative, rgb, rgba, size, canvas,
+    SharedString, Styled, div, fill, linear_color_stop, linear_gradient, point, px, relative, rgb,
+    rgba, size, canvas,
 };
 
 use crate::RepriseApp;
@@ -99,6 +100,7 @@ impl RepriseApp {
                         .child(div().text_sm().child(self.t("language")))
                         .child(language_switch)),
             );
+        let accent = self.accent_section(cx);
         let out_row = div()
             .flex()
             .flex_row()
@@ -314,6 +316,7 @@ impl RepriseApp {
         let mut content = div().flex().flex_col().gap_3().pb(px(8.0));
         content = content
             .child(appearance)
+            .child(accent)
             .child(network)
             .child(replaygain);
         if let Some(playback) = playback {
@@ -356,6 +359,342 @@ impl RepriseApp {
                             .child(self.t(hint)),
                     ),
             )
+    }
+
+    // ---- 自定义主题色（自绘取色器，交互形态参考 gpui-kit ColorPicker）----
+
+    /// 主题色区块：预设色圆行 + 当前色圆（展开取色卡）+ 重置；卡展开时附大卡。
+    fn accent_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        let current = self.settings.custom_accent.unwrap_or(pal.accent);
+        let mut group = self.settings_group("accent_color", "accent_hint");
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        for (index, preset) in crate::accent_picker::PRESETS.iter().enumerate() {
+            let color = *preset;
+            let selected = self.settings.custom_accent == Some(color);
+            row = row.child(widgets::click(
+                div()
+                    .id(("accent-preset", index))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .rounded_full()
+                    .bg(rgb(color))
+                    .border_2()
+                    .border_color(rgb(if selected { pal.fg } else { pal.card }))
+                    .when(selected, |el| el.shadow_sm()),
+                cx,
+                move |this, _, cx| this.set_accent_rgb(color, cx),
+            ));
+        }
+        // 当前色圆：未自定义时展示预设色；点击展开/收起取色卡。
+        row = row.child(widgets::click(
+            div()
+                .id("accent-current")
+                .w(px(26.0))
+                .h(px(26.0))
+                .rounded_full()
+                .bg(rgb(current))
+                .border_2()
+                .border_color(rgb(if self.accent_picker.is_some() {
+                    pal.fg
+                } else {
+                    pal.card
+                }))
+                .shadow_sm(),
+            cx,
+            |this, _, cx| this.toggle_accent_picker(cx),
+        ));
+        if self.settings.custom_accent.is_some() {
+            row = row.child(widgets::click(
+                div()
+                    .id("accent-reset")
+                    .flex()
+                    .items_center()
+                    .px(px(10.0))
+                    .h(px(24.0))
+                    .rounded(px(12.0))
+                    .text_sm()
+                    .text_color(rgb(pal.accent_text))
+                    .bg(rgb(pal.accent_soft))
+                    .child(self.t("accent_reset")),
+                cx,
+                |this, _, cx| this.reset_accent(cx),
+            ));
+        }
+        group = group.child(row);
+        if let Some(picker) = self.accent_picker {
+            group = group.child(self.accent_card(picker, cx));
+        }
+        group
+    }
+
+    /// 取色卡：SV 大卡 + 色相条 + hex 读数 + 完成按钮。
+    fn accent_card(&mut self, picker: crate::accent_picker::AccentPicker, cx: &mut Context<Self>) -> gpui::Div {
+        let pal = self.pal();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(248.0))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(rgb(pal.border))
+            .bg(rgb(pal.card))
+            .child(self.accent_sv_area(picker, cx))
+            .child(self.accent_hue_area(picker, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(pal.muted))
+                            .child(format!("#{}", picker.hex())),
+                    )
+                    .child(widgets::click(
+                        div()
+                            .id("accent-close")
+                            .flex()
+                            .items_center()
+                            .px(px(10.0))
+                            .h(px(24.0))
+                            .rounded(px(12.0))
+                            .text_sm()
+                            .text_color(rgb(pal.accent_fg))
+                            .bg(rgb(pal.accent))
+                            .child(self.t("accent_close")),
+                        cx,
+                        |this, _, cx| this.toggle_accent_picker(cx),
+                    )),
+            )
+    }
+
+    /// SV 面板：底色为纯 hue 色，上叠「白→透明」（饱和度）与「透明→黑」（明度）两渐变。
+    fn accent_sv_area(
+        &mut self,
+        picker: crate::accent_picker::AccentPicker,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let pal = self.pal();
+        let (r, g, b) = crate::accent_picker::hsv_to_rgb(picker.hue, 1.0, 1.0);
+        let hue_hex = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        let bounds_rc = std::rc::Rc::clone(&self.accent_sv_bounds);
+        let mut area = div()
+            .id("accent-sv")
+            .relative()
+            .w_full()
+            .h(px(140.0))
+            .rounded(px(6.0))
+            .overflow_hidden()
+            .cursor_pointer()
+            .bg(rgb(hue_hex))
+            .border_1()
+            .border_color(rgb(pal.border))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.accent_sv_pick(event.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.dragging() {
+                    this.accent_sv_pick(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.persist_accent(cx)),
+            )
+            // bounds 捕获：prepaint 时记录元素 bounds，事件换算局部坐标用
+            .child(
+                canvas(
+                    {
+                        let rc = std::rc::Rc::clone(&bounds_rc);
+                        move |bounds, _, _| {
+                            *rc.borrow_mut() = Some(bounds);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                90.0,
+                linear_color_stop(rgba(0xff_ff_ff_ff), 0.0),
+                linear_color_stop(rgba(0xff_ff_ff_00), 1.0),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(0x00_00_00_00), 0.0),
+                linear_color_stop(rgba(0x00_00_00_ff), 1.0),
+            )));
+        if let Some(bounds) = *bounds_rc.borrow() {
+            let left = picker.sat * f32::from(bounds.size.width);
+            let top = (1.0 - picker.val) * f32::from(bounds.size.height);
+            area = area.child(
+                div()
+                    .absolute()
+                    .left(px(left - 7.0))
+                    .top(px(top - 7.0))
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(0xffffff))
+                    .shadow_sm(),
+            );
+        }
+        area
+    }
+
+    /// 色相条：6 段渐变拼接（gpui 线性渐变每段仅支持两端 stop）。
+    fn accent_hue_area(
+        &mut self,
+        picker: crate::accent_picker::AccentPicker,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let pal = self.pal();
+        let bounds_rc = std::rc::Rc::clone(&self.accent_hue_bounds);
+        let mut strip = div()
+            .id("accent-hue")
+            .relative()
+            .flex()
+            .w_full()
+            .h(px(12.0))
+            .rounded_full()
+            .overflow_hidden()
+            .cursor_pointer()
+            .border_1()
+            .border_color(rgb(pal.border))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.accent_hue_pick(event.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.dragging() {
+                    this.accent_hue_pick(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.persist_accent(cx)),
+            )
+            .child(
+                canvas(
+                    {
+                        let rc = std::rc::Rc::clone(&bounds_rc);
+                        move |bounds, _, _| {
+                            *rc.borrow_mut() = Some(bounds);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        for segment in 0..crate::accent_picker::HUE_SEGMENTS {
+            let from = crate::accent_picker::hsv_to_rgb((segment * 60) as f32, 1.0, 1.0);
+            let to = crate::accent_picker::hsv_to_rgb(((segment + 1) * 60) as f32, 1.0, 1.0);
+            let from_hex = (u32::from(from.0) << 16) | (u32::from(from.1) << 8) | u32::from(from.2);
+            let to_hex = (u32::from(to.0) << 16) | (u32::from(to.1) << 8) | u32::from(to.2);
+            strip = strip.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(rgba(from_hex << 8 | 0xff), 0.0),
+                        linear_color_stop(rgba(to_hex << 8 | 0xff), 1.0),
+                    )),
+            );
+        }
+        if let Some(bounds) = *bounds_rc.borrow() {
+            let left = picker.hue / 360.0 * f32::from(bounds.size.width);
+            strip = strip.child(
+                div()
+                    .absolute()
+                    .left(px(left - 5.0))
+                    .top(px(0.0))
+                    .w(px(10.0))
+                    .h_full()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(0xffffff))
+                    .shadow_sm(),
+            );
+        }
+        strip
+    }
+
+    fn accent_sv_pick(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(picker) = self.accent_picker.as_mut() else {
+            return;
+        };
+        let Some(bounds) = *self.accent_sv_bounds.borrow() else {
+            return;
+        };
+        let local = position - bounds.origin;
+        picker.sat = (f32::from(local.x) / f32::from(bounds.size.width).max(1.0)).clamp(0.0, 1.0);
+        picker.val =
+            1.0 - (f32::from(local.y) / f32::from(bounds.size.height).max(1.0)).clamp(0.0, 1.0);
+        self.settings.custom_accent = Some(picker.rgb());
+        cx.notify();
+    }
+
+    fn accent_hue_pick(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(picker) = self.accent_picker.as_mut() else {
+            return;
+        };
+        let Some(bounds) = *self.accent_hue_bounds.borrow() else {
+            return;
+        };
+        let local = position - bounds.origin;
+        picker.hue =
+            (f32::from(local.x) / f32::from(bounds.size.width).max(1.0)).clamp(0.0, 0.9999) * 360.0;
+        self.settings.custom_accent = Some(picker.rgb());
+        cx.notify();
+    }
+
+    /// 预设色圆点击：立即切换并持久化。
+    fn set_accent_rgb(&mut self, rgb_value: u32, cx: &mut Context<Self>) {
+        self.settings.custom_accent = Some(rgb_value & 0xffffff);
+        if let Some(picker) = self.accent_picker.as_mut() {
+            *picker = crate::accent_picker::AccentPicker::from_rgb(rgb_value);
+        }
+        self.apply_settings(cx);
+        self.refresh_input_styles(cx);
+    }
+
+    /// 取色过程只刷新 UI 不落盘；释放鼠标或收起卡片时写盘。
+    fn persist_accent(&mut self, cx: &mut Context<Self>) {
+        self.apply_settings(cx);
+        self.refresh_input_styles(cx);
+    }
+
+    fn toggle_accent_picker(&mut self, cx: &mut Context<Self>) {
+        if self.accent_picker.take().is_some() {
+            self.persist_accent(cx);
+            return;
+        }
+        let seed = self
+            .settings
+            .custom_accent
+            .unwrap_or_else(|| self.pal().accent);
+        self.accent_picker = Some(crate::accent_picker::AccentPicker::from_rgb(seed));
+        cx.notify();
+    }
+
+    fn reset_accent(&mut self, cx: &mut Context<Self>) {
+        self.settings.custom_accent = None;
+        self.accent_picker = None;
+        self.apply_settings(cx);
+        self.refresh_input_styles(cx);
     }
 
     /// 设置变更后立即写盘生效；输入框内容随取随存，无草稿/保存按钮。
