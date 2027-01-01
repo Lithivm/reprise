@@ -921,10 +921,10 @@ impl RepriseApp {
         cx.notify();
     }
 
-    const COVER_CACHE_CAP: usize = 64;
+    const LIBRARY_COVER_CACHE_CAP: usize = 64;
     const COVER_THUMB_MAX: u32 = 512;
 
-    fn cover_cache_touch(&mut self, path: &str) {
+    fn library_cover_cache_touch(&mut self, path: &str) {
         if let Some(pos) = self.library.cover_cache_order.iter().position(|p| p == path) {
             let key = self.library.cover_cache_order.remove(pos);
             self.library.cover_cache_order.push(key);
@@ -934,7 +934,7 @@ impl RepriseApp {
     fn cover_cache_insert(&mut self, path: String, image: Arc<Image>) {
         self.library.cover_cache.insert(path.clone(), image);
         self.library.cover_cache_order.push(path);
-        while self.library.cover_cache_order.len() > Self::COVER_CACHE_CAP {
+        while self.library.cover_cache_order.len() > Self::LIBRARY_COVER_CACHE_CAP {
             let evicted = self.library.cover_cache_order.remove(0);
             self.library.cover_cache.remove(&evicted);
         }
@@ -958,7 +958,7 @@ impl RepriseApp {
     fn library_cover(&mut self, path: Option<&str>) -> Option<Arc<Image>> {
         let path = path?;
         if self.library.cover_cache.contains_key(path) {
-            self.cover_cache_touch(path);
+            self.library_cover_cache_touch(path);
             let image = self.library.cover_cache.get(path).expect("just checked");
             return Some(image.clone());
         }

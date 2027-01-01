@@ -450,6 +450,7 @@ pub struct RepriseApp {
     pub album_gen: u64,
     pub cover_tx: Sender<String>,
     pub cover_cache: HashMap<String, Arc<gpui::Image>>,
+    pub cover_cache_order: Vec<String>,
     pub cover_pending: HashSet<String>,
     pub cover_failed: HashSet<String>,
     pub acct: AccountState,
@@ -563,6 +564,7 @@ impl RepriseApp {
             album_gen: 0,
             cover_tx,
             cover_cache: HashMap::new(),
+            cover_cache_order: Vec::new(),
             cover_pending: HashSet::new(),
             cover_failed: HashSet::new(),
             acct: AccountState {
@@ -827,9 +829,21 @@ impl RepriseApp {
         }
     }
 
+    /// 搜索/下载页网络封面缓存：LRU，上限 128 张（封面本身已限 300~600px）
+    pub const COVER_CACHE_CAP: usize = 128;
+
+    fn cover_cache_touch(&mut self, key: &str) {
+        if let Some(pos) = self.cover_cache_order.iter().position(|p| p == key) {
+            let k = self.cover_cache_order.remove(pos);
+            self.cover_cache_order.push(k);
+        }
+    }
+
     pub fn cover_image(&mut self, url: &str, cx: &mut Context<Self>) -> Option<Arc<gpui::Image>> {
         let key = cover_request_url(url);
-        if let Some(image) = self.cover_cache.get(&key) {
+        if self.cover_cache.contains_key(&key) {
+            self.cover_cache_touch(&key);
+            let image = self.cover_cache.get(&key).expect("just checked");
             return Some(image.clone());
         }
         if !self.cover_pending.contains(&key) && !self.cover_failed.contains(&key) {
@@ -1007,8 +1021,13 @@ impl RepriseApp {
                 self.cover_pending.remove(&url);
                 if let Some(bytes) = bytes {
                     if let Some(format) = detect_image_format(&bytes) {
-                        self.cover_cache
-                            .insert(url, Arc::new(gpui::Image::from_bytes(format, bytes)));
+                        let image = Arc::new(gpui::Image::from_bytes(format, bytes));
+                        self.cover_cache.insert(url.clone(), image);
+                        self.cover_cache_order.push(url);
+                        while self.cover_cache_order.len() > Self::COVER_CACHE_CAP {
+                            let evicted = self.cover_cache_order.remove(0);
+                            self.cover_cache.remove(&evicted);
+                        }
                         return;
                     }
                 }
