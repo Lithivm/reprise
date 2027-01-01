@@ -129,6 +129,15 @@
 - **发版**：README 中/英截图更新（2.5MB PNG→312KB webp，quality 72）；v0.3.1 打包发布（SHA-256 `eb2f2a5b1e9c8b0d47bd89d55a696196f455b4d05c6fac94db74eabe2105ac90`），桌面快捷方式指向刷新后的 `dist\Reprise.exe`。
 - 测试：`cargo test --workspace --lib` 317 passed；`cargo test -p reprise-gui` 27 passed；release 构建 1m37s 通过。
 
+### 封面墙内存与流畅度（调研驱动重构）
+
+> 背景：真机实测内存曾达 750–830MB（快捷方式旧包 + 原图直显）；调研业界（Coil/Glide 分级缩略图、Cull/AudioSilo 磁盘缩略图、Zed gpui `ImageCache` PR #27774 与官方 image_gallery LRU）后重构。
+
+- **内存治理**（`ea78e8a`/`b151fd8`）：资料库封面 512px 内缩略化 + LRU 上限 64 张；搜索页网络封面 LRU 上限 128 张；修后真机启动基线 WS 127–133MB / 私有 181MB，空闲 90s 恒定，专辑墙全滚符合预期。
+- **磁盘缩略图缓存**（`68dcd29`）：首次展示后台线程生成 ≤512px JPEG q80 落盘 `state/library/thumbs/<FNV-1a 哈希>.jpg`（稳定命名，重扫不重建）；后续会话直接读小文件，UI 线程不再同步解码原图（滚动卡帧根源）。
+- **纹理释放**（同上）：资料库/搜索两处 LRU 淘汰时调 `Image::remove_asset(cx)` 从 GPUI asset 缓存摘掉解码结果，避免纹理滞留显存；重扫完成时清空 thumb_pending。
+- 测试：`cargo test -p reprise-gui` 28 passed（新增缩略图路径稳定性单测）。
+
 ## 最新全量验收快照
 
 - `cargo test --workspace --lib` 317 passed / 1 ignored；`cargo test -p reprise-gui` 27 passed；`dsd_container` 9、`dsd_dop` 3、`player_wasapi` 2 passed / 8 ignored；`player_p0::asio_gui_playback_smoke` 两驱动通过；`cargo build -p reprise-gui` 通过、GUI 启动无 panic；真机 DSD 双驱动 Native/DoP 复核 `underruns=0`。v0.3.1 已发版（release 构建 1m37s，包 SHA-256 见上方条目）。

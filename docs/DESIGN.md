@@ -58,7 +58,7 @@ worker 在 `std::thread` 跑业务（搜索/下载/登录轮询）→ `mpsc::Sen
 | `view_queue.rs` | 横排卡片：进度条、自适应速度、完成打开位置、失败重试 |
 | `view_account.rs` | 三源可展开卡：Apple 邮箱/密码/2FA、Qobuz 账密、网易云窗内二维码轮询；测试连接 |
 | `view_logs.rs` | 日志列表（ring 500）、按级别筛选与着色、清空 |
-| `view_library.rs` | 资料库页：专辑封面墙（原图直显/内存搜索/名称排序）、专辑详情曲目列表、根目录管理与扫描状态（业务在 `reprise-runtime/src/library/`） |
+| `view_library.rs` | 资料库页：专辑封面墙（磁盘缩略图缓存 state/library/thumbs/512px JPEG、后台生成、内存 LRU 64 张+淘汰释放纹理、搜索/名称排序）、专辑详情曲目列表、根目录管理与扫描状态（业务在 `reprise-runtime/src/library/`） |
 | `view_settings.rs` | 草稿表单（editing）→ 保存 `reprise.toml` |
 | `icons.rs` | Heroicons outline（MIT）24×24 inline SVG，`icon(name, color, size)` |
 | `i18n.rs` | `Lang::{Zh,En}` + `t()`；未知 key 返回空串 |
