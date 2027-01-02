@@ -741,6 +741,7 @@ impl RepriseApp {
             || self.picking_dir
             || self.library.scanning
             || self.library.loudness_scanning
+            || self.library.deleting
             || self
                 .library
                 .mb_modal
@@ -1360,6 +1361,7 @@ impl RepriseApp {
                 self.library.edit_modal = None;
                 self.library.batch_edit_modal = None;
                 self.library.delete_modal = None;
+                self.library.deleting = false;
                 self.library.selected_tracks.clear();
                 self.library.hovered_cover = None;
                 self.library_reload(cx);

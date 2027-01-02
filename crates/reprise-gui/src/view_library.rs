@@ -77,6 +77,8 @@ pub struct LibraryUiState {
     pub loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub loudness_modal: Option<LoudnessModal>,
     pub delete_modal: Option<DeleteModal>,
+    /// 删除进行中：驱动重绘帧，保证进度弹窗实时刷新。
+    pub deleting: bool,
     /// 专辑墙卡片右键菜单：(弹出位置, 专辑 key)。
     pub album_wall_menu: Option<(Point<Pixels>, String)>,
     pub mb_modal: Option<MbModalState>,
@@ -284,6 +286,7 @@ impl LibraryUiState {
             loudness_cancel: None,
             loudness_modal: None,
             delete_modal: None,
+            deleting: false,
             album_wall_menu: None,
             mb_modal: None,
         }
@@ -338,20 +341,24 @@ fn fmt_total_duration(ms: i64) -> String {
     }
 }
 
-/// 逐个回收单个文件（移入回收站），供删除进度弹窗逐文件上报进度。
+/// 分批回收文件（移入回收站），供删除进度弹窗按批上报进度。
 #[cfg(windows)]
-fn recycle_one(path: &str) -> Result<(), String> {
+fn recycle_many(paths: &[String]) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
         SHFileOperationW,
     };
     use windows::core::PCWSTR;
-    if !Path::new(path).exists() {
+    let existing: Vec<&String> = paths.iter().filter(|p| Path::new(p).exists()).collect();
+    if existing.is_empty() {
         return Ok(());
     }
-    let mut wide: Vec<u16> = path.encode_utf16().collect();
-    wide.push(0);
+    let mut wide: Vec<u16> = Vec::new();
+    for path in &existing {
+        wide.extend(path.encode_utf16());
+        wide.push(0);
+    }
     wide.push(0);
     let flags = (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16;
     let mut op = SHFILEOPSTRUCTW {
@@ -366,15 +373,20 @@ fn recycle_one(path: &str) -> Result<(), String> {
     };
     let code = unsafe { SHFileOperationW(&mut op) };
     if code != 0 {
-        return Err(format!("recycle {path} failed (code {code})"));
+        return Err(format!(
+            "recycle {} failed (code {code})",
+            existing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ")
+        ));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn recycle_one(path: &str) -> Result<(), String> {
-    if Path::new(path).exists() {
-        std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))?;
+fn recycle_many(paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        if Path::new(path).exists() {
+            std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))?;
+        }
     }
     Ok(())
 }
@@ -1320,14 +1332,17 @@ impl RepriseApp {
         let roots = LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).roots;
         let total = paths.len();
         self.library.delete_modal = Some(DeleteModal { total, done: 0 });
+        self.library.deleting = true;
         std::thread::spawn(move || {
             let mut last_error: Option<String> = None;
-            for (index, path) in paths.iter().enumerate() {
-                if let Err(error) = recycle_one(path) {
-                    last_error = Some(error);
+            // 分批回收：逐文件调 SHFileOperation 的 shell 开销太大，8 个一批兼顾速度与进度粒度。
+            const BATCH: usize = 8;
+            for (index, chunk) in paths.chunks(BATCH).enumerate() {
+                if let Err(error) = recycle_many(chunk) {
+                    last_error.get_or_insert(error);
                 }
                 let _ = tx.send(crate::UiEvent::LibraryDeleteProgress {
-                    done: index + 1,
+                    done: ((index + 1) * BATCH).min(total),
                     total,
                 });
             }
