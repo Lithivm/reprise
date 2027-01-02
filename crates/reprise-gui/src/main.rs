@@ -359,6 +359,11 @@ pub enum UiEvent {
     LibraryEditDone {
         result: Result<(), String>,
     },
+    /// 资料库删除进度（已删/总数）。
+    LibraryDeleteProgress {
+        done: usize,
+        total: usize,
+    },
     /// 资料库响度扫描进度（当前曲目 index/total 与曲名）。
     LibraryLoudnessProgress {
         index: usize,
@@ -1340,6 +1345,13 @@ impl RepriseApp {
                     self.library_start_scan(cx);
                 }
             }
+            UiEvent::LibraryDeleteProgress { done, total } => {
+                if let Some(modal) = self.library.delete_modal.as_mut() {
+                    modal.done = done;
+                    modal.total = total;
+                }
+                cx.notify();
+            }
             UiEvent::LibraryEditDone { result } => {
                 match result {
                     Ok(()) => self.toast_success(self.t("saved")),
@@ -1347,6 +1359,7 @@ impl RepriseApp {
                 }
                 self.library.edit_modal = None;
                 self.library.batch_edit_modal = None;
+                self.library.delete_modal = None;
                 self.library.selected_tracks.clear();
                 self.library.hovered_cover = None;
                 self.library_reload(cx);
@@ -2542,6 +2555,9 @@ impl Render for RepriseApp {
         if let Some(modal) = self.render_loudness_modal(cx) {
             root = root.child(modal);
         }
+        if let Some(modal) = self.render_delete_modal(cx) {
+            root = root.child(modal);
+        }
         if self.acct.apple_otp_open {
             root = root.child(self.render_apple_otp_modal(cx));
         }
@@ -2564,6 +2580,9 @@ impl Render for RepriseApp {
             root = root.child(menu);
         }
         if let Some(menu) = self.render_track_menu(cx) {
+            root = root.child(menu);
+        }
+        if let Some(menu) = self.render_album_wall_menu(cx) {
             root = root.child(menu);
         }
         if let Some(dialog) = self.render_dialog(cx) {

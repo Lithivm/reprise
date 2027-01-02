@@ -252,7 +252,7 @@ impl RepriseApp {
                     .child(actions),
             )
             .when(item.album && reveal > 0.0, |panel| {
-                let mut rows = div().flex().flex_col().gap_2().text_sm();
+                let mut rows = div().w_full().flex().flex_col().gap_2().text_sm();
                 if item.tracks.is_empty() {
                     rows = rows.child(self.t("queue_no_tracks"));
                 }
@@ -301,11 +301,15 @@ impl RepriseApp {
                             ),
                     );
                 }
-                panel.child(widgets::reveal(
-                    ("queue-reveal-panel", item_hash),
-                    reveal,
-                    rows,
-                ))
+                panel.child(
+                    div()
+                        .w_full()
+                        .child(widgets::reveal(
+                            ("queue-reveal-panel", item_hash),
+                            reveal,
+                            rows,
+                        )),
+                )
             })
             ;
         if let Some(text) = error_text {

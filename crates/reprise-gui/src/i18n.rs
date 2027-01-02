@@ -244,6 +244,7 @@ fn zh(key: &str) -> &'static str {
         "lib_delete_title" => "删除专辑",
         "lib_delete_body" => "将把该专辑下的 {n} 个文件（含音频、封面与歌词侧车）移入回收站。",
         "lib_delete_confirm" => "删除",
+        "lib_deleting" => "正在删除",
         "lib_view_albums" => "专辑",
         "lib_view_tracks" => "单曲",
         "lib_col_no" => "#",
@@ -675,6 +676,7 @@ fn en(key: &str) -> &'static str {
             "Moves {n} files of this album (audio, cover and lyric sidecars) to the Recycle Bin."
         }
         "lib_delete_confirm" => "Delete",
+        "lib_deleting" => "Deleting files",
         "lib_view_albums" => "Albums",
         "lib_view_tracks" => "Tracks",
         "lib_col_no" => "#",

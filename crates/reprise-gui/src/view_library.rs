@@ -76,6 +76,9 @@ pub struct LibraryUiState {
     pub loudness_scanning: bool,
     pub loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub loudness_modal: Option<LoudnessModal>,
+    pub delete_modal: Option<DeleteModal>,
+    /// 专辑墙卡片右键菜单：(弹出位置, 专辑 key)。
+    pub album_wall_menu: Option<(Point<Pixels>, String)>,
     pub mb_modal: Option<MbModalState>,
 }
 
@@ -126,6 +129,13 @@ pub struct LoudnessModal {
     pub reference_lufs: f64,
     pub oversample: u32,
     pub phase: LoudnessPhase,
+}
+
+/// 删除专辑的进度弹窗状态：后台逐个回收文件时更新。
+#[derive(Clone)]
+pub struct DeleteModal {
+    pub total: usize,
+    pub done: usize,
 }
 
 #[derive(Clone)]
@@ -273,6 +283,8 @@ impl LibraryUiState {
             loudness_scanning: false,
             loudness_cancel: None,
             loudness_modal: None,
+            delete_modal: None,
+            album_wall_menu: None,
             mb_modal: None,
         }
     }
@@ -326,22 +338,20 @@ fn fmt_total_duration(ms: i64) -> String {
     }
 }
 
+/// 逐个回收单个文件（移入回收站），供删除进度弹窗逐文件上报进度。
 #[cfg(windows)]
-fn recycle_paths(paths: &[String]) -> Result<(), String> {
+fn recycle_one(path: &str) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
         SHFileOperationW,
     };
     use windows::core::PCWSTR;
-    if paths.is_empty() {
+    if !Path::new(path).exists() {
         return Ok(());
     }
-    let mut wide: Vec<u16> = Vec::new();
-    for path in paths {
-        wide.extend(path.encode_utf16());
-        wide.push(0);
-    }
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
     wide.push(0);
     let flags = (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16;
     let mut op = SHFILEOPSTRUCTW {
@@ -356,17 +366,15 @@ fn recycle_paths(paths: &[String]) -> Result<(), String> {
     };
     let code = unsafe { SHFileOperationW(&mut op) };
     if code != 0 {
-        return Err(format!("recycle failed (code {code})"));
+        return Err(format!("recycle {path} failed (code {code})"));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn recycle_paths(paths: &[String]) -> Result<(), String> {
-    for path in paths {
-        if Path::new(path).exists() {
-            std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))?;
-        }
+fn recycle_one(path: &str) -> Result<(), String> {
+    if Path::new(path).exists() {
+        std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))?;
     }
     Ok(())
 }
@@ -1310,12 +1318,26 @@ impl RepriseApp {
     pub fn library_delete_album(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let tx = self.events_tx.clone();
         let roots = LibraryConfig::load(Path::new(crate::settings::CONFIG_PATH)).roots;
+        let total = paths.len();
+        self.library.delete_modal = Some(DeleteModal { total, done: 0 });
         std::thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
-                recycle_paths(&paths)?;
-                prune_empty_dirs(&paths, &roots);
-                rescan_roots()
-            })();
+            let mut last_error: Option<String> = None;
+            for (index, path) in paths.iter().enumerate() {
+                if let Err(error) = recycle_one(path) {
+                    last_error = Some(error);
+                }
+                let _ = tx.send(crate::UiEvent::LibraryDeleteProgress {
+                    done: index + 1,
+                    total,
+                });
+            }
+            let result = match last_error {
+                Some(error) => Err(error),
+                None => {
+                    prune_empty_dirs(&paths, &roots);
+                    rescan_roots()
+                }
+            };
             let _ = tx.send(crate::UiEvent::LibraryEditDone { result });
         });
         cx.notify();
@@ -2064,6 +2086,58 @@ impl RepriseApp {
                 }),
             ),
         )
+    }
+
+    /// 删除专辑的进度弹窗：不可取消（后台继续删），只展示进度。
+    pub fn render_delete_modal(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let pal = self.pal();
+        let modal = self.library.delete_modal.clone()?;
+        let fraction = if modal.total > 0 {
+            (modal.done as f32 / modal.total as f32).min(1.0)
+        } else {
+            1.0
+        };
+        let body = widgets::modal_body(
+            div()
+                .id("lib-delete-body")
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(pal.muted))
+                        .child(format!("{} / {}", modal.done, modal.total)),
+                )
+                .child(widgets::progress_bar(
+                    ("lib-delete-progress", 0u32),
+                    Some(fraction),
+                    false,
+                    pal.bar,
+                    pal,
+                )),
+        );
+        let close = widgets::icon_button(
+            "lib-delete-close",
+            "x-mark",
+            self.t("close"),
+            pal,
+            false,
+            false,
+            cx,
+            |this, _, cx| {
+                this.library.delete_modal = None;
+                cx.notify();
+            },
+        );
+        let panel = widgets::panel(pal)
+            .flex()
+            .flex_col()
+            .w(px(420.0))
+            .shadow_lg()
+            .child(widgets::modal_header(pal, self.t("lib_deleting"), close))
+            .child(body);
+        Some(widgets::modal_base(pal, &self.modal_focus, panel))
     }
 
     fn spawn_mb_search(&mut self, tracks: Vec<(String, String)>, cx: &mut Context<Self>) {
@@ -3736,9 +3810,19 @@ impl RepriseApp {
                     .child(right),
             );
         }
-        div().child(widgets::click(card, cx, move |this, _, cx| {
-            this.library_open_album(&key, cx);
-        }))
+        let key_for_menu = album.key.clone();
+        div()
+            .child(widgets::click(card, cx, move |this, _, cx| {
+                this.library_open_album(&key, cx);
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.library.album_wall_menu = Some((event.position, key_for_menu.clone()));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
     }
 
     fn start_cover_pick(&mut self, target: CoverTarget, cx: &mut Context<Self>) {
@@ -4361,6 +4445,7 @@ impl RepriseApp {
     pub(crate) fn close_app_menu(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.library.album_menu_open = false;
         self.library.track_menu = None;
+        self.library.album_wall_menu = None;
         self.library.roots_menu_open = false;
         self.library.sort_menu_open = false;
         self.log_filter_menu_open = false;
@@ -4516,6 +4601,99 @@ impl RepriseApp {
                 .child(
                     anchored()
                         .position(menu.position)
+                        .child(widgets::swallow(panel)),
+                ),
+        )
+    }
+
+    /// 专辑墙卡片右键菜单：与专辑详情页菜单同款（少了「批量编辑」——需要先进入详情页）。
+    pub fn render_album_wall_menu(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let (position, key) = self.library.album_wall_menu.clone()?;
+        let pal = self.pal();
+        let db = open_library_db()?;
+        let detail = library::album_detail(&db, &key).ok().flatten()?;
+        let location_path = detail.tracks.first().map(|t| t.path.clone());
+        let mb_detail = detail.clone();
+        let loudness_detail = detail.clone();
+        let delete_detail = detail.clone();
+        let entries = vec![
+            MenuEntry {
+                id: "lib-wall-menu-open",
+                icon_name: "folder-open",
+                label: self.t("lib_open_location").to_owned(),
+                checked: false,
+                keep_open: false,
+                on_remove: None,
+                danger: false,
+                sep_before: false,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.library.album_wall_menu = None;
+                    if let Some(path) = &location_path {
+                        Self::open_location(path);
+                    }
+                    cx.notify();
+                }),
+            },
+            MenuEntry {
+                id: "lib-wall-menu-mb",
+                icon_name: "magnifying-glass",
+                label: self.t("mb_search").to_owned(),
+                checked: false,
+                keep_open: false,
+                on_remove: None,
+                danger: false,
+                sep_before: false,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.library.album_wall_menu = None;
+                    this.open_mb_for_album(&mb_detail, cx);
+                }),
+            },
+            MenuEntry {
+                id: "lib-wall-menu-loudness",
+                icon_name: "signal",
+                label: self.t("loudness_scan").to_owned(),
+                checked: false,
+                keep_open: false,
+                on_remove: None,
+                danger: false,
+                sep_before: false,
+                action: std::rc::Rc::new(move |this, _, cx| {
+                    this.library.album_wall_menu = None;
+                    this.open_loudness_scan(&loudness_detail, cx);
+                }),
+            },
+            MenuEntry {
+                id: "lib-wall-menu-delete",
+                icon_name: "trash",
+                label: self.t("lib_delete").to_owned(),
+                danger: true,
+                sep_before: true,
+                checked: false,
+                keep_open: false,
+                on_remove: None,
+                action: std::rc::Rc::new(move |this, window, cx| {
+                    this.library.album_wall_menu = None;
+                    this.show_delete_album_dialog(&delete_detail, window, cx);
+                }),
+            },
+        ];
+        let panel = self.render_menu_panel(entries, pal, cx);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_app_menu(window, cx)),
+                )
+                .child(
+                    anchored()
+                        .position(position)
                         .child(widgets::swallow(panel)),
                 ),
         )
